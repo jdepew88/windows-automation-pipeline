@@ -78,7 +78,11 @@ Test-Scenario 'authorized: a whitelisted, sanitized model; no credentials, keys 
     foreach ($secret in 'Hunter2', 'SuperSecretKey', 'VK7JG-NPHTM', 'WifiPassw0rd', $script:Token, 'keyMaterial', 'HomeWiFi') { Assert-True ($r.Body -notmatch [regex]::Escape($secret)) "never in the answer: $secret" }
     Assert-True ($r.Body -match '\[hidden\]' -and $r.Body -match '\[product key hidden\]') 'masked'
     $m = $r.Body | ConvertFrom-Json
-    Assert-Equal (($m.PSObject.Properties.Name | Sort-Object) -join ',') 'activity,applications,attention,completedUtc,computerName,deploymentId,drivers,final,format,lastActivityUtc,overall,refreshSeconds,restartPending,serverTimeUtc,startedUtc,status,statusText,version,windowsUpdate' 'top-level fields are the whitelist'
+    Assert-Equal (($m.PSObject.Properties.Name | Sort-Object) -join ',') 'activity,applications,attention,completedUtc,computerName,deploymentId,drivers,final,format,lastActivityUtc,overall,power,refreshSeconds,restartPending,serverTimeUtc,startedUtc,status,statusText,version,windowsUpdate' 'top-level fields are the whitelist'
+    # Schema 12: the temporary power mode, as state and one sentence only (no plan GUID, no record).
+    Assert-Equal (($m.power.PSObject.Properties.Name | Sort-Object) -join ',') 'active,status,text' 'power fields are the whitelist'
+    Assert-True ($m.power.active -and $m.power.text -match '^Deployment power mode active .* automatic sleep temporarily disabled\.$') "power: $($m.power.text)"
+    Assert-True ((Invoke-WddMonitorRequest 'GET' '/app.js' @{} (Get-Context)).Body -match "\`$\('power'\)") 'the page shows it'
     Assert-Equal $m.deploymentId $script:Manifest.packageId 'deployment id'
     Assert-Equal $m.refreshSeconds 7 'refresh every 7 seconds'
     Assert-Equal $m.applications.current 'Spotify' 'application being installed'
@@ -140,6 +144,35 @@ Test-Scenario 'LAN access: firewall rule for this port only, LAN address listed,
     Assert-Equal ($local.urls -join ' ') 'http://127.0.0.1:8765' 'localhost only'
     $s = Get-WddMonitorSettings @{ monitor = @{ enabled = $true; port = 80; refreshSeconds = 0; finalReportHours = 1000 } }
     Assert-Equal "$($s.port) $($s.refreshSeconds) $($s.finalReportHours) $($s.lanAccess)" '1024 2 168 False' 'settings are clamped; LAN access off unless enabled'
+}
+
+Test-Scenario 'schema 12: the access link expires after 7 days and can be revoked; a new one is issued, the old one is refused' {
+    Reset-MonitorSim
+    Initialize-Embedded | Out-Null
+    $lan = @{ enabled = $true; port = 8765; lanAccess = $true; refreshSeconds = 7; finalReportHours = 24 }
+    if (Test-Path -LiteralPath $script:Paths.MonitorInfo) { Remove-Item -LiteralPath $script:Paths.MonitorInfo }
+    $i1 = Initialize-WddMonitorInfo $script:Paths $lan
+    $parse = { param($t) [datetime]::Parse([string] $t, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
+    Assert-Equal ([int] [Math]::Round(((& $parse $i1.tokenExpiresUtc) - (& $parse $i1.tokenIssuedUtc)).TotalHours)) 168 'the link is valid for 7 days'
+    Assert-Equal $i1.access 'read-only' 'recorded as read-only access'
+    # Expired: a refresh issues a new token.
+    $info = Read-WddJson $script:Paths.MonitorInfo
+    $info.tokenExpiresUtc = (Get-WddNow).AddMinutes(-1).ToString('o')
+    Write-WddJson $script:Paths.MonitorInfo $info
+    $i2 = Initialize-WddMonitorInfo $script:Paths $lan -Refresh
+    Assert-True ($i2.token -match '^[A-Za-z0-9_-]{43}$' -and $i2.token -ne $i1.token) 'a new token after expiry'
+    # Revoked (what DeploymentRecovery.ps1 -Action RevokeMonitorAccess writes): a new token, the old one refused.
+    $info = Read-WddJson $script:Paths.MonitorInfo
+    $info.token = ''
+    Write-WddJson $script:Paths.MonitorInfo $info
+    $i3 = Initialize-WddMonitorInfo $script:Paths $lan -Refresh
+    Assert-True ($i3.token -match '^[A-Za-z0-9_-]{43}$' -and $i3.token -ne $i2.token) 'a new token after revocation'
+    $ctx = @{ Token = $i3.token; Manifest = $script:Manifest; Paths = $script:Paths; Settings = (Get-WddMonitorSettings $script:Manifest) }
+    Assert-Equal (Invoke-WddMonitorRequest 'GET' '/api/status' @{ Authorization = "Bearer $($i2.token)" } $ctx).Status 401 'the revoked link is refused'
+    Assert-Equal (Invoke-WddMonitorRequest 'GET' '/api/status' @{ Authorization = "Bearer $($i3.token)" } $ctx).Status 200 'the new link works'
+    $recovery = Get-Content -Raw -LiteralPath (Join-Path $pkgScripts 'recovery\DeploymentRecovery.ps1')
+    Assert-True ($recovery.Contains("'RevokeMonitorAccess' {") -and $recovery.Contains("`$info.token = ''")) 'the recovery tool revokes the link'
+    Remove-Item -LiteralPath $script:Paths.MonitorInfo
 }
 
 Test-Scenario 'partially written or damaged files: the monitor keeps answering' {

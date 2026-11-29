@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 11,
+  "schemaVersion": 12,
   "profileName": "Owner default",
   "setup": {
     "languageMode": "unattended",
@@ -14,7 +14,7 @@
     "bypassTpmCheck": false,
     "bypassCpuCheck": false,
     "bypassSecureBootCheck": false,
-    "bypassNetworkCheck": false,
+    "bypassNetworkCheck": true,
     "processorArchitectures": [
       "amd64"
     ],
@@ -23,7 +23,7 @@
     "useConfigurationSet": false,
     "useNarrator": false,
     "hidePowerShellWindows": false,
-    "keepSensitiveFiles": false
+    "keepSensitiveFiles": true
   },
   "accounts": {
     "accountMode": "unattendedLocal",
@@ -33,11 +33,13 @@
     "accountGroup": "Administrators",
     "password": "",
     "noInitialPassword": false,
-    "autoLogon": "persistent",
+    "autoLogon": "deploymentOnly",
     "obscurePasswords": true,
     "hideOnlineAccountScreens": true,
     "computerNameMode": "derived",
     "customComputerName": "",
+    "deviceType": "desktop",
+    "touchscreen": "no",
     "lockoutMode": "default",
     "lockoutThreshold": 10,
     "lockoutDuration": 10,
@@ -186,23 +188,26 @@
     "deleteJunctions": false,
     "disableLastAccess": false,
     "turnOffSystemSounds": false,
-    "deleteWindowsOld": false,
+    "deleteWindowsOld": true,
     "disableAutomaticRestartSignOn": false,
     "disableWpbt": false,
     "preventDeviceApps": true,
     "disablePointerPrecision": true,
     "hideEdgeFirstRun": true,
     "disableEdgeStartupBoost": true,
-    "makeEdgeUninstallable": false
+    "makeEdgeUninstallable": false,
+    "preventSleepDuringDeployment": true
   },
   "explorer": {
     "showFileExtensions": true,
-    "hiddenFiles": "hideAll",
+    "hiddenFiles": "showHidden",
     "launchToThisPC": true,
     "classicContextMenu": false,
     "hideInfoTip": false,
     "removeShortcutArrows": true,
-    "showEndTask": false
+    "showEndTask": true,
+    "hideRecentInHome": false,
+    "hideFrequentFolders": false
   },
   "taskbar": {
     "leftAlign": true,
@@ -210,7 +215,7 @@
     "hideTaskView": false,
     "disableWidgets": true,
     "showAllTrayIcons": false,
-    "icons": "default"
+    "icons": "empty"
   },
   "desktop": {
     "deleteEdgeShortcut": true,
@@ -232,7 +237,7 @@
     }
   },
   "start": {
-    "pinsMode": "default",
+    "pinsMode": "empty",
     "pinsJson": "",
     "foldersMode": "custom",
     "folders": {
@@ -245,7 +250,10 @@
       "Pictures": true,
       "Settings": true,
       "Videos": false
-    }
+    },
+    "hideRecentFiles": false,
+    "hideRecommendations": true,
+    "hideRecentlyAddedApps": false
   },
   "personalization": {
     "visualEffects": "default",
@@ -253,13 +261,13 @@
   },
   "bloatware": {
     "3DViewer": "remove",
-    "BingSearch": "untouched",
+    "BingSearch": "remove",
     "Calculator": "keep",
-    "Camera": "keep",
+    "Camera": "remove",
     "Clipchamp": "remove",
-    "Clock": "keep",
-    "Copilot": "untouched",
-    "Cortana": "untouched",
+    "Clock": "remove",
+    "Copilot": "remove",
+    "Cortana": "remove",
     "DevHome": "keep",
     "Family": "untouched",
     "FeedbackHub": "remove",
@@ -268,7 +276,7 @@
     "GetStarted": "remove",
     "Handwriting": "untouched",
     "InternetExplorer": "untouched",
-    "MailCalendar": "keep",
+    "MailCalendar": "untouched",
     "Maps": "remove",
     "MathInputPanel": "untouched",
     "MediaFeatures": "untouched",
@@ -276,12 +284,12 @@
     "News": "remove",
     "Notepad": "untouched",
     "NotepadClassic": "untouched",
-    "Office365": "untouched",
+    "Office365": "remove",
     "OneDrive": "remove",
     "OneNote": "remove",
     "OneSync": "untouched",
     "OpenSSHClient": "untouched",
-    "Outlook": "untouched",
+    "Outlook": "remove",
     "Paint": "untouched",
     "Paint3D": "keep",
     "People": "remove",
@@ -290,30 +298,30 @@
     "PowerShell2": "untouched",
     "PowerShellISE": "untouched",
     "QuickAssist": "remove",
-    "RdpClient": "untouched",
-    "Recall": "untouched",
+    "RdpClient": "remove",
+    "Recall": "remove",
     "Skype": "remove",
     "SnippingTool": "keep",
-    "Solitaire": "keep",
+    "Solitaire": "remove",
     "Speech": "untouched",
     "StepsRecorder": "untouched",
-    "StickyNotes": "keep",
+    "StickyNotes": "remove",
     "Store": "keep",
     "Teams": "remove",
-    "ToDo": "keep",
+    "ToDo": "remove",
     "VoiceRecorder": "keep",
     "Wallet": "remove",
     "Weather": "remove",
     "WindowsBackup": "keep",
     "WindowsHello": "untouched",
-    "WindowsMediaPlayer": "untouched",
+    "WindowsMediaPlayer": "remove",
     "WindowsTerminal": "untouched",
     "WordPad": "untouched",
     "XboxApp": "keep",
     "XboxGameBar": "keep",
     "XboxIdentityProvider": "keep",
     "YourPhone": "keep",
-    "ZuneMusic": "keep",
+    "ZuneMusic": "remove",
     "ZuneVideo": "remove"
   },
   "virtualization": {
@@ -324,6 +332,7 @@
     "parallelsTools": false
   },
   "wifi": {
+    "connection": "unspecified",
     "mode": "interactive",
     "ssid": "",
     "password": "",
@@ -343,7 +352,8 @@
     "components": []
   },
   "output": {
-    "answerFileName": "autounattend.xml"
+    "answerFileName": "autounattend.xml",
+    "profileSecrets": "omit"
   },
   "deferred": {
     "installPowerShell7": true

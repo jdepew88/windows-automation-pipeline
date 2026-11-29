@@ -66,10 +66,11 @@ describe('Phase 4.3 defaults', () => {
     expect(ownerDefaults().applications.selection.profileRevision).toBe(2);
     expect(defaults('gaming')).toEqual(['Steam', 'Epic Games Launcher', 'Battle.net', 'GOG GALAXY', 'Ubisoft Connect', 'Rockstar Games Launcher', 'Discord']);
     expect(defaults('developer')).toEqual(['Git', 'Visual Studio Code', 'Python 3.14', 'Node.js (LTS)', 'GitHub CLI']);
-    expect(CUSTOMER_TYPES.map((t) => t.profile)).toEqual(['everyday', 'gaming', 'music', 'student-office', 'creator', 'developer', 'network-engineer', 'remote-support', 'laptop', 'touch']);
+    // Schema 12: Laptop and Touchscreen are driven by the device questions of step 1, not customer types.
+    expect(CUSTOMER_TYPES.map((t) => t.profile)).toEqual(['everyday', 'gaming', 'music', 'student-office', 'creator', 'developer', 'network-engineer', 'remote-support']);
     expect(customerTypesFor(ownerDefaults().applications.selection)).toEqual(CUSTOMER_TYPES);
     const old = { ...ownerDefaults().applications.selection, profileRevision: 1 as const };
-    expect(customerTypesFor(old).map((t) => t.profile)).toEqual(['everyday', 'gaming', 'music', 'creator', 'developer', 'network-engineer', 'laptop', 'touch']);
+    expect(customerTypesFor(old).map((t) => t.profile)).toEqual(['everyday', 'gaming', 'music', 'creator', 'developer', 'network-engineer']);
   });
 });
 
@@ -79,7 +80,8 @@ describe('shared configuration (wizard helpers edit the one profile)', () => {
     setUsernameInput(p, 'Joe');
     expect(p.accounts.personName).toBe('Joe');
     expect(usernameInput(p)).toBe('Joe');
-    expect(computerNameInput(p)).toBe('Joe-Computer');
+    // Schema 12: the owner default is a desktop, so the suggested name is Joe-Desktop.
+    expect(computerNameInput(p)).toBe('Joe-Desktop');
     setComputerNameInput(p, 'DESKTOP-JOE');
     expect(p.accounts.computerNameMode).toBe('custom');
     expect(p.accounts.customComputerName).toBe('DESKTOP-JOE');
@@ -127,7 +129,7 @@ describe('wizard steps and validation', () => {
     const p = ownerDefaults();
     expect(usernameInput(p)).toBe('owner');
     expect(resolveIdentity(p.accounts).username).toBe('owner');
-    expect(computerNameInput(p)).toBe('owner-Computer');
+    expect(computerNameInput(p)).toBe('owner-Desktop');
     expect(stepStatus(p, generate(p).issues, 'identity')).toBe('complete');
     expect(blockingStep(p, generate(p).issues, 'review')).toBeNull();
     // A typed computer name is kept when the username changes, and vice versa.
@@ -149,22 +151,23 @@ describe('wizard steps and validation', () => {
     const r2 = generate(q);
     expect(stepStatus(q, r2.issues, 'identity')).toBe('complete');
     expect(stepStatus(q, r2.issues, 'type')).toBe('defaults');
-    expect(stepStatus(q, r2.issues, 'network')).toBe('defaults');
     expect(stepStatus(q, r2.issues, 'apps')).toBe('defaults');
     expect(blockingStep(q, r2.issues, 'review')).toBeNull();
-    // The review step waits for the acknowledgement of the empty-password administrator.
+    // The review step waits for the acknowledgements: the empty-password administrator, and (schema 12)
+    // no internet connection configured.
     expect(stepStatus(q, r2.issues, 'review')).toBe('incomplete');
-    expect(stepStatus(q, r2.issues, 'review', (k) => k === ackKey(q, 'autologon-admin'))).toBe('complete');
+    expect(stepStatus(q, r2.issues, 'review', (k) => k === ackKey(q, 'autologon-admin'))).toBe('incomplete');
+    expect(stepStatus(q, r2.issues, 'review', (k) => k === ackKey(q, 'autologon-admin') || k === ackKey(q, 'no-network'))).toBe('complete');
   });
 
-  it('Wi-Fi without SSID or password is reported at the network step', () => {
+  it('Wi-Fi without SSID or password is reported at step 1 (the connection sits below the account)', () => {
     const p = named((q) => (q.wifi.mode = 'parameters'));
     const r = generate(p);
     expect(r.ok).toBe(false);
     expect(r.issues.filter((i) => i.severity === 'error').map((i) => i.path).sort()).toEqual(['wifi.password', 'wifi.ssid']);
-    expect(stepStatus(p, r.issues, 'network')).toBe('incomplete');
-    expect(blockingStep(p, r.issues, 'apps')).toBe('network');
-    expect(stepOfIssue({ path: 'wifi.ssid' })).toBe('network');
+    expect(stepStatus(p, r.issues, 'identity')).toBe('incomplete');
+    expect(blockingStep(p, r.issues, 'apps')).toBe('identity');
+    expect(stepOfIssue({ path: 'wifi.ssid' })).toBe('identity');
     expect(stepOfIssue({ path: 'applications.selection' })).toBe('apps');
     expect(stepOfIssue({ path: 'security.uacLevel' })).toBeNull();
   });
@@ -179,17 +182,20 @@ describe('wizard steps and validation', () => {
     expect(blockingStep(p, r.issues, 'review')).toBe('apps');
   });
 
-  it('has five steps in the requested order', () => {
-    expect(STEPS.map((s) => s.id)).toEqual(['identity', 'type', 'network', 'apps', 'review']);
+  it('has four steps in the requested order (the network is part of step 1 since schema 12)', () => {
+    expect(STEPS.map((s) => s.id)).toEqual(['identity', 'type', 'apps', 'review']);
   });
 });
 
 describe('Final Review considerations: only when relevant', () => {
   it('owner defaults: empty-password administrator (ack), generic key, update approval, Bitwarden sign-in; RustDesk only when ticked', () => {
     const c = considerations(named());
-    expect(c.map((x) => x.id)).toEqual(['autologon-admin', 'generic-key', 'update-approval', 'sign-in-apps']);
+    // Schema 12 defaults add: no connection answered yet (ack), Windows.old deleted, sensitive files kept.
+    expect(c.map((x) => x.id)).toEqual(['autologon-admin', 'no-network', 'windows-old', 'generic-key', 'update-approval', 'sign-in-apps', 'keep-sensitive']);
     const withRustDesk = considerations(named((q) => q.applications.selection.added.push(catalogRef(catalogEntryById('rustdesk')!)!)));
-    expect(withRustDesk.map((x) => x.id)).toEqual(['autologon-admin', 'generic-key', 'update-approval', 'manual-apps', 'sign-in-apps']);
+    expect(withRustDesk.map((x) => x.id)).toEqual(['autologon-admin', 'no-network', 'windows-old', 'generic-key', 'update-approval', 'manual-apps', 'sign-in-apps', 'keep-sensitive']);
+    expect(c.find((x) => x.id === 'no-network')!.ack).toBeTruthy();
+    expect(c.find((x) => x.id === 'keep-sensitive')!.severity).toBe('info');
     expect(c.find((x) => x.id === 'autologon-admin')!.ack).toBeTruthy();
     expect(c.find((x) => x.id === 'generic-key')!.detail).toContain('does not license or activate');
   });
@@ -223,7 +229,7 @@ describe('Final Review considerations: only when relevant', () => {
       q.applications.selection.added.push(catalogRef(catalogEntryById('rustdesk')!)!);
     });
     const s = reviewSummary(p);
-    expect(s.computer.computerName).toBe('Alex-Computer');
+    expect(s.computer.computerName).toBe('Alex-Desktop');
     expect(s.computer.edition).toBe('Windows 11 Pro');
     expect(s.computer.architecture).toBe('x64');
     expect(s.computer.computerTypes).toEqual(['Gamer']);

@@ -4,6 +4,9 @@ import type { Profile } from '../../engine/schema/profile';
 import type { Issue } from '../../engine/validation/issues';
 import { START_FOLDERS } from '../../data';
 import { UPSTREAM_RESOURCES } from '../../engine/resources/upstream';
+import { HKLM_POLICIES, HKU_DEFAULT, regAdd } from '../shared';
+
+const ADVANCED = `${HKU_DEFAULT}\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced`;
 
 export const settings: SettingDef[] = [
   {
@@ -12,11 +15,12 @@ export const settings: SettingDef[] = [
     label: 'Start menu pins',
     control: 'radio',
     choices: [
-      { value: 'default', label: 'Windows default pins (owner default)' },
-      { value: 'empty', label: 'Remove all pins' },
-      { value: 'custom', label: 'Use ConfigureStartPins JSON' },
+      { value: 'empty', label: 'Empty pinned layout: remove the standard and promotional pins (owner default)' },
+      { value: 'default', label: 'Windows default pins' },
+      { value: 'custom', label: 'Custom pinned layout (ConfigureStartPins JSON)' },
     ],
-    description: 'Applied through the Start/ConfigureStartPins MDM policy value.',
+    description:
+      'Applied through the Start/ConfigureStartPins MDM policy value. Removing a pin never uninstalls the application: everything stays in All apps, and the user can pin applications again after the deployment. Windows 11 has no documented setting that opens Start in the All apps view; with an empty layout and the recommendations hidden, All apps is one click away.',
     applicability: 'Windows 11 (build ≥ 20000)',
     stages: ['specialize'],
     mapping: 'SetStartPins.ps1 (upstream): HKLM\\SOFTWARE\\Microsoft\\PolicyManager\\current\\device\\Start\\ConfigureStartPins',
@@ -67,6 +71,42 @@ export const settings: SettingDef[] = [
     visibleWhen: (p) => p.start.foldersMode === 'custom',
     verification: 'upstream-tested',
   },
+  {
+    path: 'start.hideRecommendations',
+    section: 'start',
+    label: 'Hide recommendations, tips and promoted apps in Start',
+    control: 'checkbox',
+    description: 'Turns off "Show recommendations for tips, shortcuts, new apps, and more" for new users. Promoted apps such as TikTok or Instagram are not pinned by an empty pinned layout either.',
+    applicability: 'Windows 11 22H2+',
+    stages: ['defaultUser'],
+    mapping: `${ADVANCED}\\Start_IrisRecommendations = 0`,
+    advanced: false,
+    verification: 'documented',
+  },
+  {
+    path: 'start.hideRecentFiles',
+    section: 'start',
+    label: 'Hide recently opened files (Start, Jump Lists and File Explorer)',
+    control: 'checkbox',
+    description: 'Turns off "Show recently opened items in Start, Jump Lists, and File Explorer" for new users.',
+    applicability: 'Windows 10/11',
+    stages: ['defaultUser'],
+    mapping: `${ADVANCED}\\Start_TrackDocs = 0`,
+    advanced: false,
+    verification: 'documented',
+  },
+  {
+    path: 'start.hideRecentlyAddedApps',
+    section: 'start',
+    label: 'Hide the "Recently added" list in Start',
+    control: 'checkbox',
+    description: 'A policy (Start/HideRecentlyAddedApps): applies to every user; Settings then shows the option as managed by the organization.',
+    applicability: 'Windows 10/11',
+    stages: ['specialize'],
+    mapping: `${HKLM_POLICIES}\\Windows\\Explorer\\HideRecentlyAddedApps = 1`,
+    advanced: true,
+    verification: 'documented',
+  },
 ];
 
 export function validate(p: Profile, issues: Issue[]): void {
@@ -97,6 +137,14 @@ export function modifyPins(ctx: GenContext): void {
   const json = s.pinsMode === 'empty' ? '{"pinnedList":[]}' : s.pinsJson.trim();
   const ps1 = ctx.embedFile('SetStartPins.ps1', `$json = '${json.replace(/'/g, "''")}';\n${UPSTREAM_RESOURCES['SetStartPins.ps1']}`);
   ctx.seq.specialize.invokeFile(ps1);
+}
+
+/** Schema 12: recent items and recommendations in Start (new users, plus the recently-added policy). */
+export function modifyRecent(ctx: GenContext): void {
+  const s = ctx.profile.start;
+  if (s.hideRecommendations) ctx.seq.defaultUser.append(regAdd(ADVANCED, 'Start_IrisRecommendations', 0));
+  if (s.hideRecentFiles) ctx.seq.defaultUser.append(regAdd(ADVANCED, 'Start_TrackDocs', 0));
+  if (s.hideRecentlyAddedApps) ctx.seq.specialize.append(regAdd(`${HKLM_POLICIES}\\Windows\\Explorer`, 'HideRecentlyAddedApps', 1));
 }
 
 export function modifyFolders(ctx: GenContext): void {

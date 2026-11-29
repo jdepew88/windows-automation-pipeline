@@ -9,6 +9,7 @@ import setupSource from './scripts/setup.ps1?raw';
 import policySource from './scripts/Set-UpdatePolicy.ps1?raw';
 import recoverySource from './scripts/DeploymentRecovery.ps1?raw';
 import statusServerSource from './scripts/DeploymentStatusServer.ps1?raw';
+import powerSource from './scripts/DeploymentPower.ps1?raw';
 import type { GenContext } from '../context';
 import type { GenerateResult } from '../pipeline';
 import type { Profile } from '../schema/profile';
@@ -44,6 +45,12 @@ import { activationActive, activationFiles, activationNeedsTechnician, activatio
 export const DEPLOYMENT_VERSION = '1.3.0';
 export const PACKAGE_DIR = 'WindowsDeployment';
 export const PACKAGE_FILE_NAME = 'windows-deployment-package.zip';
+/**
+ * Schema 12: the reusable WDB profile at the root of every ZIP, beside the answer file and the
+ * deployment folder. Not a Windows Setup answer file: import it on the website to edit and generate
+ * the deployment again.
+ */
+export const PROFILE_FILE_NAME = 'Windows-Deployment-Builder.json';
 export const MANIFEST_FILE = 'deployment-manifest.json';
 export const MANIFEST_FORMAT = 'windows-deployment-builder/deployment-manifest';
 /** Embedded files are extracted under this folder (Administrators-only by default). */
@@ -58,6 +65,9 @@ export const DEPLOYMENT_REPORT = `${DATA_ROOT}\\reports\\deployment-report.txt`;
 export const INITIALIZE_SCRIPT = 'scripts/bootstrap/Initialize-Deployment.ps1';
 export const RESUME_SCRIPT = 'scripts/orchestrator/Resume-Deployment.ps1';
 export const STATUS_SCRIPT = 'scripts/orchestrator/Show-DeploymentStatus.ps1';
+/** Schema 12: temporary deployment settings (power plan, deployment-only automatic sign-in) and their guard task. */
+export const POWER_SCRIPT = 'scripts/common/DeploymentPower.ps1';
+export const POWER_GUARD_TASK = { path: TASK_PATH, name: 'PowerGuard' } as const;
 /** Phase 5: the technician recovery tool (status, retry, resume, diagnostics). */
 export const RECOVERY_SCRIPT = 'scripts/recovery/DeploymentRecovery.ps1';
 export const RECOVERY_TOOL = `${PACKAGE_ROOT}\\scripts\\recovery\\DeploymentRecovery.ps1`;
@@ -132,6 +142,7 @@ export function deploymentActive(p: Profile): boolean {
 
 const ORCHESTRATOR_SCRIPTS: { path: string; source: string; description: string }[] = [
   { path: 'scripts/common/DeploymentCommon.ps1', source: commonSource, description: 'Shared functions: manifest, integrity checks, state and stage snapshots' },
+  { path: POWER_SCRIPT, source: powerSource, description: 'Temporary deployment settings: no automatic sleep while the deployment runs (original power plan restored), deployment-only automatic sign-in switched off at the end; crash-safe guard task' },
   { path: 'scripts/bootstrap/Stage-Deployment.ps1', source: stageSource, description: 'Verifies the package and copies it to the protected package folder' },
   { path: INITIALIZE_SCRIPT, source: initializeSource, description: 'First-sign-in entry: stages the package, launches each stage once, registers the monitor' },
   { path: 'scripts/orchestrator/DeploymentOrchestrator.ps1', source: orchestratorSource, description: 'Monitor task (SYSTEM): follows the stages, writes status.json, finishes the deployment' },
@@ -255,6 +266,9 @@ export function packageFiles(p: Profile): PackageFile[] {
   const appProfile = applicationAssets(p).find((a) => a.name === APP_PROFILE_FILE);
   if (appProfile) files.push({ path: 'profiles/applications.json', content: appProfile.content, role: 'profile', description: "The effective application selection in the builder's profile format", embedded: null });
   files.push({ path: 'docs/INSTALLATION.txt', content: crlf(installation(p)), role: 'documentation', description: 'Preparing the USB drive and installing', embedded: null });
+  // Schema 12: how to open the monitor from another computer (no address or token in it: both are
+  // shown on the installed computer only).
+  if (monitorActive(p) && p.monitoring.lanAccess) files.push({ path: 'docs/REMOTE-MONITOR.html', content: crlf(remoteMonitorGuide(p)), role: 'documentation', description: 'Opening the read-only deployment monitor from another computer on the local network', embedded: null });
   return files;
 }
 
@@ -460,6 +474,19 @@ export function buildManifest(p: Profile) {
     ...(migrationActive(p) ? { migration: migrationManifest(p) } : {}),
     // Phase 4.3: only when the policy is deferred, so other manifests keep their Phase 4 shape.
     ...(updatePolicyPlan(p) ? { updatePolicy: updatePolicyPlan(p) } : {}),
+    /**
+     * Schema 12: settings that are in effect only while the deployment runs and are undone at its end
+     * (DeploymentPower.ps1). preventSleep: a temporary copy of the active power plan without idle
+     * sleep or hibernation; the original plan is made active again. autoLogon: the deployment-only
+     * automatic sign-in (Windows Setup's counted AutoLogon) is switched off. Absent in older
+     * manifests, which the orchestrator treats as both off.
+     */
+    temporaryOverrides: {
+      preventSleep: p.system.preventSleepDuringDeployment && deploymentActive(p),
+      autoLogon: p.accounts.accountMode === 'unattendedLocal' && p.accounts.autoLogon === 'deploymentOnly' ? { deploymentOnly: true } : null,
+      /** SYSTEM task (startup and hourly) that undoes them after a crash or an abandoned deployment. */
+      guardTask: `${POWER_GUARD_TASK.path}${POWER_GUARD_TASK.name}`,
+    },
     // Phase 5: resilience and technician recovery.
     recovery: {
       tool: recoveryToolIncluded(p) ? RECOVERY_SCRIPT : null,
@@ -622,8 +649,13 @@ export function buildDeploymentPackage(p: Profile, result: GenerateResult): Depl
     { path: result.fileName, data: answerBytes, role: 'answer-file' as const, description: 'Windows Setup answer file (copy to the USB root); carries the whole deployment' },
     { path: `${PACKAGE_DIR}/${MANIFEST_FILE}`, data: utf8(json), role: 'manifest' as const, description: 'Stages, selections, limits and the SHA-256 of every file' },
     ...files.map((f) => ({ path: `${PACKAGE_DIR}/${f.path}`, data: encodeFile(f.path, f.content), role: f.role, description: f.description })),
+    // Schema 12: the reusable profile, the third item at the root. Not read by Windows Setup or the
+    // deployment (outside the package folder, so it never changes the package identity): import it
+    // on the website to change a setting and generate the deployment again.
+    { path: PROFILE_FILE_NAME, data: utf8(crlf(exportProfile(p, { includeSecrets: p.output.profileSecrets === 'include' }))), role: 'profile' as const, description: `Reusable configuration profile: import it in Windows Deployment Builder to edit this deployment and generate it again (${p.output.profileSecrets === 'include' ? 'passwords included' : 'passwords left out; they are asked for again after importing'}). Not a Windows Setup answer file.` },
   ];
   const warnings: string[] = [];
+  if (p.output.profileSecrets === 'include' && hasSecrets(p)) warnings.push(`${PROFILE_FILE_NAME} contains the account or Wi-Fi password, as chosen under Output. Keep it private like the answer file.`);
   if (hasSecrets(p)) warnings.push(`${result.fileName} contains the account or Wi-Fi password. Keep the ZIP and the USB drive private, and delete the file from the drive after installing. profiles/windows-settings.json does not contain passwords.`);
   if (p.output.answerFileName !== 'autounattend.xml') warnings.push(`The answer file is named ${p.output.answerFileName}, so Windows Setup will not find it automatically. Choose "autounattend.xml" under Output for a USB installation.`);
   if (!deploymentActive(p)) warnings.push('Windows Update automation is off and no applications are selected, so nothing runs after installation; the package contains the answer file and the tools only.');
@@ -740,9 +772,51 @@ function monitorText(p: Profile): string {
   on the same network. The part after #t= is the access token; without it no status is shown. One
   Windows Firewall rule (TCP ${m.port}, Private networks, local subnet) is added while it runs; on a
   network set to Public, Windows keeps blocking it. Never exposed to the Internet by this package.
+  Local network access required: both devices must be on the same reachable local network; guest
+  Wi-Fi, network isolation, firewalls and VLANs can prevent access even in the same building. The
+  link is a read-only view, never control of the computer. It stops working 7 days after it was
+  issued, and the recovery tool (option L) revokes it at once; a new link appears in the progress
+  window. The monitor starts at the first sign-in, not during Windows Setup itself.
 `
     : `Deployment monitor (read-only): http://127.0.0.1:${m.port}/#t=<access token> on the computer itself
   (the full address is shown in the progress window). LAN access is off in this package.
+`;
+}
+
+/** Schema 12: a static connection guide for LAN monitoring (no address, no token). */
+function remoteMonitorGuide(p: Profile): string {
+  const port = p.monitoring.port;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deployment monitor: remote access</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 46rem; padding: 1rem; color: #1b1b1f; background: #fff; }
+  code { background: #f1f1f4; padding: 0 .25rem; border-radius: .2rem; }
+  .note { border-left: 4px solid #b45309; padding: .5rem 1rem; background: #fff7ed; }
+  @media (prefers-color-scheme: dark) { body { color: #e8e8ec; background: #16161a; } code { background: #2a2a31; } .note { background: #2b2013; } }
+</style>
+</head>
+<body>
+<h1>Open the deployment monitor from another computer</h1>
+<p class="note"><strong>Local network access required.</strong> To view this deployment from another computer, both devices must be connected to the same reachable local network. Remote monitoring is not automatically available over the internet. Network isolation, firewalls, guest Wi-Fi separation and VLANs can prevent access even on the same physical network.</p>
+<ol>
+  <li>Start the installation. The monitor starts at the first sign-in after Windows Setup, once the computer has a network connection (it is not available during Windows Setup itself).</li>
+  <li>On the computer being installed, the <em>Deployment progress</em> window shows the monitor address, for example <code>http://192.168.1.100:${port}/#t=&hellip;</code>.</li>
+  <li>Type that full address, including the part after <code>#t=</code>, into a browser on this computer, a phone or a tablet on the same network. The part after <code>#t=</code> is the access token: without it no status is shown.</li>
+</ol>
+<h2>Security</h2>
+<ul>
+  <li>Read-only: the monitor shows the deployment; it cannot start, stop or change anything. Passwords, Wi-Fi keys and product keys are never shown.</li>
+  <li>Treat the full address like a password while the deployment runs. It stops working 7 days after it was issued; the recovery tool (option L, "Revoke the deployment monitor link") replaces it at once.</li>
+  <li>Windows Firewall allows TCP port ${port} from the local subnet on Private networks only, while the monitor runs. On a network set to Public, Windows keeps blocking it. Nothing is forwarded through the router (no UPnP) or published on the internet.</li>
+  <li>When the deployment has finished, the monitor shows the final results for a while, then stops and removes its firewall rule.</li>
+</ul>
+<p>This file contains no address and no access token: both exist only on the installed computer.</p>
+</body>
+</html>
 `;
 }
 
@@ -805,6 +879,12 @@ official Windows 11 media, and this ZIP.
        boot\\  efi\\  sources\\  setup.exe        (from Microsoft)
        ${p.output.answerFileName}                (from this ZIP)
        ${PACKAGE_DIR}\\                  (from this ZIP)
+       ${PROFILE_FILE_NAME}   (from this ZIP)
+
+   Copy these next to the Windows files: do not format the drive again and do not delete, rename
+   or overwrite boot, efi, sources or setup.exe. ${p.output.answerFileName} is read by Windows Setup;
+   ${PROFILE_FILE_NAME} is not an answer file: keep it, import it on the website to change a
+   setting and generate this deployment again.
 
    In Windows' "Extract all" dialog, remove the folder name the dialog suggests and pick the
    drive letter of the USB drive. If ${p.output.answerFileName} ends up in a subfolder, Windows

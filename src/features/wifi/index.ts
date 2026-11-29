@@ -14,6 +14,25 @@ const params = (p: Profile) => p.wifi.mode === 'parameters';
 
 export const settings: SettingDef[] = [
   {
+    path: 'wifi.connection',
+    section: 'wifi',
+    label: 'How will this computer connect to the internet during installation?',
+    control: 'radio',
+    choices: [
+      { value: 'ethernet', label: 'Ethernet (a working wired connection is expected during the deployment)' },
+      { value: 'wifi', label: 'Wi-Fi (network name and password below)' },
+      { value: 'offline', label: 'No network / configure later' },
+      { value: 'unspecified', label: 'Not answered' },
+    ],
+    description:
+      'Separate from the account: the local account is created the same way with Ethernet, Wi-Fi or no network. Windows Update, driver downloads, Office and online applications need a connection; without one they wait for the network and are reported, never shown as done.',
+    applicability: 'All',
+    stages: ['oobeSystem'],
+    mapping: 'Ethernet / no network: Wi-Fi page hidden in OOBE (HideWirelessSetupInOOBE). Wi-Fi: the network below (WLAN profile).',
+    advanced: false,
+    verification: 'documented',
+  },
+  {
     path: 'wifi.mode',
     section: 'wifi',
     label: 'Wi-Fi during setup',
@@ -185,15 +204,51 @@ function profileFromParameters(w: Profile['wifi']): WifiProfile {
   return { doc, name, connectAutomatically: w.connectAutomatically };
 }
 
+export const NO_NETWORK_TITLE = 'No internet connection configured';
+export const NO_NETWORK_WARNING =
+  'This deployment does not include Wi-Fi credentials, and you have not indicated that Ethernet will be available. Windows may require manual network configuration during setup if automatic OOBE bypass is unsuccessful. Windows Update, driver downloads, Office installation, and online application installation will need an internet connection.';
+
+/** Schema 12: what the deployment expects for the network (the review's Connectivity line). */
+export type NetworkReadiness = 'ethernet' | 'wifi' | 'offline';
+export function networkReadiness(p: Profile): NetworkReadiness {
+  if (p.wifi.connection === 'ethernet') return 'ethernet';
+  if (p.wifi.mode === 'parameters' || p.wifi.mode === 'profileXml') return 'wifi';
+  return 'offline';
+}
+export const NETWORK_READINESS_LABEL: Record<NetworkReadiness, string> = {
+  ethernet: 'Ethernet expected',
+  wifi: 'Wi-Fi configured',
+  offline: 'Offline / manual connection required',
+};
+
+/** Quick and the Network page: choosing the connection sets the Wi-Fi mode that matches it. */
+export function setConnection(p: Profile, connection: Profile['wifi']['connection']): void {
+  p.wifi.connection = connection;
+  if (connection === 'wifi') {
+    if (p.wifi.mode !== 'parameters' && p.wifi.mode !== 'profileXml') p.wifi.mode = 'parameters';
+  } else if (connection === 'ethernet' || connection === 'offline') {
+    // An unattended OOBE must not stop on the Wi-Fi page; a wired connection needs no page.
+    p.wifi.mode = 'skip';
+  }
+}
+
 export function validate(p: Profile, issues: Issue[]): void {
   const w = p.wifi;
+  const redacted = p.redactedSecrets ?? [];
+  if (redacted.includes('wifi.profileXml') && w.mode === 'profileXml' && w.profileXml === '') {
+    issues.push({ severity: 'error', path: 'wifi.profileXml', message: 'This profile was saved without its Wi-Fi profile XML (it contained the network key). Paste it again, or choose another connection.' });
+  }
+  if (networkReadiness(p) === 'offline') issues.push({ severity: 'warning', path: 'wifi.connection', message: `${NO_NETWORK_TITLE}: ${NO_NETWORK_WARNING}` });
+  if (w.connection === 'wifi' && (w.mode === 'interactive' || w.mode === 'skip')) {
+    issues.push({ severity: 'warning', path: 'wifi.mode', message: 'Wi-Fi is the chosen connection, but no network is configured here: enter the network name and password, or choose Ethernet or "No network".' });
+  }
   const err = (path: string, message: string) => issues.push({ severity: 'error', path, message });
   if (w.mode === 'parameters') {
     const len = utf8Length(w.ssid);
     if (len === 0) err('wifi.ssid', 'Enter the Wi-Fi network name (SSID). SSID must be 1–32 bytes long.');
     else if (len > 32) err('wifi.ssid', `SSID must be 1–32 bytes long (this one is ${len} bytes in UTF-8).`);
     if (w.authentication !== 'open') {
-      if (w.password === '') err('wifi.password', 'Enter the Wi-Fi password, or choose "Open (no password)". WPA2/WPA3 passwords must be 8–63 printable ASCII characters.');
+      if (w.password === '') err('wifi.password', redacted.includes('wifi.password') ? 'This profile was saved without its Wi-Fi password. Enter it again, or choose Ethernet or "No network".' : 'Enter the Wi-Fi password, or choose "Open (no password)". WPA2/WPA3 passwords must be 8–63 printable ASCII characters.');
       else if (!HEX_KEY.test(w.password) && (w.password.length < 8 || w.password.length > 63 || /[^\x20-\x7e]/.test(w.password))) {
         err('wifi.password', 'WPA2/WPA3 passwords must be 8–63 printable ASCII characters (or a 64-digit hexadecimal key).');
       }

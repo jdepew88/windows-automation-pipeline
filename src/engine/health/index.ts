@@ -183,7 +183,8 @@ export function healthConfig(p: Profile) {
       architectures: p.setup.processorArchitectures,
       minimumBuild: 22000,
     },
-    identity: { computerNameMode: account.computerNameMode, computerName: id.computerName ?? null },
+    // Schema 12: a per-computer (serial) name is known only by its prefix (Joe-LT-), checked as such.
+    identity: { computerNameMode: account.computerNameMode, computerName: id.serialPrefix ? null : (id.computerName ?? null), ...(id.serialPrefix ? { computerNamePrefix: id.serialPrefix } : {}) },
     account: {
       mode: account.accountMode,
       username: account.accountMode === 'unattendedLocal' ? id.username : '',

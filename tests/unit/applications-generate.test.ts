@@ -23,7 +23,7 @@ import engineSource from '../../src/engine/applications/scripts/ApplicationEngin
 import bootstrapSource from '../../src/engine/applications/scripts/WinGetBootstrap.ps1?raw';
 import installerSource from '../../src/engine/applications/scripts/Install-ApplicationEngine.ps1?raw';
 import wuEngineSource from '../../src/engine/windows-update/scripts/WindowsUpdateEngine.ps1?raw';
-import { commandLines, embedded, errorsOf, generateOk, noApps, profile } from './helpers';
+import { commandLines, embedded, errorsOf, generateOk, noApps, profile, preSchema12Defaults } from './helpers';
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const M1_XML = fixture('m1-owner-default-alex.xml');
@@ -68,6 +68,7 @@ describe('earlier milestones are preserved', () => {
       noApps(p);
       // Milestone 1's owner default withheld drivers from quality updates; Phase 9 changed the default.
       p.updates.excludeDrivers = true;
+      preSchema12Defaults(p);
     }));
     expect(r.xml).toBe(M1_XML);
     expect(r.assets).toEqual([]);
@@ -100,6 +101,8 @@ describe('earlier milestones are preserved', () => {
       p.windowsUpdate.previewUpdates = false;
       p.windowsUpdate.maxAttemptsPerUpdate = 2;
       p.monitoring.enabled = false;
+      // Kept by the schema 12 migration: the earlier sign-in, layout and app removal, no device type.
+      preSchema12Defaults(p);
     })).xml);
   });
 

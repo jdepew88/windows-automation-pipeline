@@ -3,6 +3,7 @@ import { generate, type GenerateResult } from './engine/pipeline';
 import { exportProfile, hasSecrets, importProfile, ownerDefaults } from './engine/profiles';
 import { resolveIdentity } from './engine/naming';
 import type { Profile } from './engine/schema/profile';
+import { SCHEMA_VERSION } from './engine/schema/profile';
 import type { SettingDef } from './engine/settings/types';
 import type { Issue } from './engine/validation/issues';
 import { ALL_SETTINGS, SECTIONS, SETTINGS_BY_PATH } from './features';
@@ -51,13 +52,19 @@ const app = document.getElementById('app')!;
 
 // Notice -----------------------------------------------------------------------------------------
 const notice = h('div', { class: 'notice', role: 'status', 'aria-live': 'polite', 'data-testid': 'notice', hidden: true });
-function showNotice(kind: 'info' | 'error', title: string, lines: string[] = []): void {
+function showNotice(kind: 'info' | 'error', title: string, lines: string[] = [], actions: { label: string; run: () => void }[] = []): void {
   clear(notice);
   notice.hidden = false;
   notice.className = `notice ${kind}`;
   notice.append(
     icon(kind === 'error' ? 'xCircle' : 'info'),
-    h('div', { class: 'notice-body' }, h('strong', {}, title), ...(lines.length > 0 ? [h('ul', {}, lines.map((l) => h('li', {}, l)))] : [])),
+    h(
+      'div',
+      { class: 'notice-body' },
+      h('strong', {}, title),
+      ...(lines.length > 0 ? [h('ul', {}, lines.map((l) => h('li', {}, l)))] : []),
+      ...(actions.length ? [h('div', { class: 'notice-actions', 'data-testid': 'notice-actions' }, actions.map((a, i) => h('button', { type: 'button', class: `btn sm${i === 0 ? ' primary' : ''}`, onclick: a.run }, a.label)))] : []),
+    ),
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Dismiss', onclick: () => (notice.hidden = true) }, icon('x')),
   );
   window.scrollTo({ top: 0 });
@@ -79,7 +86,23 @@ const fileInput = h('input', {
       showNotice('error', `Could not import ${file.name}`, r.errors.map((e) => (e.path ? `${e.path}: ${e.message}` : e.message)));
       return;
     }
-    store.replace(r.profile);
+    // Schema 12: a profile from an older version is previewed first: the migration report says what
+    // changes, and nothing is replaced until it is accepted.
+    let version = SCHEMA_VERSION;
+    try {
+      version = Number((JSON.parse(await file.text()) as { schemaVersion?: unknown }).schemaVersion) || SCHEMA_VERSION;
+    } catch {
+      /* parsed above */
+    }
+    const imported = r.profile;
+    if (version < SCHEMA_VERSION) {
+      showNotice('info', `Migration report: ${file.name} was saved by an older version (profile schema ${version}, current ${SCHEMA_VERSION})`, [...r.warnings, 'Explicit settings are kept; only fields the older version did not have are added. Nothing changes until you accept.'], [
+        { label: 'Use the imported profile', run: () => { store.replace(imported); showNotice('info', `Imported ${file.name}`, r.warnings); } },
+        { label: 'Keep the current configuration', run: () => (notice.hidden = true) },
+      ]);
+      return;
+    }
+    store.replace(imported);
     showNotice('info', `Imported ${file.name}`, r.warnings);
   },
 });
@@ -205,6 +228,15 @@ const autologonBanner = h(
   h('a', { href: '#section-review', 'data-review-link': 'true' }, 'See the security considerations'),
 );
 
+// Schema 12: importing a saved profile is offered where Advanced Configuration starts, not only in the toolbar.
+const advancedImportBanner = h(
+  'div',
+  { class: 'callout import-banner', 'data-testid': 'advanced-import-banner' },
+  icon('importIcon'),
+  h('span', {}, h('strong', {}, 'Have an existing WDB profile? '), 'Import it to continue editing your previous deployment: every deployment ZIP contains one (Windows-Deployment-Builder.json). Older versions are migrated, with a report of what changed.'),
+  h('button', { type: 'button', class: 'btn sm', 'data-action': 'import-banner', onclick: () => fileInput.click() }, icon('importIcon'), 'Import profile…'),
+);
+
 interface GroupCard {
   el: HTMLElement;
   members: { def: SettingDef; handle: FieldHandle }[];
@@ -227,6 +259,7 @@ for (const section of SECTIONS) {
       h('div', { class: 'page-icon' }, icon(PAGE_ICONS[section.id] ?? 'gear')),
       h('div', {}, h('h2', { id: `title-${section.id}`, tabindex: -1 }, section.title), section.intro ? h('p', { class: 'intro' }, section.intro) : null),
     ),
+    section.id === 'setup' ? advancedImportBanner : null,
     section.id === 'accounts' ? identity : null,
     section.id === 'accounts' ? autologonBanner : null,
   );
@@ -316,7 +349,7 @@ const main = h('main', { id: 'main', tabindex: -1 }, notice, pagesEl);
 // Quick Deployment -------------------------------------------------------------------------------
 /** Risks confirmed in this session (shared by Final Review and the Advanced download buttons). */
 const acks = new Set<string>();
-const wizard = renderWizard({ store, acks, openAdvanced: (target) => openAdvanced(target) });
+const wizard = renderWizard({ store, acks, openAdvanced: (target) => openAdvanced(target), importProfile: () => fileInput.click() });
 const wizardShell = h('div', { class: 'wizard-shell', id: 'quick' });
 let mode: Mode = 'quick';
 

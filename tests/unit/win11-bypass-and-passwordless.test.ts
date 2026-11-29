@@ -124,11 +124,13 @@ describe('local account without an initial password', () => {
     return { value: textContent(find(pw, 'Value')!), plainText: textContent(find(pw, 'PlainText')!) };
   };
 
-  it('is off by default; the owner default keeps its Base64 password element and persistent sign-in', () => {
+  it('is off by default; the owner default keeps its Base64 password element and signs in while the deployment runs', () => {
     expect(ownerDefaults().accounts.noInitialPassword).toBe(false);
     const r = generateOk(profile());
     expect(passwordOf(r.root, 'UserAccounts/LocalAccounts/LocalAccount/Password')).toEqual({ value: obscurePassword('', 'Password'), plainText: 'false' });
-    expect(embedded(r.root).get('FirstLogon.ps1')).toContain("-Name 'AutoAdminLogon' -Type 'String' -Value '1'");
+    // Schema 12: deploymentOnly, so no persistent Winlogon values; a persistent profile still writes them.
+    expect(embedded(r.root).get('FirstLogon.ps1')).not.toContain("-Name 'AutoAdminLogon'");
+    expect(embedded(generateOk(profile((p) => (p.accounts.autoLogon = 'persistent'))).root).get('FirstLogon.ps1')).toContain("-Name 'AutoAdminLogon' -Type 'String' -Value '1'");
   });
 
   it('writes an empty plain-text password: no placeholder, no Base64 substitute', () => {

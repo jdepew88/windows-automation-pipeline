@@ -90,6 +90,8 @@ function Format-WddStatus {
     if ($s.Contains('monitorLastRunUtc') -and $State -and $State.status -ne 'Completed') {
         $l.Add("Monitor checks : $(if ($s.monitorLastRunUtc) { "last $(Format-WddAge $s.monitorLastRunUtc)" } else { 'not run yet' }), every $(Get-WddMonitorInterval $Manifest) min$(if ($s.monitorOverdue) { ' - OVERDUE (see NEEDS ATTENTION)' })")
     }
+    # Schema 12: the temporary deployment power mode, and how it was restored.
+    if ($s.Contains('power') -and $s.power) { $l.Add("Power          : $($s.power.text)$(if ($s.power.technicianAction) { " $($s.power.technicianAction)" })") }
     if ($script:WddTaskVisibility -eq 'Limited') { $l.Add('Task view      : this window runs without administrator rights, so task problems are taken from the deployment monitor.') }
     # Schema 9: activation, reported apart from the installation results (never a key).
     if ($s.Contains('activation') -and $s.activation) {

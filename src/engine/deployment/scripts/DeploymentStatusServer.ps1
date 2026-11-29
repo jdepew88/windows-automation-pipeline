@@ -54,6 +54,10 @@ $script:MonitorVersion = '1.0.0'
 $script:MonitorFormat = 'windows-deployment-builder/monitor-status'
 $script:FirewallRuleName = 'WindowsDeploymentBuilder-Monitor'
 $script:TokenPattern = '^[A-Za-z0-9_-]{43}$'
+# Schema 12: an access link stops working 7 days after it was issued (a new one is issued and shown in
+# the Deployment Progress window), and DeploymentRecovery.ps1 -Action RevokeMonitorAccess replaces it
+# at once. A link is a read-only view, never administrative control.
+$script:TokenLifetimeHours = 168
 
 # ------------------------------------------------------------------------------------------------
 # Adapters (replaced by the tests)
@@ -111,9 +115,18 @@ function Get-WddMonitorSettings {
 function Initialize-WddMonitorInfo {
     param([hashtable] $Paths, [hashtable] $Settings, [switch] $Refresh)
     $old = Read-WddJson $Paths.MonitorInfo
-    $token = $(if ($old -is [hashtable] -and [string] $old['token'] -match $script:TokenPattern) { [string] $old['token'] } else { New-WddMonitorToken })
+    $now = Get-WddNow
+    $keep = $old -is [hashtable] -and [string] $old['token'] -match $script:TokenPattern
+    if ($keep -and $old['tokenExpiresUtc']) {
+        $exp = [datetime]::MinValue
+        if ([datetime]::TryParse([string] $old['tokenExpiresUtc'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref] $exp) -and $now -ge $exp.ToUniversalTime()) { $keep = $false; Write-WddLog 'Monitor: the access link expired; a new one was issued.' }
+    }
+    $token = $(if ($keep) { [string] $old['token'] } else { New-WddMonitorToken })
+    $issued = $(if ($keep -and $old['tokenIssuedUtc']) { [string] $old['tokenIssuedUtc'] } else { $now.ToString('o') })
+    $expires = $(if ($keep -and $old['tokenExpiresUtc']) { [string] $old['tokenExpiresUtc'] } else { $now.AddHours($script:TokenLifetimeHours).ToString('o') })
     $info = [ordered]@{ format = 'windows-deployment-builder/monitor-info'; port = $Settings.port; lanAccess = $Settings.lanAccess; token = $token; mode = 'serving'
-                        urls = @("http://127.0.0.1:$($Settings.port)"); firewall = 'NotNeeded'; message = ''; startedUtc = (Get-WddNow).ToString('o') }
+                        tokenIssuedUtc = $issued; tokenExpiresUtc = $expires; access = 'read-only'
+                        urls = @("http://127.0.0.1:$($Settings.port)"); firewall = 'NotNeeded'; message = ''; startedUtc = $now.ToString('o') }
     if ($Settings.lanAccess) {
         $addresses = @()
         try { $addresses = @(Get-WddLanAddresses) } catch { Write-WddLog "Monitor: network addresses could not be read: $($_.Exception.Message)" 'WARN' }
@@ -128,7 +141,8 @@ function Initialize-WddMonitorInfo {
         elseif ($info.firewall -ne 'Added') { $info.message = "The firewall rule could not be added ($($info.firewall)); other devices may not reach the monitor." }
         elseif ($cats.Count -and -not @($cats | Where-Object { $_ -ne 'Public' }).Count) { $info.message = 'This network is set to Public, so Windows Firewall blocks the monitor from other devices. To use it, set the network to Private (Settings > Network & internet > the connection > Private network).' }
     }
-    $same = $Refresh -and $old -is [hashtable] -and ((@($old['urls']) -join ' ') -eq (@($info.urls) -join ' ')) -and [string] $old['message'] -eq $info.message -and [string] $old['firewall'] -eq $info.firewall
+    if ($old -is [hashtable] -and $old['startedUtc']) { $info.startedUtc = $old['startedUtc'] }
+    $same = $Refresh -and $old -is [hashtable] -and ((@($old['urls']) -join ' ') -eq (@($info.urls) -join ' ')) -and [string] $old['message'] -eq $info.message -and [string] $old['firewall'] -eq $info.firewall -and [string] $old['token'] -eq $token
     if (-not $same) { Write-WddJson $Paths.MonitorInfo $info }
     return $info
 }
@@ -263,6 +277,8 @@ function Get-WddMonitorStatus {
             if ($e) { $m.activation[$k] = [ordered]@{ action = [string] $e['action']; status = [string] $e['status']; verified = [bool] $e['verified']; message = Protect-WddText $e['message'] } }
         }
     }
+    # Schema 12: the temporary deployment power mode (state and one sentence; only when the deployment uses it).
+    if ($snap.Contains('power') -and $snap.power) { $m.power = [ordered]@{ status = [string] $snap.power.status; active = [bool] $snap.power.active; text = Protect-WddText $snap.power.text } }
     # Devices: the final Device Manager check, or the driver stage's own assessment while it runs.
     $devices = @()
     if ($state.ContainsKey('deviceReport') -and $state.deviceReport -is [hashtable]) { $devices = @(@($state.deviceReport['unresolved']) | Where-Object { $_ -is [hashtable] }) }
@@ -420,7 +436,7 @@ function Start-WddStatusServer {
                 if ((Get-Date) -ge $nextCheck) {
                     $nextCheck = (Get-Date).AddSeconds(60)
                     if (Test-WddMonitorExpired $Paths $Settings) { $stop = $true; Stop-WddMonitor $Paths "The deployment finished; the final results were shown for $($Settings.finalReportHours) hour(s). The report stays on this computer."; break }
-                    if ($Settings.lanAccess) { try { $fresh = Initialize-WddMonitorInfo $Paths $Settings -Refresh; $context.Token = [string] $fresh.token } catch { } }
+                    try { $fresh = Initialize-WddMonitorInfo $Paths $Settings -Refresh; $context.Token = [string] $fresh.token } catch { }
                 }
             }
             if ($stop) { break }
@@ -471,6 +487,7 @@ $script:DashboardHtml = @'
       <dt>Last activity</dt><dd id="lastActivity">-</dd>
       <dt>Last contact with the monitor</dt><dd id="lastContact">-</dd>
     </dl>
+    <p id="power" class="activityText" hidden></p>
     <ul id="attention" class="attention"></ul>
   </section>
   <section class="card" aria-labelledby="wu-h"><h2 id="wu-h">Windows Update</h2><div id="wu"></div></section>
@@ -550,6 +567,7 @@ $script:DashboardJs = @'
     $('deployment').textContent = s.deploymentId || '-';
     $('lastActivity').textContent = when(s.lastActivityUtc);
     var at = $('attention'); clear(at); (s.attention || []).forEach(function (a) { at.appendChild(el('li', null, a)); });
+    var pw = $('power'); pw.hidden = !s.power; pw.textContent = s.power ? s.power.text : '';
 
     var wu = $('wu'); clear(wu);
     if (s.windowsUpdate) {

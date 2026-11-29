@@ -22,6 +22,23 @@ export function noApps(p: Profile): void {
   p.drivers.enabled = false;
 }
 
+/**
+ * Schema 12 changed these owner defaults (Owner-default (3)). Tests that reproduce answer files of
+ * earlier milestones set the earlier values, as they already do for the Phase 9 driver default.
+ */
+export function preSchema12Defaults(p: Profile): void {
+  Object.assign(p.setup, { bypassNetworkCheck: false, keepSensitiveFiles: false });
+  Object.assign(p.accounts, { autoLogon: 'persistent', deviceType: 'unspecified', touchscreen: 'unspecified' });
+  p.system.deleteWindowsOld = false;
+  Object.assign(p.explorer, { hiddenFiles: 'hideAll', showEndTask: false });
+  p.taskbar.icons = 'default';
+  Object.assign(p.start, { pinsMode: 'default', hideRecommendations: false });
+  Object.assign(p.bloatware, {
+    BingSearch: 'untouched', Camera: 'keep', Clock: 'keep', Copilot: 'untouched', Cortana: 'untouched', MailCalendar: 'keep', Office365: 'untouched',
+    Outlook: 'untouched', RdpClient: 'untouched', Recall: 'untouched', Solitaire: 'keep', StickyNotes: 'keep', ToDo: 'keep', WindowsMediaPlayer: 'untouched', ZuneMusic: 'keep',
+  });
+}
+
 export function generateOk(p: Profile): GenerateResult & { xml: string; root: XElement } {
   const r = generate(p);
   if (!r.ok) throw new Error(`Expected success, got: ${r.issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`);

@@ -210,6 +210,62 @@ export const MIGRATIONS: Record<number, Migration> = {
       note: `The built-in application profiles were rebuilt (Core Essentials, Gamer, Student / Office, Remote Support and others). This older profile keeps the applications its profiles selected before; choose "Use the new profile defaults" under Applications to adopt them.${renamed.size ? ` Saved profile id(s) ${[...renamed].map(([a, b]) => `"${a}" → "${b}"`).join(', ')} were renamed because they are now built-in profile ids.` : ''}`,
     };
   },
+
+  // v12 (deployment experience): device type and touchscreen, the network connection, automatic
+  // sign-in for the deployment only, temporary sleep prevention, Start / File Explorer recent-item
+  // options and the reusable profile in the ZIP. Every new field is set here, so the importer never
+  // fills them with the new factory defaults: an older profile generates what it generated before
+  // (same computer name, same Start and Explorer behaviour, same sign-in). The one addition is the
+  // temporary sleep prevention, which changes nothing after the deployment.
+  11: (input) => {
+    const value: Record<string, unknown> = { ...input };
+    const notes: string[] = [];
+    // The owner defaults schema 12 changed: a profile that never recorded one of these (saved before
+    // the field existed) keeps the earlier default instead of being filled with the new one.
+    for (const [section, fields] of Object.entries(V12_PREVIOUS_DEFAULTS)) {
+      const cur = isObj(value[section]) ? { ...(value[section] as Record<string, unknown>) } : {};
+      for (const [k, v] of Object.entries(fields)) if (cur[k] === undefined) cur[k] = v;
+      value[section] = cur;
+    }
+    if (isObj(value.accounts)) {
+      const a = { ...value.accounts };
+      if (a.deviceType === undefined) a.deviceType = 'unspecified';
+      if (a.touchscreen === undefined) a.touchscreen = 'unspecified';
+      value.accounts = a;
+    }
+    if (isObj(value.system)) {
+      const s = { ...value.system };
+      if (s.preventSleepDuringDeployment === undefined) {
+        s.preventSleepDuringDeployment = true;
+        notes.push('Sleep is now prevented while the deployment runs (a temporary power scheme, restored when it finishes or stops); turn it off under System if this computer must keep its own power settings during the deployment.');
+      }
+      value.system = s;
+    }
+    if (isObj(value.explorer)) value.explorer = { hideRecentInHome: false, hideFrequentFolders: false, ...value.explorer };
+    if (isObj(value.start)) value.start = { hideRecentFiles: false, hideRecommendations: false, hideRecentlyAddedApps: false, ...value.start };
+    if (isObj(value.wifi)) {
+      const w = value.wifi;
+      const connection = w.connection ?? (w.mode === 'parameters' || w.mode === 'profileXml' ? 'wifi' : 'unspecified');
+      value.wifi = { connection, ...w };
+      if (connection === 'unspecified') notes.push('Choose how this computer connects during installation (Ethernet, Wi-Fi or no network) under Network; until then the review warns that no connection is configured.');
+    }
+    if (isObj(value.output)) value.output = { profileSecrets: 'omit', ...value.output };
+    return { value, note: notes.length ? notes.join(' ') : undefined };
+  },
+};
+
+/** Owner defaults before schema 12 for the values schema 12 changed (Owner-default (3)). */
+const V12_PREVIOUS_DEFAULTS: Record<string, Record<string, unknown>> = {
+  setup: { bypassNetworkCheck: false, keepSensitiveFiles: false },
+  accounts: { autoLogon: 'persistent' },
+  system: { deleteWindowsOld: false },
+  explorer: { hiddenFiles: 'hideAll', showEndTask: false },
+  taskbar: { icons: 'default' },
+  start: { pinsMode: 'default' },
+  bloatware: {
+    BingSearch: 'untouched', Camera: 'keep', Clock: 'keep', Copilot: 'untouched', Cortana: 'untouched', MailCalendar: 'keep', Office365: 'untouched',
+    Outlook: 'untouched', RdpClient: 'untouched', Recall: 'untouched', Solitaire: 'keep', StickyNotes: 'keep', ToDo: 'keep', WindowsMediaPlayer: 'untouched', ZuneMusic: 'keep',
+  },
 };
 
 /** Built-in profile ids that first appeared in revision 2 (schema version 11). */

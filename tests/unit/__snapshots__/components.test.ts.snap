@@ -35,10 +35,10 @@ exports[`additional XML components > merges a valid component into the right pas
 	<settings pass="generalize" />
 	<settings pass="specialize">
 		<component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-			<ComputerName>Alex-Computer</ComputerName>
+			<ComputerName>Alex-Desktop</ComputerName>
 		</component>
 		<component name="Microsoft-Windows-Shell-Setup" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-			<ComputerName>Alex-Computer</ComputerName>
+			<ComputerName>Alex-Desktop</ComputerName>
 		</component>
 		<component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
 			<RunSynchronous>
@@ -141,7 +141,7 @@ exports[`additional XML components > merges a valid component into the right pas
 			<AutoLogon>
 				<Username>Alex</Username>
 				<Enabled>true</Enabled>
-				<LogonCount>1</LogonCount>
+				<LogonCount>30</LogonCount>
 				<Password>
 					<Value>UABhAHMAcwB3AG8AcgBkAA==</Value>
 					<PlainText>false</PlainText>
@@ -181,7 +181,7 @@ exports[`additional XML components > merges a valid component into the right pas
 			<AutoLogon>
 				<Username>Alex</Username>
 				<Enabled>true</Enabled>
-				<LogonCount>1</LogonCount>
+				<LogonCount>30</LogonCount>
 				<Password>
 					<Value>UABhAHMAcwB3AG8AcgBkAA==</Value>
 					<PlainText>false</PlainText>
@@ -231,20 +231,31 @@ if( [System.Environment]::OSVersion.Version.Build -lt 22000 -or $os.ProductType 
 }
 $selectors = @(
 	'Microsoft.Microsoft3DViewer';
+	'Microsoft.BingSearch';
+	'Microsoft.WindowsCamera';
 	'Clipchamp.Clipchamp';
+	'Microsoft.WindowsAlarms';
+	'Microsoft.Copilot';
+	'Microsoft.549981C3F5F10';
 	'Microsoft.WindowsFeedbackHub';
 	'Microsoft.Getstarted';
 	'Microsoft.WindowsMaps';
 	'Microsoft.MixedReality.Portal';
 	'Microsoft.BingNews';
+	'Microsoft.MicrosoftOfficeHub';
 	'Microsoft.Office.OneNote';
+	'Microsoft.OutlookForWindows';
 	'Microsoft.People';
 	'MicrosoftCorporationII.QuickAssist';
 	'Microsoft.SkypeApp';
+	'Microsoft.MicrosoftSolitaireCollection';
+	'Microsoft.MicrosoftStickyNotes';
 	'MicrosoftTeams';
 	'MSTeams';
+	'Microsoft.Todos';
 	'Microsoft.Wallet';
 	'Microsoft.BingWeather';
+	'Microsoft.ZuneMusic';
 	'Microsoft.ZuneVideo';
 );
 $getCommand = {
@@ -291,6 +302,7 @@ if( [System.Environment]::OSVersion.Version.Build -lt 22000 -or $os.ProductType 
 }
 $selectors = @(
 	'App.Support.QuickAssist';
+	'Media.WindowsMediaPlayer';
 );
 $getCommand = {
   Get-WindowsCapability -Online | Where-Object -Property 'State' -NotIn -Value @(
@@ -331,14 +343,147 @@ foreach( $selector in $selectors ) {
 	$result | ConvertTo-Json -Depth 3 -Compress;
 }
 		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\RemoveFeature.ps1">
+$os = Get-CimInstance -ClassName 'Win32_OperatingSystem';
+if( [System.Environment]::OSVersion.Version.Build -lt 22000 -or $os.ProductType -ne 1 ) {
+	"Skipping removal: expected Windows 11 client, found build $([System.Environment]::OSVersion.Version.Build), product type $($os.ProductType).";
+	return;
+}
+$selectors = @(
+	'Microsoft-RemoteDesktopConnection';
+	'Recall';
+);
+$getCommand = {
+  Get-WindowsOptionalFeature -Online | Where-Object -Property 'State' -NotIn -Value @(
+    'Disabled';
+    'DisabledWithPayloadRemoved';
+  );
+};
+$filterCommand = {
+  $_.FeatureName -eq $selector;
+};
+$removeCommand = {
+  [CmdletBinding()]
+  param(
+    [Parameter( Mandatory, ValueFromPipeline )]
+    $InputObject
+  );
+  process {
+    $InputObject | Disable-WindowsOptionalFeature -Online -Remove -NoRestart -ErrorAction 'Continue';
+  }
+};
+$type = 'Feature';
+$installed = &amp; $getCommand;
+foreach( $selector in $selectors ) {
+	$result = [ordered] @{
+		Selector = $selector;
+	};
+	if( $found = $installed | Where-Object -FilterScript $filterCommand ) {
+		$result.Output = $found | &amp; $removeCommand;
+		if( $? ) {
+			$result.Message = "\${type} removed.";
+		} else {
+			$result.Message = "\${type} not removed.";
+			$result.Error = $Error[0];
+		}
+	} else {
+		$result.Message = "\${type} not installed.";
+	}
+	$result | ConvertTo-Json -Depth 3 -Compress;
+}
+		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\TaskbarLayoutModification.xml">
+&lt;LayoutModificationTemplate xmlns="http://schemas.microsoft.com/Start/2014/LayoutModification" xmlns:defaultlayout="http://schemas.microsoft.com/Start/2014/FullDefaultLayout" xmlns:start="http://schemas.microsoft.com/Start/2014/StartLayout" xmlns:taskbar="http://schemas.microsoft.com/Start/2014/TaskbarLayout" Version="1"&gt;
+	&lt;CustomTaskbarLayoutCollection PinListPlacement="Replace"&gt;
+		&lt;defaultlayout:TaskbarLayout&gt;
+			&lt;taskbar:TaskbarPinList&gt;
+				&lt;taskbar:DesktopApp DesktopApplicationLinkPath="#leaveempty" /&gt;
+			&lt;/taskbar:TaskbarPinList&gt;
+		&lt;/defaultlayout:TaskbarLayout&gt;
+	&lt;/CustomTaskbarLayoutCollection&gt;
+&lt;/LayoutModificationTemplate&gt;
+		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\UnlockStartLayout.vbs">
+HKU = &amp;H80000003
+Set reg = GetObject("winmgmts://./root/default:StdRegProv")
+Set fso = CreateObject("Scripting.FileSystemObject")
+
+If reg.EnumKey(HKU, "", sids) = 0 Then
+	If Not IsNull(sids) Then
+		For Each sid In sids
+			key = sid + "\\Software\\Policies\\Microsoft\\Windows\\Explorer"
+			name = "LockedStartLayout"
+			If reg.GetDWORDValue(HKU, key, name, existing) = 0 Then
+				reg.SetDWORDValue HKU, key, name, 0
+			End If
+		Next
+	End If
+End If
+		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\UnlockStartLayout.xml">
+&lt;Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"&gt;
+	&lt;Triggers&gt;
+		&lt;EventTrigger&gt;
+			&lt;Enabled&gt;true&lt;/Enabled&gt;
+			&lt;Subscription&gt;&amp;lt;QueryList&amp;gt;&amp;lt;Query Id="0" Path="Application"&amp;gt;&amp;lt;Select Path="Application"&amp;gt;*[System[Provider[@Name='UnattendGenerator'] and EventID=1]]&amp;lt;/Select&amp;gt;&amp;lt;/Query&amp;gt;&amp;lt;/QueryList&amp;gt;&lt;/Subscription&gt;
+		&lt;/EventTrigger&gt;
+	&lt;/Triggers&gt;
+	&lt;Principals&gt;
+		&lt;Principal id="Author"&gt;
+			&lt;UserId&gt;S-1-5-18&lt;/UserId&gt;
+			&lt;RunLevel&gt;LeastPrivilege&lt;/RunLevel&gt;
+		&lt;/Principal&gt;
+	&lt;/Principals&gt;
+	&lt;Settings&gt;
+		&lt;MultipleInstancesPolicy&gt;IgnoreNew&lt;/MultipleInstancesPolicy&gt;
+		&lt;DisallowStartIfOnBatteries&gt;false&lt;/DisallowStartIfOnBatteries&gt;
+		&lt;StopIfGoingOnBatteries&gt;false&lt;/StopIfGoingOnBatteries&gt;
+		&lt;AllowHardTerminate&gt;true&lt;/AllowHardTerminate&gt;
+		&lt;StartWhenAvailable&gt;false&lt;/StartWhenAvailable&gt;
+		&lt;RunOnlyIfNetworkAvailable&gt;false&lt;/RunOnlyIfNetworkAvailable&gt;
+		&lt;IdleSettings&gt;
+			&lt;StopOnIdleEnd&gt;true&lt;/StopOnIdleEnd&gt;
+			&lt;RestartOnIdle&gt;false&lt;/RestartOnIdle&gt;
+		&lt;/IdleSettings&gt;
+		&lt;AllowStartOnDemand&gt;true&lt;/AllowStartOnDemand&gt;
+		&lt;Enabled&gt;true&lt;/Enabled&gt;
+		&lt;Hidden&gt;false&lt;/Hidden&gt;
+		&lt;RunOnlyIfIdle&gt;false&lt;/RunOnlyIfIdle&gt;
+		&lt;WakeToRun&gt;false&lt;/WakeToRun&gt;
+		&lt;ExecutionTimeLimit&gt;PT72H&lt;/ExecutionTimeLimit&gt;
+		&lt;Priority&gt;7&lt;/Priority&gt;
+	&lt;/Settings&gt;
+	&lt;Actions Context="Author"&gt;
+		&lt;Exec&gt;
+			&lt;Command&gt;C:\\Windows\\System32\\wscript.exe&lt;/Command&gt;
+			&lt;Arguments&gt;C:\\Windows\\Setup\\Scripts\\UnlockStartLayout.vbs&lt;/Arguments&gt;
+		&lt;/Exec&gt;
+	&lt;/Actions&gt;
+&lt;/Task&gt;
+		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\SetStartPins.ps1">
+$json = '{"pinnedList":[]}';
+if( [System.Environment]::OSVersion.Version.Build -lt 20000 ) {
+	return;
+}
+$key = 'Registry::HKLM\\SOFTWARE\\Microsoft\\PolicyManager\\current\\device\\Start';
+New-Item -Path $key -ItemType 'Directory' -ErrorAction 'SilentlyContinue';
+Set-ItemProperty -LiteralPath $key -Name 'ConfigureStartPins' -Value $json -Type 'String';
+		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Specialize.ps1">
 $scripts = @(
+	{
+		reg.exe add "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OOBE" /v BypassNRO /t REG_DWORD /d 1 /f;
+	};
 	{
 		@(
 		  'C:\\Users\\Default\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\OneDrive.lnk';
 		  'C:\\Windows\\System32\\OneDriveSetup.exe';
 		  'C:\\Windows\\SysWOW64\\OneDriveSetup.exe';
 		) | Where-Object -FilterScript { [System.IO.File]::Exists( $_ ); } | Remove-Item -Verbose -ErrorAction 'Continue';
+	};
+	{
+		Remove-Item -LiteralPath 'Registry::HKLM\\Software\\Microsoft\\WindowsUpdate\\Orchestrator\\UScheduler_Oobe\\OutlookUpdate' -Force -ErrorAction 'SilentlyContinue';
 	};
 	{
 		reg.exe add "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Communications" /v ConfigureChatAutoInstall /t REG_DWORD /d 0 /f;
@@ -348,6 +493,16 @@ $scripts = @(
 	};
 	{
 		&amp; 'C:\\Windows\\Setup\\Scripts\\RemoveCapability.ps1';
+	};
+	{
+		&amp; 'C:\\Windows\\Setup\\Scripts\\RemoveFeature.ps1';
+	};
+	{
+		reg.exe add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent" /v "DisableCloudOptimizedContent" /t REG_DWORD /d 1 /f;
+		[System.Diagnostics.EventLog]::CreateEventSource( 'UnattendGenerator', 'Application' );
+	};
+	{
+		Register-ScheduledTask -TaskName 'UnlockStartLayout' -Xml $( Get-Content -LiteralPath 'C:\\Windows\\Setup\\Scripts\\UnlockStartLayout.xml' -Raw );
 	};
 	{
 		reg.exe add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Dsh" /v "AllowNewsAndInterests" /t REG_DWORD /d 0 /f;
@@ -405,6 +560,9 @@ $scripts = @(
 	{
 		Remove-Item -LiteralPath 'C:\\Users\\Public\\Desktop\\Microsoft Edge.lnk' -ErrorAction 'SilentlyContinue' -Verbose;
 	};
+	{
+		&amp; 'C:\\Windows\\Setup\\Scripts\\SetStartPins.ps1';
+	};
 );
 
 &amp; {
@@ -425,6 +583,12 @@ $scripts = @(
 		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\UserOnce.ps1">
 $scripts = @(
+	{
+		Get-AppxPackage -Name 'Microsoft.Windows.Ai.Copilot.Provider' | Remove-AppxPackage;
+	};
+	{
+		[System.Diagnostics.EventLog]::WriteEntry( 'UnattendGenerator', "User '$env:USERNAME' has requested to unlock the Start menu layout.", [System.Diagnostics.EventLogEntryType]::Information, 1 );
+	};
 	{
 		Set-ItemProperty -LiteralPath 'Registry::HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'LaunchTo' -Type 'DWord' -Value 1;
 	};
@@ -496,10 +660,20 @@ $scripts = @(
 		Remove-ItemProperty -LiteralPath 'Registry::HKU\\DefaultUser\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'OneDriveSetup' -Force -ErrorAction 'Continue';
 	};
 	{
+		reg.exe add "HKU\\DefaultUser\\Software\\Policies\\Microsoft\\Windows\\Explorer" /v "StartLayoutFile" /t REG_SZ /d "C:\\Windows\\Setup\\Scripts\\TaskbarLayoutModification.xml" /f;
+		reg.exe add "HKU\\DefaultUser\\Software\\Policies\\Microsoft\\Windows\\Explorer" /v "LockedStartLayout" /t REG_DWORD /d 1 /f;
+	};
+	{
 		reg.exe add "HKU\\DefaultUser\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced" /v "TaskbarAl" /t REG_DWORD /d 0 /f;
 	};
 	{
 		reg.exe add "HKU\\DefaultUser\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced" /v "HideFileExt" /t REG_DWORD /d 0 /f;
+	};
+	{
+		reg.exe add "HKU\\DefaultUser\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced" /v "Hidden" /t REG_DWORD /d 1 /f;
+	};
+	{
+		reg.exe add "HKU\\DefaultUser\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings" /v "TaskbarEndTask" /t REG_DWORD /d 1 /f;
 	};
 	{
 		$params = @{
@@ -552,6 +726,9 @@ $scripts = @(
 		reg.exe add "HKU\\DefaultUser\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot" /v "TurnOffWindowsCopilot" /t REG_DWORD /d 1 /f;
 	};
 	{
+		reg.exe add "HKU\\DefaultUser\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced" /v "Start_IrisRecommendations" /t REG_DWORD /d 0 /f;
+	};
+	{
 		reg.exe add "HKU\\DefaultUser\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce" /v "UnattendedSetup" /t REG_SZ /d "powershell.exe -WindowStyle \\""Normal\\"" -ExecutionPolicy \\""Unrestricted\\"" -NoProfile -File \\""C:\\Windows\\Setup\\Scripts\\UserOnce.ps1\\""" /f;
 	};
 );
@@ -575,21 +752,10 @@ $scripts = @(
 		<File path="C:\\Windows\\Setup\\Scripts\\FirstLogon.ps1">
 $scripts = @(
 	{
-		Remove-ItemProperty -LiteralPath 'Registry::HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name 'AutoLogonCount' -Force -ErrorAction 'SilentlyContinue';
-		Set-ItemProperty -LiteralPath 'Registry::HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name 'AutoAdminLogon' -Type 'String' -Value '1' -Force;
-		Set-ItemProperty -LiteralPath 'Registry::HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name 'DefaultUserName' -Type 'String' -Value 'Alex' -Force;
-		Set-ItemProperty -LiteralPath 'Registry::HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name 'DefaultDomainName' -Type 'String' -Value $env:COMPUTERNAME -Force;
-		Set-ItemProperty -LiteralPath 'Registry::HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name 'DefaultPassword' -Type 'String' -Value '' -Force;
-	};
-	{
 		Enable-ComputerRestore -Drive 'C:\\';
 	};
 	{
-		Remove-Item -LiteralPath @(
-			'C:\\Windows\\Panther\\unattend.xml';
-			'C:\\Windows\\Panther\\unattend-original.xml';
-			'C:\\Windows\\Setup\\Scripts\\Wifi.xml';
-		) -Force -ErrorAction 'SilentlyContinue' -Verbose;
+		cmd.exe /c "rmdir C:\\Windows.old";
 	};
 );
 
@@ -10747,7 +10913,81 @@ function Get-WddPaths {
         # Orchestrator 1.2.0: the timestamped activity feed and the LAN monitor's address and token.
         Activity      = Join-Path $deployment 'activity.jsonl'
         MonitorInfo   = Join-Path $state 'monitor.json'
+        # Schema 12: the temporary deployment settings (DeploymentPower.ps1) and how they were undone.
+        Power         = Join-Path $deployment 'power.json'
+        AutoLogon     = Join-Path $deployment 'autologon.json'
     }
+}
+
+# ------------------------------------------------------------------------------------------------
+# Temporary deployment settings (schema 12): read-only views. DeploymentPower.ps1 changes them.
+# ------------------------------------------------------------------------------------------------
+
+&lt;# The record of one temporary setting ('Power' or 'AutoLogon'), or $null (none: an older package, or not requested). #&gt;
+function Read-WddOverrideRecord {
+    param([hashtable] $Paths, [ValidateSet('Power', 'AutoLogon')] [string] $Kind)
+    $p = $(if ($Paths.ContainsKey($Kind)) { $Paths[$Kind] } elseif ($Paths['Deployment']) { Join-Path $Paths.Deployment $(if ($Kind -eq 'Power') { 'power.json' } else { 'autologon.json' }) } else { $null })
+    if (-not $p) { return $null }
+    $r = Read-WddJson $p
+    if ($r -is [hashtable] -and $r['status']) { return $r }
+    return $null
+}
+
+$script:WddPowerTexts = @{
+    Activating    = 'Deployment power mode is being turned on.'
+    Active        = "Deployment power mode active $([char] 0x2014) automatic sleep temporarily disabled."
+    Restored      = 'Automatic sleep is back: the original power plan is active again.'
+    Fallback      = 'The original power plan no longer exists, so Balanced was made active (exact restoration unavailable).'
+    RestoreFailed = 'The original power plan could not be restored.'
+    EnableFailed  = 'Deployment power mode could not be turned on; Windows keeps its own sleep settings.'
+}
+
+&lt;#
+    The power section of status.json (progress window, LAN monitor): $null when the deployment does
+    not change the power plan. Plan names and states only.
+#&gt;
+function Get-WddPowerView {
+    param([hashtable] $Paths)
+    $r = Read-WddOverrideRecord $Paths 'Power'
+    if (-not $r) { return $null }
+    $st = [string] $r['status']
+    $orig = $(if ($r['originalScheme'] -is [hashtable]) { [string] $r['originalScheme']['name'] } else { '' })
+    $text = $(if ($script:WddPowerTexts.ContainsKey($st)) { $script:WddPowerTexts[$st] } else { $st })
+    if ($st -eq 'Restored' -and $orig) { $text = "Automatic sleep is back: the original power plan ($orig) is active again." }
+    if ($st -eq 'Restored' -and $r['userChangedScheme'] -is [hashtable]) { $text = "The power plan was changed to $([string] $r['userChangedScheme']['name']) during the deployment; that choice was kept and the temporary plan was removed." }
+    if ($st -in 'RestoreFailed', 'EnableFailed' -and $r['message']) { $text = "$text $([string] $r['message'])" }
+    [ordered]@{ status = $st; active = ($st -in 'Active', 'Activating'); text = $text; originalScheme = $orig
+                activatedUtc = $r['activatedUtc']; restoredUtc = $r['restoredUtc']; technicianAction = [string] $r['technicianAction'] }
+}
+
+&lt;# The report sections of the temporary settings (deployment-report.json): power and autoLogon, each $null when not used. #&gt;
+function Get-WddOverridesReport {
+    param([hashtable] $Paths)
+    $p = Read-WddOverrideRecord $Paths 'Power'
+    $a = Read-WddOverrideRecord $Paths 'AutoLogon'
+    $power = $null
+    if ($p) {
+        $st = [string] $p['status']
+        $power = [ordered]@{
+            status           = $st
+            originalScheme   = $p['originalScheme']
+            temporaryScheme  = $p['temporaryScheme']
+            captured         = $p['captured']
+            activatedUtc     = $p['activatedUtc']
+            restoration      = [ordered]@{ attempted = ([int] $p['restoreAttempts'] -gt 0); succeeded = ($st -in 'Restored', 'Fallback'); exact = ($st -eq 'Restored' -and $p['userChangedScheme'] -isnot [hashtable])
+                                           restoredUtc = $p['restoredUtc']; reason = [string] $p['restoreReason']; verification = $p['verification']
+                                           userChangedScheme = $p['userChangedScheme']; temporarySchemeRemoved = $p['tempSchemeRemoved'] }
+            message          = (Get-WddPowerView $Paths).text
+            detail           = [string] $p['message']
+            technicianAction = [string] $p['technicianAction']
+        }
+    }
+    $auto = $null
+    if ($a) {
+        $auto = [ordered]@{ status = [string] $a['status']; user = [string] $a['user']; disabledUtc = $a['disabledUtc']; reason = [string] $a['reason']
+                            before = $a['before']; after = $a['after']; message = [string] $a['message']; technicianAction = [string] $a['technicianAction'] }
+    }
+    return [ordered]@{ power = $power; autoLogon = $auto }
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -11183,6 +11423,9 @@ function Get-WddSnapshot {
     }
     # Schema 9: the activation stage (only when the deployment has one).
     if ($Manifest.ContainsKey('activation') -and $Manifest.activation) { $snap.activation = Get-WddActivationView $Manifest $State }
+    # Schema 12: the temporary deployment power mode (only when the deployment uses it).
+    $pv = Get-WddPowerView $Paths
+    if ($pv) { $snap.power = $pv }
     if ($snap.monitorOverdue) {
         $snap.needsAttention = @(@($snap.needsAttention) + @("Deployment monitor: it has not run since $(if ($snap.monitorLastRunUtc) { Format-WddAge $snap.monitorLastRunUtc } else { 'the deployment started' }) (it should run every $(Get-WddMonitorInterval $Manifest) minutes as SYSTEM, task \\WindowsDeploymentBuilder\\Deployment). Nothing is finished or restarted automatically until it runs again; run Resume-Deployment.ps1 as administrator."))
     }
@@ -11414,6 +11657,589 @@ function Get-WddDeploymentOutcome {
     return &amp; $o 'InProgress' $(if ($waiting.Count) { (($waiting | ForEach-Object { "$($_.name): $($_.activity)" }) -join ' ') } else { 'Launching the deployment stages; no engine has reported yet.' })
 }
 		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\scripts\\common\\DeploymentPower.ps1">
+#Requires -Version 5.1
+&lt;#
+.SYNOPSIS
+    Windows Deployment Builder - temporary deployment settings (schema 12): no automatic sleep while
+    the deployment runs, and the deployment-only automatic sign-in switched off at its end.
+
+.DESCRIPTION
+    Dot-sourced by Initialize-Deployment.ps1, Complete-Deployment.ps1 (and through them the monitor
+    and the recovery tool) and Resume-Deployment.ps1: defines functions only. Run by itself with
+    -WdpMode Guard it is the crash-safe guard (\\WindowsDeploymentBuilder\\PowerGuard, SYSTEM, at
+    startup and hourly).
+
+    What the manifest asks for (temporaryOverrides; older manifests have none, which means both off):
+      preventSleep  The active power plan is recorded (GUID, name, and for the record the AC/DC
+                    sleep, hibernate and display timeouts), copied (powercfg /duplicatescheme) to
+                    "WDB Deployment (temporary)" with sleep and hibernate after idle set to Never
+                    (AC and DC) in that copy only, and the copy is made active. The original plan,
+                    the firmware, thermal and critical-battery settings are never changed (the copy
+                    inherits the original's critical battery action). The display timeout is left as
+                    it is. Everything is written to &lt;dataRoot&gt;\\Deployment\\power.json BEFORE the plan
+                    is switched.
+                    At the end the original plan is made active again and checked, and the copy is
+                    deleted. If the original plan no longer exists, Balanced
+                    (381b4222-f694-41f0-9685-ff5bb260df2e) is made active and the record says that
+                    exact restoration was unavailable. A plan the user chose by hand during the
+                    deployment is kept (never fought); only the temporary copy is removed.
+      autoLogon     The answer file signs in automatically while the deployment runs (Windows
+                    Setup's counted AutoLogon). At the end AutoAdminLogon is set to 0 and
+                    AutoLogonCount and DefaultPassword are removed (DefaultUserName stays), recorded
+                    in &lt;dataRoot&gt;\\Deployment\\autologon.json. Never done for packages that do not ask
+                    for it (persistent, firstLogonOnly, none keep their behaviour).
+
+    Every terminal path undoes them (Restore-WddTemporaryOverrides; idempotent, safe to call many
+    times): the end of the deployment (success, follow-up, failures, deadline), the minimal-report
+    fallback, the monitor's terminal exits (finished, integrity failure, damaged state, no state).
+    A recovery that reopens the deployment turns the power mode on again; the monitor's end undoes it.
+
+    Crash and power-loss safety does not rely on "finally": while anything is in effect the guard
+    task runs at every startup and hourly. It classifies the deployment from the orchestrator's own
+    state (Running, AwaitingRestart, ResumePending, Terminal, Orphaned) and undoes the settings only
+    when the deployment is terminal or orphaned (no state; the monitor task gone and no monitor run
+    for 6 hours; 12 hours past the deadline; or older than the deadline plus 48 hours), never during
+    a restart or resume the deployment is waiting for. Then it removes itself.
+
+    Every powercfg call goes through Invoke-WdpPowerCfg and every Winlogon registry access through
+    Invoke-WdpWinlogon, so the tests replace exactly those; with WDB_NO_SYSTEM_CHANGES set in the
+    environment both refuse to touch the real computer.
+#&gt;
+[CmdletBinding()]
+param(
+    [string] $WdpMode = ''
+)
+
+$script:WdpMain = $MyInvocation.InvocationName -ne '.'
+$script:WdpArgs = @{ Mode = $WdpMode }
+Set-StrictMode -Version 2.0
+
+$script:WdpVersion = '1.0.0'
+$script:WdpTempName = 'WDB Deployment (temporary)'
+$script:WdpTempDescription = 'Created by Windows Deployment Builder while the deployment runs: no automatic sleep or hibernation. Removed when the deployment finishes; the original plan is made active again.'
+$script:WdpBalanced = '381b4222-f694-41f0-9685-ff5bb260df2e'
+$script:WdpGuardTask = @{ path = '\\WindowsDeploymentBuilder\\'; name = 'PowerGuard' }
+$script:WdpWinlogonKey = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'
+# Guard limits: hours without a monitor run (task gone), hours past the deadline, hours added to the deadline as the absolute bound.
+$script:WdpGuardLimits = @{ monitorStaleHours = 6; deadlineMarginHours = 12; maxAgeExtraHours = 48; maxRestoreAttempts = 5 }
+$script:WdpGuidPattern = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+
+# ------------------------------------------------------------------------------------------------
+# Adapters (the ONLY places that touch the computer; replaced by the tests)
+# ------------------------------------------------------------------------------------------------
+
+&lt;# Runs powercfg.exe with these arguments: @{ ExitCode; Output (lines) }. #&gt;
+function Invoke-WdpPowerCfg {
+    param([string[]] $Arguments)
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw "powercfg $($Arguments -join ' ') refused: WDB_NO_SYSTEM_CHANGES is set (test run)." }
+    $exe = Join-Path $env:SystemRoot 'System32\\powercfg.exe'
+    # Windows PowerShell 5.1 turns a native stderr line into a terminating error under 'Stop'.
+    $ErrorActionPreference = 'Continue'
+    $out = @(&amp; $exe @Arguments 2&gt;&amp;1 | ForEach-Object { [string] $_ })
+    return @{ ExitCode = [int] $LASTEXITCODE; Output = $out }
+}
+
+&lt;#
+    The Winlogon values of the automatic sign-in. Get returns @{ AutoAdminLogon; AutoLogonCount;
+    DefaultUserName; PasswordStored } (the password itself is never read); Set writes a string
+    value; Remove deletes a value if it exists.
+#&gt;
+function Invoke-WdpWinlogon {
+    param([ValidateSet('Get', 'Set', 'Remove')] [string] $Operation, [string] $Name = '', [string] $Value = '')
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw "Winlogon $Operation $Name refused: WDB_NO_SYSTEM_CHANGES is set (test run)." }
+    $key = $script:WdpWinlogonKey
+    switch ($Operation) {
+        'Get' {
+            $item = Get-Item -LiteralPath $key -ErrorAction Stop
+            $names = @($item.GetValueNames())
+            $count = $item.GetValue('AutoLogonCount', $null)
+            return @{ AutoAdminLogon = [string] $item.GetValue('AutoAdminLogon', ''); AutoLogonCount = $(if ($null -ne $count) { [int] $count } else { $null })
+                      DefaultUserName = [string] $item.GetValue('DefaultUserName', ''); PasswordStored = ($names -contains 'DefaultPassword') }
+        }
+        'Set' { Set-ItemProperty -LiteralPath $key -Name $Name -Value $Value -Type String -ErrorAction Stop }
+        'Remove' {
+            $item = Get-Item -LiteralPath $key -ErrorAction Stop
+            if (@($item.GetValueNames()) -contains $Name) { Remove-ItemProperty -LiteralPath $key -Name $Name -ErrorAction Stop }
+        }
+    }
+}
+
+&lt;# The guard task (SYSTEM): at every startup (after 10 minutes) and hourly, while a temporary setting is in effect. #&gt;
+function Register-WdpGuardTask {
+    param([hashtable] $Paths, [hashtable] $Manifest)
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Registering the power guard task refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    $script = Join-Path $Paths.Package 'scripts\\common\\DeploymentPower.ps1'
+    $ps = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+    $action = New-ScheduledTaskAction -Execute $ps -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \`"$script\`" -WdpMode Guard"
+    $atStartup = New-ScheduledTaskTrigger -AtStartup
+    $atStartup.Delay = 'PT10M'
+    $days = [Math]::Ceiling((Get-WdpDeadlineHours $Manifest) / 24) + 7
+    $every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(60) -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration (New-TimeSpan -Days $days)
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
+    Register-ScheduledTask -TaskName $script:WdpGuardTask.name -TaskPath $script:WdpGuardTask.path -Action $action -Trigger @($atStartup, $every) -Principal $principal -Settings $settings -Force \`
+        -Description 'Windows Deployment Builder: restores the original power plan and switches off the deployment-only automatic sign-in if the deployment ends without doing it (crash, power loss, abandoned deployment). Removes itself.' | Out-Null
+}
+
+&lt;# True when the process that holds the power mode (a recovery tool run) still runs. #&gt;
+function Test-WdpProcessAlive {
+    param([int] $ProcessId)
+    return [bool] (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)
+}
+
+# ------------------------------------------------------------------------------------------------
+# Records
+# ------------------------------------------------------------------------------------------------
+
+function Get-WdpRecordPath {
+    param([hashtable] $Paths, [string] $Kind)
+    if ($Paths.ContainsKey($Kind)) { return $Paths[$Kind] }
+    return (Join-Path $Paths.Deployment $(if ($Kind -eq 'Power') { 'power.json' } else { 'autologon.json' }))
+}
+
+function Save-WdpRecord {
+    param([hashtable] $Paths, [string] $Kind, $Record)
+    $Record.updatedUtc = (Get-WddNow).ToString('o')
+    Write-WddJson (Get-WdpRecordPath $Paths $Kind) $Record -Backup
+}
+
+function Add-WdpHistory {
+    param($Record, [string] $Event)
+    $Record.history = @(@(@($Record['history']) | Where-Object { $_ }) + @([ordered]@{ utc = (Get-WddNow).ToString('o'); event = $Event }) | Select-Object -Last 40)
+}
+
+function Get-WdpDeadlineHours {
+    param([hashtable] $Manifest)
+    $o = $(if ($Manifest -and $Manifest['failureHandling'] -is [hashtable]) { $Manifest.failureHandling['orchestrator'] } else { $null })
+    if ($o -is [hashtable] -and $o['deadlineHours']) { return [double] $o['deadlineHours'] }
+    return 72
+}
+
+&lt;# What this package asks for (temporaryOverrides). An older manifest asks for nothing. #&gt;
+function Get-WddOverrideRequest {
+    param([hashtable] $Manifest)
+    $t = $(if ($Manifest -and $Manifest.ContainsKey('temporaryOverrides')) { $Manifest['temporaryOverrides'] } else { $null })
+    $auto = $(if ($t -is [hashtable] -and $t['autoLogon'] -is [hashtable]) { $t['autoLogon'] } else { $null })
+    return @{ PreventSleep = [bool] ($t -is [hashtable] -and $t['preventSleep']); AutoLogon = $auto }
+}
+
+&lt;#
+    True while a temporary setting is (or may still be) in effect: the power mode is on (or was being
+    switched on), its restoration failed and may be retried, or the automatic sign-in is not
+    switched off yet.
+#&gt;
+function Test-WddOverridesPending {
+    param([hashtable] $Paths)
+    $p = Read-WddOverrideRecord $Paths 'Power'
+    $a = Read-WddOverrideRecord $Paths 'AutoLogon'
+    $max = $script:WdpGuardLimits.maxRestoreAttempts
+    if ($p -and ([string] $p['status'] -in 'Active', 'Activating' -or ([string] $p['status'] -eq 'RestoreFailed' -and [int] $p['restoreAttempts'] -lt $max))) { return $true }
+    if ($a -and ([string] $a['status'] -eq 'Active' -or ([string] $a['status'] -eq 'Failed' -and [int] $a['attempts'] -lt $max))) { return $true }
+    return $false
+}
+
+# ------------------------------------------------------------------------------------------------
+# powercfg (read)
+# ------------------------------------------------------------------------------------------------
+
+function Invoke-WdpPowerCfgChecked {
+    param([string[]] $Arguments)
+    $r = Invoke-WdpPowerCfg $Arguments
+    if ($r.ExitCode -ne 0) { throw "powercfg $($Arguments -join ' ') failed (exit code $($r.ExitCode)): $((@($r.Output) | Where-Object { $_ }) -join ' ')".Trim() }
+    return $r
+}
+
+&lt;# The active plan: @{ guid; name } (the label text is localized; the GUID and the name in brackets are not). #&gt;
+function Get-WdpActiveScheme {
+    $r = Invoke-WdpPowerCfgChecked @('/getactivescheme')
+    $text = (@($r.Output) -join ' ')
+    if ($text -notmatch "($($script:WdpGuidPattern))\\s*(?:\\((.*)\\))?") { throw "powercfg /getactivescheme returned no plan: $text" }
+    $name = $(if ($Matches.Count -gt 2 -and $Matches[2]) { $Matches[2].Trim() } else { '' })
+    return @{ guid = $Matches[1].ToLowerInvariant(); name = $name }
+}
+
+&lt;# Every power plan's GUID (lower case). #&gt;
+function Get-WdpSchemes {
+    $r = Invoke-WdpPowerCfgChecked @('/list')
+    return @(@($r.Output) | ForEach-Object { if ($_ -match "($($script:WdpGuidPattern))") { $Matches[1].ToLowerInvariant() } })
+}
+
+&lt;# One setting's AC and DC value in seconds (the last two hexadecimal values of powercfg /query), or $null. #&gt;
+function Get-WdpSettingValue {
+    param([string] $Scheme, [string] $SubGroup, [string] $Setting)
+    try {
+        $r = Invoke-WdpPowerCfgChecked @('/query', $Scheme, $SubGroup, $Setting)
+        $hex = @([regex]::Matches((@($r.Output) -join "\`n"), '0x([0-9a-fA-F]{8})') | ForEach-Object { $_.Groups[1].Value })
+        if ($hex.Count -lt 2) { return $null }
+        return [ordered]@{ ac = [Convert]::ToInt64($hex[$hex.Count - 2], 16); dc = [Convert]::ToInt64($hex[$hex.Count - 1], 16) }
+    } catch { return $null }
+}
+
+function Get-WdpCapturedValues {
+    param([string] $Scheme)
+    [ordered]@{
+        sleepIdle     = Get-WdpSettingValue $Scheme 'SUB_SLEEP' 'STANDBYIDLE'
+        hibernateIdle = Get-WdpSettingValue $Scheme 'SUB_SLEEP' 'HIBERNATEIDLE'
+        displayIdle   = Get-WdpSettingValue $Scheme 'SUB_VIDEO' 'VIDEOIDLE'
+    }
+}
+
+# ------------------------------------------------------------------------------------------------
+# Power mode
+# ------------------------------------------------------------------------------------------------
+
+&lt;#
+    Turns the deployment power mode on (idempotent). Returns the record. A plan the user selected
+    while it is on is recorded and left alone. Never throws.
+#&gt;
+function Enable-WdpPreventSleep {
+    param([hashtable] $Paths, [string] $Reason, [switch] $HoldForProcess)
+    $rec = Read-WddOverrideRecord $Paths 'Power'
+    $prev = $(if ($rec) { [string] $rec['status'] } else { '' })
+    if ($prev -eq 'Active') {
+        # Already on: check it is still the active plan; a different plan is the user's choice.
+        try {
+            $active = Get-WdpActiveScheme
+            $temp = [string] $rec['temporaryScheme']['guid']
+            if ($active.guid -ne $temp -and -not ($rec['userChangedScheme'] -is [hashtable] -and [string] $rec['userChangedScheme']['guid'] -eq $active.guid)) {
+                $rec.userChangedScheme = [ordered]@{ guid = $active.guid; name = $active.name; seenUtc = (Get-WddNow).ToString('o') }
+                Add-WdpHistory $rec "The power plan $($active.name) ($($active.guid)) was selected during the deployment; it is left as it is."
+                Save-WdpRecord $Paths 'Power' $rec
+                Add-WddActivity $Paths "The power plan was changed to $($active.name) during the deployment. The deployment does not change it back; automatic sleep may apply again." 'warning'
+            }
+        } catch { Write-WddLog "Power mode: could not check the active plan: $($_.Exception.Message)" 'WARN' }
+        return $rec
+    }
+    $now = (Get-WddNow).ToString('o')
+    $new = [ordered]@{
+        format = 'windows-deployment-builder/deployment-power'; version = 1; engine = $script:WdpVersion
+        status = 'Activating'; requestedUtc = $now; requestedBy = $Reason
+        originalScheme = $null; temporaryScheme = $null; captured = $null
+        temporaryValues = [ordered]@{ sleepIdle = [ordered]@{ ac = 0; dc = 0 }; hibernateIdle = [ordered]@{ ac = 0; dc = 0 } }
+        activatedUtc = $null; restoredUtc = $null; restoreAttempts = 0; restoreReason = ''; verification = $null
+        userChangedScheme = $null; tempSchemeRemoved = $null; message = ''; technicianAction = ''; holder = $null
+        history = @(if ($rec) { @($rec['history']) | Where-Object { $_ } })
+    }
+    try {
+        $active = Get-WdpActiveScheme
+        $schemes = @(Get-WdpSchemes)
+        $orig = $active
+        $known = $(if ($rec -and $rec['originalScheme'] -is [hashtable]) { $rec['originalScheme'] } else { $null })
+        $oldTemp = $(if ($rec -and $rec['temporaryScheme'] -is [hashtable]) { [string] $rec['temporaryScheme']['guid'] } else { '' })
+        # An interrupted earlier run (Activating, RestoreFailed): its original stays the original.
+        if ($known -and $prev -in 'Activating', 'RestoreFailed') { $orig = @{ guid = [string] $known['guid']; name = [string] $known['name'] } }
+        elseif ($active.name -eq $script:WdpTempName -or ($oldTemp -and $active.guid -eq $oldTemp)) {
+            # A temporary plan without its record: the original is unknown, Balanced is restored.
+            $orig = @{ guid = $script:WdpBalanced; name = 'Balanced' }
+            $new.message = "The active plan was a leftover temporary deployment plan ($($active.guid)); the original is unknown, so Balanced is restored at the end."
+        }
+        $new.originalScheme = [ordered]@{ guid = [string] $orig.guid; name = [string] $orig.name }
+        $new.captured = Get-WdpCapturedValues ([string] $orig.guid)
+        # Leftovers of an interrupted run are removed first (never the active plan).
+        foreach ($g in @($oldTemp) | Where-Object { $_ -and $_ -ne $active.guid -and $schemes -contains $_ }) { [void] (Invoke-WdpPowerCfg @('/delete', $g)) }
+        $tempGuid = [guid]::NewGuid().ToString().ToLowerInvariant()
+        $new.temporaryScheme = [ordered]@{ guid = $tempGuid; name = $script:WdpTempName }
+        if ($HoldForProcess) { $new.holder = [ordered]@{ pid = $PID; bootUtc = $(try { (Get-WddBootTime).ToString('o') } catch { '' }); reason = $Reason } }
+        Add-WdpHistory $new "Turning on ($Reason): original plan $($orig.name) ($($orig.guid))."
+        # Durable before anything changes: a crash from here on is undone by the guard.
+        Save-WdpRecord $Paths 'Power' $new
+        [void] (Invoke-WdpPowerCfgChecked @('/duplicatescheme', [string] $orig.guid, $tempGuid))
+        [void] (Invoke-WdpPowerCfgChecked @('/changename', $tempGuid, $script:WdpTempName, $script:WdpTempDescription))
+        foreach ($setting in 'STANDBYIDLE', 'HIBERNATEIDLE') {
+            [void] (Invoke-WdpPowerCfgChecked @('/setacvalueindex', $tempGuid, 'SUB_SLEEP', $setting, '0'))
+            [void] (Invoke-WdpPowerCfgChecked @('/setdcvalueindex', $tempGuid, 'SUB_SLEEP', $setting, '0'))
+        }
+        [void] (Invoke-WdpPowerCfgChecked @('/setactive', $tempGuid))
+        $check = Get-WdpActiveScheme
+        $new.verification = [ordered]@{ checkedUtc = (Get-WddNow).ToString('o'); activeScheme = $check.guid; expected = $tempGuid; ok = ($check.guid -eq $tempGuid) }
+        if ($check.guid -ne $tempGuid) { throw "the temporary plan is not active after switching (active: $($check.name) $($check.guid))" }
+        $new.status = 'Active'; $new.activatedUtc = (Get-WddNow).ToString('o')
+        Add-WdpHistory $new 'On: automatic sleep and hibernation are off while the deployment runs.'
+        Save-WdpRecord $Paths 'Power' $new
+        Add-WddActivity $Paths "Deployment power mode on: automatic sleep is temporarily disabled (a copy of the power plan $($orig.name) without sleep or hibernation). The original plan is restored at the end."
+        return $new
+    } catch {
+        $err = $_.Exception.Message
+        Write-WddLog "Power mode could not be turned on: $err" 'WARN'
+        # Undo what was done: the original stays (or becomes again) the active plan.
+        $undo = ''
+        if ($new.temporaryScheme -is [System.Collections.IDictionary]) {
+            try {
+                $now2 = Get-WdpActiveScheme
+                if ($now2.guid -eq [string] $new.temporaryScheme['guid'] -and $new.originalScheme) { [void] (Invoke-WdpPowerCfgChecked @('/setactive', [string] $new.originalScheme['guid'])) }
+                if (@(Get-WdpSchemes) -contains [string] $new.temporaryScheme['guid']) { [void] (Invoke-WdpPowerCfg @('/delete', [string] $new.temporaryScheme['guid'])) }
+            } catch { $undo = " Undoing it failed too: $($_.Exception.Message)" }
+        }
+        $new.status = $(if ($undo) { 'RestoreFailed' } else { 'EnableFailed' })
+        $new.message = "$err.$undo"
+        if ($undo) { $new.technicianAction = "Open Control Panel &gt; Power Options, choose the plan $(if ($new.originalScheme) { $new.originalScheme['name'] }) and delete '$($script:WdpTempName)'." }
+        Add-WdpHistory $new "Could not be turned on: $err$undo"
+        try { Save-WdpRecord $Paths 'Power' $new } catch { Write-WddLog "Power mode record: $($_.Exception.Message)" 'WARN' }
+        Add-WddActivity $Paths "Deployment power mode could not be turned on ($err). The deployment continues; Windows may sleep after its usual idle time." 'warning'
+        return $new
+    }
+}
+
+&lt;#
+    Makes the original plan active again, checks it, deletes the temporary plan. Idempotent: a
+    record that is already restored is returned unchanged. Never throws.
+#&gt;
+function Restore-WdpPreventSleep {
+    param([hashtable] $Paths, [string] $Reason)
+    $rec = Read-WddOverrideRecord $Paths 'Power'
+    if (-not $rec -or [string] $rec['status'] -notin 'Active', 'Activating', 'RestoreFailed') { return $rec }
+    $rec.restoreAttempts = [int] $rec['restoreAttempts'] + 1
+    $rec.restoreReason = $Reason
+    $rec.holder = $null
+    $orig = $(if ($rec['originalScheme'] -is [hashtable]) { $rec['originalScheme'] } else { @{ guid = $script:WdpBalanced; name = 'Balanced' } })
+    $origGuid = ([string] $orig['guid']).ToLowerInvariant()
+    $temp = $(if ($rec['temporaryScheme'] -is [hashtable]) { ([string] $rec['temporaryScheme']['guid']).ToLowerInvariant() } else { '' })
+    try {
+        $schemes = @(Get-WdpSchemes)
+        $active = Get-WdpActiveScheme
+        $exact = $schemes -contains $origGuid
+        $target = $(if ($exact) { $origGuid } elseif ($schemes -contains $script:WdpBalanced) { $script:WdpBalanced } else { '' })
+        $userChoice = $active.guid -ne $temp -and $active.guid -ne $origGuid -and $active.guid -ne $target -and $active.name -ne $script:WdpTempName
+        if ($userChoice) {
+            # Chosen by a person during the deployment: kept, never fought.
+            $rec.userChangedScheme = [ordered]@{ guid = $active.guid; name = $active.name; seenUtc = (Get-WddNow).ToString('o') }
+            $rec.verification = [ordered]@{ checkedUtc = (Get-WddNow).ToString('o'); activeScheme = $active.guid; expected = $active.guid; ok = $true }
+            $rec.status = 'Restored'
+            $rec.message = "The power plan $($active.name) was selected during the deployment and was kept; the original plan $($orig['name']) was not made active again."
+        } elseif (-not $target) {
+            throw "neither the original plan $($orig['name']) ($origGuid) nor Balanced exists any more"
+        } else {
+            if ($active.guid -ne $target) { [void] (Invoke-WdpPowerCfgChecked @('/setactive', $target)) }
+            $check = Get-WdpActiveScheme
+            $rec.verification = [ordered]@{ checkedUtc = (Get-WddNow).ToString('o'); activeScheme = $check.guid; expected = $target; ok = ($check.guid -eq $target) }
+            if ($check.guid -ne $target) { throw "after switching back, the active plan is $($check.name) ($($check.guid)), not $target" }
+            $rec.status = $(if ($exact) { 'Restored' } else { 'Fallback' })
+            $rec.message = $(if ($exact) { "The original power plan $($orig['name']) is active again (verified)." } else { "The original power plan $($orig['name']) ($origGuid) no longer exists; Balanced was made active instead (exact restoration unavailable)." })
+            if (-not $exact) { $rec.technicianAction = 'Check Control Panel &gt; Power Options and choose the power plan the customer should use.' }
+        }
+        # The temporary plan is removed (never while it is the active one).
+        $rec.tempSchemeRemoved = $true
+        if ($temp -and $schemes -contains $temp) {
+            $d = Invoke-WdpPowerCfg @('/delete', $temp)
+            if ($d.ExitCode -ne 0) {
+                $rec.tempSchemeRemoved = $false
+                $rec.message = "$($rec.message) The temporary plan could not be deleted (exit code $($d.ExitCode))."
+                $rec.technicianAction = "Delete the leftover power plan '$($script:WdpTempName)' (powercfg /delete $temp)."
+            }
+        }
+        $rec.restoredUtc = (Get-WddNow).ToString('o')
+        if ($rec.status -eq 'Restored' -and -not $rec['technicianAction']) { $rec.technicianAction = '' }
+        Add-WdpHistory $rec "Restored ($Reason): $($rec.message)"
+        Save-WdpRecord $Paths 'Power' $rec
+        Add-WddActivity $Paths "Deployment power mode off: $($rec.message)" $(if ($rec.status -eq 'Restored') { 'info' } else { 'warning' })
+    } catch {
+        $err = $_.Exception.Message
+        $rec.status = 'RestoreFailed'
+        $rec.message = "The original power plan could not be restored: $err"
+        $rec.technicianAction = "Open Control Panel &gt; Power Options, choose the plan $($orig['name']) and delete '$($script:WdpTempName)'$(if ($temp) { " (powercfg /setactive $origGuid, then powercfg /delete $temp)" })."
+        Add-WdpHistory $rec "Restore failed ($Reason, attempt $($rec.restoreAttempts)): $err"
+        try { Save-WdpRecord $Paths 'Power' $rec } catch { Write-WddLog "Power mode record: $($_.Exception.Message)" 'WARN' }
+        Write-WddLog $rec.message 'ERROR'
+        Add-WddActivity $Paths "$($rec.message) Technician: $($rec.technicianAction)" 'error'
+    }
+    return $rec
+}
+
+# ------------------------------------------------------------------------------------------------
+# Deployment-only automatic sign-in
+# ------------------------------------------------------------------------------------------------
+
+&lt;# Records that the deployment-only automatic sign-in is in effect (the answer file set it up). Never re-arms one that was switched off. #&gt;
+function Enable-WdpAutoLogonRecord {
+    param([hashtable] $Paths, [hashtable] $Request, [string] $Reason)
+    $rec = Read-WddOverrideRecord $Paths 'AutoLogon'
+    if ($rec) { return $rec }
+    $rec = [ordered]@{ format = 'windows-deployment-builder/deployment-autologon'; version = 1; status = 'Active'
+                       activatedUtc = (Get-WddNow).ToString('o'); requestedBy = $Reason; disabledUtc = $null; reason = ''; attempts = 0
+                       before = $null; after = $null; message = 'Automatic sign-in is on while the deployment runs; it is switched off at the end.'; technicianAction = ''; history = @() }
+    Add-WdpHistory $rec "Recorded ($Reason)."
+    Save-WdpRecord $Paths 'AutoLogon' $rec
+    return $rec
+}
+
+&lt;#
+    Switches the deployment-only automatic sign-in off: AutoAdminLogon 0, AutoLogonCount and
+    DefaultPassword removed, DefaultUserName kept. Only when this package recorded it (autologon.json).
+    Idempotent; never throws.
+#&gt;
+function Disable-WdpDeploymentAutoLogon {
+    param([hashtable] $Paths, [string] $Reason)
+    $rec = Read-WddOverrideRecord $Paths 'AutoLogon'
+    if (-not $rec -or [string] $rec['status'] -notin 'Active', 'Failed') { return $rec }
+    $rec.attempts = [int] $rec['attempts'] + 1
+    $rec.reason = $Reason
+    try {
+        $before = Invoke-WdpWinlogon 'Get'
+        $rec.before = [ordered]@{ autoAdminLogon = [string] $before.AutoAdminLogon; autoLogonCount = $before.AutoLogonCount; passwordStored = [bool] $before.PasswordStored; userName = [string] $before.DefaultUserName }
+        Invoke-WdpWinlogon 'Set' 'AutoAdminLogon' '0'
+        Invoke-WdpWinlogon 'Remove' 'AutoLogonCount'
+        Invoke-WdpWinlogon 'Remove' 'DefaultPassword'
+        $after = Invoke-WdpWinlogon 'Get'
+        $rec.after = [ordered]@{ autoAdminLogon = [string] $after.AutoAdminLogon; autoLogonCount = $after.AutoLogonCount; passwordStored = [bool] $after.PasswordStored; userName = [string] $after.DefaultUserName }
+        if ([string] $after.AutoAdminLogon -ne '0' -or $null -ne $after.AutoLogonCount -or $after.PasswordStored) { throw "after the change Winlogon still reports AutoAdminLogon=$($after.AutoAdminLogon), AutoLogonCount=$($after.AutoLogonCount), password stored=$($after.PasswordStored)" }
+        $rec.status = 'Disabled'; $rec.disabledUtc = (Get-WddNow).ToString('o'); $rec.technicianAction = ''
+        $rec.message = "Automatic sign-in was switched off at the end of the deployment ($Reason); the stored sign-in password was removed."
+        Add-WdpHistory $rec "Switched off ($Reason)."
+        Save-WdpRecord $Paths 'AutoLogon' $rec
+        Add-WddActivity $Paths 'Automatic sign-in switched off: it was only for the deployment.'
+    } catch {
+        $err = $_.Exception.Message
+        $rec.status = 'Failed'
+        $rec.message = "Automatic sign-in could not be switched off: $err"
+        $rec.technicianAction = 'Switch automatic sign-in off by hand: netplwiz, tick "Users must enter a user name and password", or set AutoAdminLogon to 0 and delete DefaultPassword under HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon.'
+        Add-WdpHistory $rec "Switch-off failed ($Reason, attempt $($rec.attempts)): $err"
+        try { Save-WdpRecord $Paths 'AutoLogon' $rec } catch { Write-WddLog "Automatic sign-in record: $($_.Exception.Message)" 'WARN' }
+        Write-WddLog $rec.message 'ERROR'
+        Add-WddActivity $Paths "$($rec.message) Technician: $($rec.technicianAction)" 'error'
+    }
+    return $rec
+}
+
+# ------------------------------------------------------------------------------------------------
+# Entry points
+# ------------------------------------------------------------------------------------------------
+
+&lt;#
+    Turns on what the manifest asks for and registers the guard while anything is in effect.
+    -HoldForProcess: the power mode belongs to this process (a recovery tool run after the
+    deployment finished); the guard keeps it while the process runs. Never throws.
+#&gt;
+function Enable-WddTemporaryOverrides {
+    param([hashtable] $Manifest, [hashtable] $Paths, [string] $Reason, [switch] $HoldForProcess)
+    $req = Get-WddOverrideRequest $Manifest
+    if (-not $req.PreventSleep -and -not $req.AutoLogon) { return $null }
+    $out = @{ Power = $null; AutoLogon = $null; Guard = '' }
+    if ($req.PreventSleep) { try { $out.Power = Enable-WdpPreventSleep $Paths $Reason -HoldForProcess:$HoldForProcess } catch { Write-WddLog "Power mode: $($_.Exception.Message)" 'WARN' } }
+    # A recovery tool run after the end never records an automatic sign-in (there is none to switch off then).
+    if ($req.AutoLogon -and -not $HoldForProcess) { try { $out.AutoLogon = Enable-WdpAutoLogonRecord $Paths $req.AutoLogon $Reason } catch { Write-WddLog "Automatic sign-in record: $($_.Exception.Message)" 'WARN' } }
+    if (Test-WddOverridesPending $Paths) {
+        try { Register-WdpGuardTask $Paths $Manifest; $out.Guard = 'Registered' }
+        catch { $out.Guard = "Failed: $($_.Exception.Message)"; Write-WddLog "The power guard task could not be registered (the deployment's own end still restores the settings): $($_.Exception.Message)" 'WARN' }
+    }
+    return $out
+}
+
+&lt;#
+    Undoes the temporary settings (terminal paths; idempotent). -OnlyIfTerminal: only when the
+    deployment state says it has ended (or there is none); otherwise only this process's hold on
+    the power mode is released. The guard task is removed once nothing is left to undo.
+#&gt;
+function Restore-WddTemporaryOverrides {
+    param([hashtable] $Paths, [string] $Reason, [switch] $OnlyIfTerminal)
+    if (-not (Read-WddOverrideRecord $Paths 'Power') -and -not (Read-WddOverrideRecord $Paths 'AutoLogon')) { return $null }
+    if ($OnlyIfTerminal) {
+        $read = Read-WddDeploymentState $Paths
+        $st = $(if ($read.State) { [string] $read.State['status'] } else { '' })
+        if ($read.Source -ne 'missing' -and $st -notin 'Completed', 'IntegrityFailed', 'StagingFailed') {
+            $p = Read-WddOverrideRecord $Paths 'Power'
+            if ($p -and $p['holder']) { $p.holder = $null; try { Save-WdpRecord $Paths 'Power' $p } catch { } }
+            return $null
+        }
+    }
+    $out = @{ Power = $null; AutoLogon = $null }
+    try { $out.Power = Restore-WdpPreventSleep $Paths $Reason } catch { Write-WddLog "Power mode restore: $($_.Exception.Message)" 'WARN' }
+    try { $out.AutoLogon = Disable-WdpDeploymentAutoLogon $Paths $Reason } catch { Write-WddLog "Automatic sign-in: $($_.Exception.Message)" 'WARN' }
+    if (-not (Test-WddOverridesPending $Paths)) { try { Unregister-WddTask $script:WdpGuardTask.path $script:WdpGuardTask.name } catch { Write-WddLog "Could not remove the power guard task: $($_.Exception.Message)" 'WARN' } }
+    return $out
+}
+
+# ------------------------------------------------------------------------------------------------
+# Guard
+# ------------------------------------------------------------------------------------------------
+
+&lt;#
+    Where the deployment stands, for the guard (from the orchestrator's own state):
+      Running          stages run, or a recovery tool run holds the power mode
+      AwaitingRestart  the deployment announced or started a restart (it continues after it)
+      ResumePending    recovering after a restart or a recovery, or the monitor task is missing
+                       for less than monitorStaleHours (a resume may register it again)
+      Terminal         finished, integrity failure, staging failure, damaged state
+      Orphaned         no state; the monitor task gone and no monitor run for monitorStaleHours;
+                       deadlineMarginHours past the deadline; older than the deadline plus maxAgeExtraHours
+    Returns @{ Verdict; Reason }.
+#&gt;
+function Get-WdpGuardVerdict {
+    param([hashtable] $Manifest, [hashtable] $Paths)
+    $now = Get-WddNow
+    $lim = $script:WdpGuardLimits
+    $p = Read-WddOverrideRecord $Paths 'Power'
+    $a = Read-WddOverrideRecord $Paths 'AutoLogon'
+    $v = { param([string] $Verdict, [string] $Reason) @{ Verdict = $Verdict; Reason = $Reason } }
+    if ($p -and $p['holder'] -is [hashtable] -and [string] $p['status'] -in 'Active', 'Activating') {
+        $sameBoot = $false
+        try { $hb = ConvertTo-WddDate $p['holder']['bootUtc']; $sameBoot = $hb -and [Math]::Abs(($hb - (Get-WddBootTime)).TotalSeconds) -le 2 } catch { }
+        if ($sameBoot -and (Test-WdpProcessAlive ([int] $p['holder']['pid']))) { return &amp; $v 'Running' "the recovery tool that turned the power mode on is still running (process $($p['holder']['pid']))" }
+    }
+    $read = Read-WddDeploymentState $Paths
+    if ($read.Source -eq 'corrupt') { return &amp; $v 'Terminal' "the deployment state is damaged ($($read.Problem)); the monitor has stopped" }
+    $state = $read.State
+    if (-not $state) { return &amp; $v 'Orphaned' 'there is no deployment state' }
+    $status = [string] $state['status']
+    if ($status -in 'Completed', 'IntegrityFailed', 'StagingFailed') { return &amp; $v 'Terminal' "the deployment has ended ($status)" }
+    $since = @(@($(if ($p) { $p['activatedUtc'] }), $(if ($p) { $p['requestedUtc'] }), $(if ($a) { $a['activatedUtc'] })) | ForEach-Object { ConvertTo-WddDate $_ } | Where-Object { $_ } | Sort-Object | Select-Object -First 1)
+    $maxAge = (Get-WdpDeadlineHours $Manifest) + $lim.maxAgeExtraHours
+    if ($since.Count -and ($now - $since[0]).TotalHours -ge $maxAge) { return &amp; $v 'Orphaned' "the temporary settings are older than $maxAge hours (the deployment's limit plus $($lim.maxAgeExtraHours) hours)" }
+    $deadline = ConvertTo-WddDate $state['deadlineUtc']
+    if ($deadline -and ($now - $deadline).TotalHours -ge $lim.deadlineMarginHours) { return &amp; $v 'Orphaned' "the deployment deadline ($($state['deadlineUtc'])) passed more than $($lim.deadlineMarginHours) hours ago without the deployment finishing" }
+    $rv = Get-WddRestartView $state
+    if ($rv.status -in 'Announced', 'Restarting' -or (Test-WddRestartPending $Paths)) { return &amp; $v 'AwaitingRestart' 'a restart is announced or in progress; the deployment continues after it' }
+    if ($state['recoveringUntilUtc'] -and (ConvertTo-WddDate $state['recoveringUntilUtc']) -gt $now) { return &amp; $v 'ResumePending' 'the deployment is checking unfinished work after a restart or a recovery' }
+    $task = Get-WddTaskInfo '\\WindowsDeploymentBuilder\\' 'Deployment'
+    if (-not $task.Exists) {
+        $last = ConvertTo-WddDate $(if ($state['lastMonitorUtc']) { $state['lastMonitorUtc'] } else { $state['initializedUtc'] })
+        if (-not $last -or ($now - $last).TotalHours -ge $lim.monitorStaleHours) { return &amp; $v 'Orphaned' "the deployment monitor task is gone and the monitor has not run for $($lim.monitorStaleHours) hours" }
+        return &amp; $v 'ResumePending' 'the deployment monitor task is missing; a resume can register it again'
+    }
+    return &amp; $v 'Running' "the deployment is $status"
+}
+
+&lt;# One guard run: undoes the temporary settings when the deployment is terminal or orphaned, then removes the guard task. #&gt;
+function Invoke-WdpGuard {
+    param([hashtable] $Manifest, [hashtable] $Paths)
+    Initialize-WddLogging $Paths
+    if (-not (Test-WddOverridesPending $Paths)) {
+        try { Unregister-WddTask $script:WdpGuardTask.path $script:WdpGuardTask.name } catch { }
+        Write-WddLog 'Power guard: nothing temporary is in effect; the guard task removed itself.'
+        return @{ Verdict = 'Done'; Reason = 'nothing temporary is in effect'; Restored = $false }
+    }
+    $mutex = Enter-WddMutex 120
+    if (-not $mutex) { Write-WddLog 'Power guard: another deployment process is running; checking again later.'; return @{ Verdict = 'Busy'; Reason = 'another deployment process is running'; Restored = $false } }
+    try {
+        $v = Get-WdpGuardVerdict $Manifest $Paths
+        Write-WddLog "Power guard: $($v.Verdict) ($($v.Reason))."
+        $restored = $false
+        if ($v.Verdict -in 'Terminal', 'Orphaned') {
+            Add-WddActivity $Paths "Temporary deployment settings are undone by the guard: $($v.Reason)." 'warning'
+            [void] (Restore-WddTemporaryOverrides $Paths "guard: $($v.Verdict.ToLowerInvariant()), $($v.Reason)")
+            $restored = $true
+        } elseif ($v.Verdict -eq 'Running') {
+            # Records a plan the user selected meanwhile (never switches it back).
+            $p = Read-WddOverrideRecord $Paths 'Power'
+            if ($p -and [string] $p['status'] -eq 'Active') { [void] (Enable-WdpPreventSleep $Paths 'guard check') }
+        }
+        if (-not (Test-WddOverridesPending $Paths)) { try { Unregister-WddTask $script:WdpGuardTask.path $script:WdpGuardTask.name } catch { } }
+        return @{ Verdict = $v.Verdict; Reason = $v.Reason; Restored = $restored }
+    } finally {
+        Exit-WddMutex $mutex
+    }
+}
+
+if ($script:WdpMain) {
+    . (Join-Path $PSScriptRoot 'DeploymentCommon.ps1')
+    if ($script:WdpArgs.Mode -ne 'Guard') { Write-Output 'DeploymentPower.ps1 defines functions; run it with -WdpMode Guard (the PowerGuard task does).'; exit 2 }
+    $package = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    try { $manifest = Read-WddManifest (Join-Path $package 'deployment-manifest.json') } catch { Write-Output "ERROR: $($_.Exception.Message)"; exit 2 }
+    $r = Invoke-WdpGuard $manifest (Get-WddPaths $manifest.dataRoot)
+    Write-Output "Power guard: $($r.Verdict). $($r.Reason)"
+    exit 0
+}
+		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\scripts\\bootstrap\\Stage-Deployment.ps1">
 #Requires -Version 5.1
 &lt;#
@@ -11612,6 +12438,9 @@ $script:InitMain = $MyInvocation.InvocationName -ne '.'
 $script:InitArgs = @{ SourceMode = $SourceMode; SourceRoot = $SourceRoot; EmbeddedRoot = $EmbeddedRoot; NoConsole = [bool] $NoConsole }
 . (Join-Path $PSScriptRoot '..\\common\\DeploymentCommon.ps1')
 . (Join-Path $PSScriptRoot 'Stage-Deployment.ps1')
+# Schema 12: the temporary deployment settings (no automatic sleep, deployment-only automatic sign-in).
+$script:PowerScript = Join-Path $PSScriptRoot '..\\common\\DeploymentPower.ps1'
+if (Test-Path -LiteralPath $script:PowerScript) { . $script:PowerScript }
 
 $script:MonitorTask = @{ path = '\\WindowsDeploymentBuilder\\'; name = 'Deployment' }
 $script:ProgressTask = @{ path = '\\WindowsDeploymentBuilder\\'; name = 'Progress' }
@@ -11874,6 +12703,11 @@ function Invoke-WddInitialize {
                 Set-WddSnapshotOutcome $snap $state
                 Write-WddJson $Paths.Status $snap
                 Write-WddEvent 3002 "Deployment not started: $($staged.Message) See $($Paths.Log)." 'Error'
+                # Schema 12: the deployment never starts, so the deployment-only automatic sign-in of the
+                # answer file is switched off now (otherwise Windows' own sign-in count would keep it on).
+                if ((Get-Command Get-WddOverrideRequest -ErrorAction SilentlyContinue) -and (Get-WddOverrideRequest $Manifest).AutoLogon) {
+                    try { [void] (Enable-WdpAutoLogonRecord $Paths (Get-WddOverrideRequest $Manifest).AutoLogon 'staging failed'); [void] (Disable-WdpDeploymentAutoLogon $Paths 'the deployment could not start (staging failed)') } catch { Write-WddLog "Automatic sign-in: $($_.Exception.Message)" 'WARN' }
+                }
                 return 'StagingFailed'
             }
             Set-WddAcl $Paths.Root
@@ -11881,6 +12715,11 @@ function Invoke-WddInitialize {
             $state.status = 'Launching'
             Save-WddState $Paths $state
         }
+
+        # Schema 12: no automatic sleep while the deployment runs (when the package asks for it), and
+        # the deployment-only automatic sign-in recorded so the end switches it off. Idempotent (a
+        # second run changes nothing); a failure is reported and never stops the deployment.
+        if (Get-Command Enable-WddTemporaryOverrides -ErrorAction SilentlyContinue) { [void] (Enable-WddTemporaryOverrides $Manifest $Paths 'deployment started') }
 
         # Launch each enabled engine stage once.
         $max = [int] $Manifest.failureHandling.orchestrator.launchAttempts
@@ -12012,6 +12851,10 @@ if ($script:InitMain) {
     Phase 5: a damaged deployment.json is replaced by its last good copy; if neither is usable the
     monitor stops (StateCorrupt) instead of acting on a guess, and the recovery tool rebuilds it.
     status.json carries the machine-readable outcome (outcome, outcomeCode, outcomeDetail).
+
+    Schema 12: every terminal exit (finished, minimal report, integrity failure, damaged state, no
+    state) undoes the temporary deployment settings (DeploymentPower.ps1: original power plan back,
+    deployment-only automatic sign-in off); status.json carries the power mode (power).
 #&gt;
 [CmdletBinding()]
 param()
@@ -12354,11 +13197,20 @@ function Invoke-WddFinalize {
         }
         $overall = Get-WddOverall $Snapshot.stages -DeadlineReached:$DeadlineReached
         if ($overall -eq 'Succeeded') { $overall = 'CompletedWithFollowUp' }
+        # Schema 12: the deployment ends here too: original power plan back, deployment-only automatic sign-in off.
+        $overrides = [ordered]@{ power = $null; autoLogon = $null }
+        if (Get-Command Restore-WddTemporaryOverrides -ErrorAction SilentlyContinue) {
+            try { [void] (Restore-WddTemporaryOverrides $Paths 'deployment ended with a minimal report') } catch { Write-WddLog "Temporary settings: $($_.Exception.Message)" 'WARN' }
+            try { $overrides = Get-WddOverridesReport $Paths; $pv = Get-WddPowerView $Paths; if ($pv) { $Snapshot.power = $pv } } catch { }
+        }
         $now = (Get-WddNow).ToString('o')
         $msg = "The final report could not be written after $max attempts ($($State.lastFinalizeError)); this minimal report lists the stage results. See $($Paths.Log)."
         $report = [ordered]@{ packageId = $Manifest.packageId; generatedUtc = $now; overall = $overall; reason = $msg; minimal = $true
                               stages = @(@($Snapshot.stages) | ForEach-Object { [ordered]@{ id = $_.id; name = $_.name; state = $_.state; status = $_.status; detail = $_.detail } }) }
-        try { Write-WddJson $Paths.ReportJson $report; [IO.File]::WriteAllText($Paths.ReportText, "Windows Deployment Builder - deployment report (minimal)\`r\`nOverall: $overall\`r\`n$msg\`r\`n" + ((@($report.stages) | ForEach-Object { "$($_.name): $($_.state) $($_.status) $($_.detail)" }) -join "\`r\`n"), (New-Object System.Text.UTF8Encoding($true))) } catch { }
+        if ($overrides.power) { $report.power = $overrides.power }
+        if ($overrides.autoLogon) { $report.autoLogon = $overrides.autoLogon }
+        $extra = @(if ($overrides.power) { "Power plan: $($overrides.power.message) $($overrides.power.technicianAction)".Trim() }; if ($overrides.autoLogon) { "Automatic sign-in: $($overrides.autoLogon.status). $($overrides.autoLogon.message) $($overrides.autoLogon.technicianAction)".Trim() })
+        try { Write-WddJson $Paths.ReportJson $report; [IO.File]::WriteAllText($Paths.ReportText, "Windows Deployment Builder - deployment report (minimal)\`r\`nOverall: $overall\`r\`n$msg\`r\`n" + ((@(@($report.stages) | ForEach-Object { "$($_.name): $($_.state) $($_.status) $($_.detail)" }) + $extra) -join "\`r\`n"), (New-Object System.Text.UTF8Encoding($true))) } catch { }
         Write-WddJson $Paths.Marker ([ordered]@{ status = $overall; finishedUtc = $now; report = $Paths.ReportJson })
         $State.status = 'Completed'; $State.overall = $overall; $State.completedUtc = $now; $State.message = $msg
         Save-WddState $Paths $State
@@ -12370,6 +13222,16 @@ function Invoke-WddFinalize {
         try { Unregister-WddTask '\\WindowsDeploymentBuilder\\' 'Deployment'; Unregister-WddTask '\\WindowsDeploymentBuilder\\' 'Progress' } catch { }
         return "Completed:$overall"
     }
+}
+
+&lt;#
+    Schema 12: undoes the temporary deployment settings at a terminal exit of the monitor
+    (DeploymentPower.ps1; idempotent, nothing to do for packages without them). Never throws.
+#&gt;
+function Restore-WddMonitorOverrides {
+    param([hashtable] $Paths, [string] $Reason)
+    if (-not (Get-Command Restore-WddTemporaryOverrides -ErrorAction SilentlyContinue)) { return }
+    try { [void] (Restore-WddTemporaryOverrides $Paths $Reason) } catch { Write-WddLog "Temporary settings: $($_.Exception.Message)" 'WARN' }
 }
 
 &lt;# The progress window and LAN monitor tasks, registered again if they were removed while the deployment runs. #&gt;
@@ -12394,15 +13256,20 @@ function Invoke-WddMonitor {
         if ($read.Source -eq 'corrupt') {
             $msg = "The deployment state is damaged and its backup is unusable ($($read.Problem)). The monitor stopped; nothing is run. Run DeploymentRecovery.ps1 -Action Resume to rebuild it."
             Write-WddLog $msg 'ERROR'
+            # Schema 12: nothing follows the deployment any more; its temporary settings are undone (Resume turns them on again).
+            Restore-WddMonitorOverrides $Paths 'the deployment state is damaged; the monitor stopped'
             $snap = [ordered]@{ updatedUtc = (Get-WddNow).ToString('o'); deploymentState = 'StateCorrupt'; overall = 'Failed'; message = $msg }
+            $pv = Get-WddPowerView $Paths
+            if ($pv) { $snap.power = $pv }
             Set-WddSnapshotOutcome $snap $null $read.Problem
             Write-WddJson $Paths.Status $snap
             Write-WddEvent 3004 $msg 'Error'
             return 'StateCorrupt'
         }
-        if (-not $state) { Write-WddLog 'Monitor: no deployment state; nothing to follow.' 'WARN'; return 'NoState' }
-        if ($state.status -eq 'Completed') { Unregister-WddTask '\\WindowsDeploymentBuilder\\' 'Deployment'; return 'AlreadyCompleted' }
-        if ($state.status -eq 'IntegrityFailed') { return 'IntegrityFailed' }
+        # Schema 12: temporary settings left behind by a deployment that is gone (orphaned) are undone.
+        if (-not $state) { Write-WddLog 'Monitor: no deployment state; nothing to follow.' 'WARN'; Restore-WddMonitorOverrides $Paths 'no deployment state (orphaned)'; return 'NoState' }
+        if ($state.status -eq 'Completed') { Restore-WddMonitorOverrides $Paths 'deployment already finished'; Unregister-WddTask '\\WindowsDeploymentBuilder\\' 'Deployment'; return 'AlreadyCompleted' }
+        if ($state.status -eq 'IntegrityFailed') { Restore-WddMonitorOverrides $Paths 'the staged package failed its integrity check; the monitor stopped'; return 'IntegrityFailed' }
 
         $manifestPath = Join-Path $Paths.Package 'deployment-manifest.json'
         try { $manifest = Read-WddManifest $manifestPath } catch { $manifest = $null; $err = $_.Exception.Message }
@@ -12413,7 +13280,10 @@ function Invoke-WddMonitor {
             Save-WddState $Paths $state
             Write-WddLog $state.message 'ERROR'
             foreach ($m in @($check.Missing) + @($check.Mismatched)) { Write-WddLog "  $m" 'ERROR' }
+            Restore-WddMonitorOverrides $Paths 'the staged package failed its integrity check; the monitor stopped'
             $snap = [ordered]@{ packageId = $state.packageId; updatedUtc = (Get-WddNow).ToString('o'); deploymentState = 'IntegrityFailed'; overall = 'Failed'; message = $state.message }
+            $pv = Get-WddPowerView $Paths
+            if ($pv) { $snap.power = $pv }
             Set-WddSnapshotOutcome $snap $state
             Write-WddJson $Paths.Status $snap
             Write-WddEvent 3003 $state.message 'Error'
@@ -12583,6 +13453,8 @@ function Format-WddStatus {
     if ($s.Contains('monitorLastRunUtc') -and $State -and $State.status -ne 'Completed') {
         $l.Add("Monitor checks : $(if ($s.monitorLastRunUtc) { "last $(Format-WddAge $s.monitorLastRunUtc)" } else { 'not run yet' }), every $(Get-WddMonitorInterval $Manifest) min$(if ($s.monitorOverdue) { ' - OVERDUE (see NEEDS ATTENTION)' })")
     }
+    # Schema 12: the temporary deployment power mode, and how it was restored.
+    if ($s.Contains('power') -and $s.power) { $l.Add("Power          : $($s.power.text)$(if ($s.power.technicianAction) { " $($s.power.technicianAction)" })") }
     if ($script:WddTaskVisibility -eq 'Limited') { $l.Add('Task view      : this window runs without administrator rights, so task problems are taken from the deployment monitor.') }
     # Schema 9: activation, reported apart from the installation results (never a key).
     if ($s.Contains('activation') -and $s.activation) {
@@ -12783,6 +13655,8 @@ function Invoke-WddResume {
             }
         }
         Save-WddState $Paths $state
+        # Schema 12: the reopened deployment runs without automatic sleep again; its end restores the plan.
+        if (Get-Command Enable-WddTemporaryOverrides -ErrorAction SilentlyContinue) { [void] (Enable-WddTemporaryOverrides $manifest $Paths 'resumed manually') }
         try { Register-WddMonitorTask $Paths $manifest }
         catch {
             $script:ResumeDetail = "The monitor task $($script:MonitorTask.path)$($script:MonitorTask.name) could not be registered: $($_.Exception.Message)"
@@ -12842,6 +13716,11 @@ if ($script:ResumeMain) {
       - Windows Update counts for optional updates and drivers, and the updates needing a person;
       - the restart history (planned or unexpected) and every recovery.
     The progress window task is removed; the LAN monitor ends itself (see its script).
+
+    Schema 12: before the report (and the health check) the temporary deployment settings are
+    undone whatever the result (DeploymentPower.ps1): the original power plan is made active again
+    and the deployment-only automatic sign-in is switched off. The report says how (power,
+    autoLogon) and lists a technician action when something could not be undone.
 #&gt;
 [CmdletBinding()]
 param(
@@ -12861,6 +13740,9 @@ if (Test-Path -LiteralPath $script:ActivationScript) { . $script:ActivationScrip
 # Phase 9: present when the deployment verifies itself (functions only).
 $script:HealthScript = Join-Path $PSScriptRoot '..\\health\\DeploymentHealth.ps1'
 if (Test-Path -LiteralPath $script:HealthScript) { . $script:HealthScript -Mode Library }
+# Schema 12: the temporary deployment settings, undone when the deployment ends (functions only).
+$script:PowerScript = Join-Path $PSScriptRoot '..\\common\\DeploymentPower.ps1'
+if (Test-Path -LiteralPath $script:PowerScript) { . $script:PowerScript }
 $script:HealthShortcut = "Windows Deployment $([char] 0x2014) Health Report"
 
 function Get-WddSystemInfo {
@@ -13159,6 +14041,10 @@ function New-WddReport {
             if ([string] $e['status'] -in 'AwaitingTechnician', 'Failed', 'Deferred', 'Blocked', 'Unavailable') { $remaining += "Activation ($k): $($e['status']). $note" }
         }
     }
+    # Schema 12: the temporary power mode and the deployment-only automatic sign-in, and how they were undone.
+    $overrides = Get-WddOverridesReport $Paths
+    if ($overrides.power -and $overrides.power.technicianAction) { $remaining += "Power plan: $($overrides.power.message) $($overrides.power.technicianAction)" }
+    if ($overrides.autoLogon -and [string] $overrides.autoLogon.status -ne 'Disabled' -and $overrides.autoLogon.technicianAction) { $remaining += "Automatic sign-in: $($overrides.autoLogon.message) $($overrides.autoLogon.technicianAction)" }
     $outcome = Get-WddDeploymentOutcome @{ status = 'Completed'; overall = $Overall; message = $Reason } $null
     $report = [ordered]@{
         format             = 'windows-deployment-builder/deployment-report'
@@ -13196,6 +14082,8 @@ function New-WddReport {
     }
     if ($officeReport) { $report.office = $officeReport; $report.logs['office'] = (Join-Path $Paths.Root 'Office\\logs\\engine.log') }
     if ($activationReport) { $report.activation = $activationReport; $report.logs['activation'] = $activationReport.log }
+    if ($overrides.power) { $report.power = $overrides.power }
+    if ($overrides.autoLogon) { $report.autoLogon = $overrides.autoLogon }
     return $report
 }
 
@@ -13335,6 +14223,25 @@ function Format-WddReport {
         foreach ($x in @($Report.recoveries)) { $l.Add("  $($x.atUtc)  $($x.action) by $($x.by)$(if ($x.Contains('stage')) { ": $($x.stage)" })$(if ($x.Contains('reason') -and $x.reason) { " ($($x.reason))" })$(if ([string] $x.action -like 'Automatic*' -and @($x.refused).Count) { ' - FAILED' })") }
         $l.Add('')
     }
+    # Schema 12: temporary deployment settings.
+    if ($Report.Contains('power') -and $Report.power) {
+        $pw = $Report.power
+        $l.Add('Power plan during the deployment (no automatic sleep)')
+        $l.Add("  Original plan : $(if ($pw.originalScheme) { "$($pw.originalScheme['name']) ($($pw.originalScheme['guid']))" } else { 'not recorded' })")
+        $l.Add("  Temporary plan: $(if ($pw.temporaryScheme) { "$($pw.temporaryScheme['name']) ($($pw.temporaryScheme['guid']))" } else { 'not created' }); turned on $(if ($pw.activatedUtc) { $pw.activatedUtc } else { 'never' })")
+        $rs = $pw.restoration
+        $l.Add("  Restoration   : $(if (-not $rs.attempted) { 'not attempted yet' } elseif ($rs.succeeded) { $(if ($rs.exact) { 'succeeded (verified)' } else { 'succeeded with a fallback' }) } else { 'FAILED' }) - $($pw.status). $($pw.message)")
+        if ($pw.detail -and $pw.detail -ne $pw.message) { $l.Add("                  $($pw.detail)") }
+        if ($pw.technicianAction) { $l.Add("  ACTION  $($pw.technicianAction)") }
+        $l.Add('')
+    }
+    if ($Report.Contains('autoLogon') -and $Report.autoLogon) {
+        $al = $Report.autoLogon
+        $l.Add('Automatic sign-in (only for the deployment)')
+        $l.Add("  $($al.status)$(if ($al.user) { " (account $($al.user))" }). $($al.message)")
+        if ($al.technicianAction) { $l.Add("  ACTION  $($al.technicianAction)") }
+        $l.Add('')
+    }
     $l.Add('Incomplete stages')
     if (@($Report.incompleteStages).Count) { foreach ($x in $Report.incompleteStages) { $l.Add("  - $x") } } else { $l.Add('  None.') }
     $l.Add('')
@@ -13402,6 +14309,13 @@ function Complete-WddDeployment {
     if ($overall -eq 'Succeeded' -and (Get-Command Test-WddActivationAttention -ErrorAction SilentlyContinue) -and (Test-WddActivationAttention $State)) { $overall = 'CompletedWithFollowUp' }
     if ($overall -eq 'Succeeded' -and $Manifest.ContainsKey('activation') -and $Manifest.activation -and $State['activation'] -isnot [hashtable]) { $overall = 'CompletedWithFollowUp' }
     $reason = if ($DeadlineReached -and -not $Snapshot.allFinal) { "The deployment deadline ($($State.deadlineUtc)) passed before every stage finished." } elseif (@($Snapshot.stages).Count -eq 0) { 'No post-installation stage was enabled.' } else { 'Every enabled stage has a final result.' }
+    # Schema 12: the deployment has ended (whatever its result): the original power plan comes back and
+    # the deployment-only automatic sign-in is switched off, before the report and the health check.
+    if (Get-Command Restore-WddTemporaryOverrides -ErrorAction SilentlyContinue) {
+        [void] (Restore-WddTemporaryOverrides $Paths $(if ($DeadlineReached -and -not $Snapshot.allFinal) { 'deployment ended at its deadline' } else { "deployment finished ($overall)" }))
+        $pv = Get-WddPowerView $Paths
+        if ($pv) { $Snapshot.power = $pv }
+    }
     $report = New-WddReport $Manifest $Paths $State $Snapshot $overall $reason
     Write-WddReport $report $Paths
     $now = (Get-WddNow).ToString('o')
@@ -13643,6 +14557,10 @@ $script:MonitorVersion = '1.0.0'
 $script:MonitorFormat = 'windows-deployment-builder/monitor-status'
 $script:FirewallRuleName = 'WindowsDeploymentBuilder-Monitor'
 $script:TokenPattern = '^[A-Za-z0-9_-]{43}$'
+# Schema 12: an access link stops working 7 days after it was issued (a new one is issued and shown in
+# the Deployment Progress window), and DeploymentRecovery.ps1 -Action RevokeMonitorAccess replaces it
+# at once. A link is a read-only view, never administrative control.
+$script:TokenLifetimeHours = 168
 
 # ------------------------------------------------------------------------------------------------
 # Adapters (replaced by the tests)
@@ -13700,9 +14618,18 @@ function Get-WddMonitorSettings {
 function Initialize-WddMonitorInfo {
     param([hashtable] $Paths, [hashtable] $Settings, [switch] $Refresh)
     $old = Read-WddJson $Paths.MonitorInfo
-    $token = $(if ($old -is [hashtable] -and [string] $old['token'] -match $script:TokenPattern) { [string] $old['token'] } else { New-WddMonitorToken })
+    $now = Get-WddNow
+    $keep = $old -is [hashtable] -and [string] $old['token'] -match $script:TokenPattern
+    if ($keep -and $old['tokenExpiresUtc']) {
+        $exp = [datetime]::MinValue
+        if ([datetime]::TryParse([string] $old['tokenExpiresUtc'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref] $exp) -and $now -ge $exp.ToUniversalTime()) { $keep = $false; Write-WddLog 'Monitor: the access link expired; a new one was issued.' }
+    }
+    $token = $(if ($keep) { [string] $old['token'] } else { New-WddMonitorToken })
+    $issued = $(if ($keep -and $old['tokenIssuedUtc']) { [string] $old['tokenIssuedUtc'] } else { $now.ToString('o') })
+    $expires = $(if ($keep -and $old['tokenExpiresUtc']) { [string] $old['tokenExpiresUtc'] } else { $now.AddHours($script:TokenLifetimeHours).ToString('o') })
     $info = [ordered]@{ format = 'windows-deployment-builder/monitor-info'; port = $Settings.port; lanAccess = $Settings.lanAccess; token = $token; mode = 'serving'
-                        urls = @("http://127.0.0.1:$($Settings.port)"); firewall = 'NotNeeded'; message = ''; startedUtc = (Get-WddNow).ToString('o') }
+                        tokenIssuedUtc = $issued; tokenExpiresUtc = $expires; access = 'read-only'
+                        urls = @("http://127.0.0.1:$($Settings.port)"); firewall = 'NotNeeded'; message = ''; startedUtc = $now.ToString('o') }
     if ($Settings.lanAccess) {
         $addresses = @()
         try { $addresses = @(Get-WddLanAddresses) } catch { Write-WddLog "Monitor: network addresses could not be read: $($_.Exception.Message)" 'WARN' }
@@ -13717,7 +14644,8 @@ function Initialize-WddMonitorInfo {
         elseif ($info.firewall -ne 'Added') { $info.message = "The firewall rule could not be added ($($info.firewall)); other devices may not reach the monitor." }
         elseif ($cats.Count -and -not @($cats | Where-Object { $_ -ne 'Public' }).Count) { $info.message = 'This network is set to Public, so Windows Firewall blocks the monitor from other devices. To use it, set the network to Private (Settings &gt; Network &amp; internet &gt; the connection &gt; Private network).' }
     }
-    $same = $Refresh -and $old -is [hashtable] -and ((@($old['urls']) -join ' ') -eq (@($info.urls) -join ' ')) -and [string] $old['message'] -eq $info.message -and [string] $old['firewall'] -eq $info.firewall
+    if ($old -is [hashtable] -and $old['startedUtc']) { $info.startedUtc = $old['startedUtc'] }
+    $same = $Refresh -and $old -is [hashtable] -and ((@($old['urls']) -join ' ') -eq (@($info.urls) -join ' ')) -and [string] $old['message'] -eq $info.message -and [string] $old['firewall'] -eq $info.firewall -and [string] $old['token'] -eq $token
     if (-not $same) { Write-WddJson $Paths.MonitorInfo $info }
     return $info
 }
@@ -13852,6 +14780,8 @@ function Get-WddMonitorStatus {
             if ($e) { $m.activation[$k] = [ordered]@{ action = [string] $e['action']; status = [string] $e['status']; verified = [bool] $e['verified']; message = Protect-WddText $e['message'] } }
         }
     }
+    # Schema 12: the temporary deployment power mode (state and one sentence; only when the deployment uses it).
+    if ($snap.Contains('power') -and $snap.power) { $m.power = [ordered]@{ status = [string] $snap.power.status; active = [bool] $snap.power.active; text = Protect-WddText $snap.power.text } }
     # Devices: the final Device Manager check, or the driver stage's own assessment while it runs.
     $devices = @()
     if ($state.ContainsKey('deviceReport') -and $state.deviceReport -is [hashtable]) { $devices = @(@($state.deviceReport['unresolved']) | Where-Object { $_ -is [hashtable] }) }
@@ -14009,7 +14939,7 @@ function Start-WddStatusServer {
                 if ((Get-Date) -ge $nextCheck) {
                     $nextCheck = (Get-Date).AddSeconds(60)
                     if (Test-WddMonitorExpired $Paths $Settings) { $stop = $true; Stop-WddMonitor $Paths "The deployment finished; the final results were shown for $($Settings.finalReportHours) hour(s). The report stays on this computer."; break }
-                    if ($Settings.lanAccess) { try { $fresh = Initialize-WddMonitorInfo $Paths $Settings -Refresh; $context.Token = [string] $fresh.token } catch { } }
+                    try { $fresh = Initialize-WddMonitorInfo $Paths $Settings -Refresh; $context.Token = [string] $fresh.token } catch { }
                 }
             }
             if ($stop) { break }
@@ -14060,6 +14990,7 @@ $script:DashboardHtml = @'
       &lt;dt&gt;Last activity&lt;/dt&gt;&lt;dd id="lastActivity"&gt;-&lt;/dd&gt;
       &lt;dt&gt;Last contact with the monitor&lt;/dt&gt;&lt;dd id="lastContact"&gt;-&lt;/dd&gt;
     &lt;/dl&gt;
+    &lt;p id="power" class="activityText" hidden&gt;&lt;/p&gt;
     &lt;ul id="attention" class="attention"&gt;&lt;/ul&gt;
   &lt;/section&gt;
   &lt;section class="card" aria-labelledby="wu-h"&gt;&lt;h2 id="wu-h"&gt;Windows Update&lt;/h2&gt;&lt;div id="wu"&gt;&lt;/div&gt;&lt;/section&gt;
@@ -14139,6 +15070,7 @@ $script:DashboardJs = @'
     $('deployment').textContent = s.deploymentId || '-';
     $('lastActivity').textContent = when(s.lastActivityUtc);
     var at = $('attention'); clear(at); (s.attention || []).forEach(function (a) { at.appendChild(el('li', null, a)); });
+    var pw = $('power'); pw.hidden = !s.power; pw.textContent = s.power ? s.power.text : '';
 
     var wu = $('wu'); clear(wu);
     if (s.windowsUpdate) {
@@ -14310,6 +15242,9 @@ if ($script:MonMain) {
                                  installation evidence (ApplicationEngine.ps1 -Mode Verify, a
                                  separate process); installs nothing. Exit 0 all verified, 10 some
                                  pending (sign-in, restart, user profile), 20 some failed, 1 not possible
+      -Action RevokeMonitorAccess
+                                 The deployment monitor's access link stops working; the monitor issues
+                                 a new one within a minute (shown in the Deployment Progress window)
       -Action CheckAppUpdates    READ-ONLY: the health audit with a WinGet listing of available updates
                                  for the selected applications (DeploymentHealth.ps1 -CheckAppUpdates;
                                  run it as the deployment user: WinGet cannot list them as SYSTEM)
@@ -14327,6 +15262,11 @@ if ($script:MonMain) {
     manual catalog entries, unresolved identifiers and anything already installed are refused. No
     input is ever executed: operation ids must match a strict pattern and the permitted set.
 
+    Schema 12: RetryFailed, Retry and Resume reopen the deployment with its temporary power mode on
+    again (DeploymentPower.ps1); the monitor's end restores the original plan. RetryWindowsUpdate's
+    install modes hold the power mode while the tool runs and restore it afterwards when the
+    deployment has ended (the guard task does it if the computer restarts first).
+
     Exit codes: Status returns the outcome code (0 Succeeded, 10 CompletedWithWarnings,
     20 CompletedWithFailures, 25 Incomplete, 30/31/32 paused for network/reboot/user, 40 InProgress,
     50 FailedToInitialize, 60 Failed). Actions return 0 (done), 1 (refused or nothing to do),
@@ -14336,7 +15276,7 @@ if ($script:MonMain) {
 #&gt;
 [CmdletBinding()]
 param(
-    [ValidateSet('Menu', 'Status', 'PendingActions', 'RetryFailed', 'Retry', 'Resume', 'RestoreSettings', 'AddDrivers', 'ExportDiagnostics', 'Verify', 'Activate', 'CheckActivation', 'RetryWindowsUpdate', 'ReverifyApplications', 'CheckAppUpdates')]
+    [ValidateSet('Menu', 'Status', 'PendingActions', 'RetryFailed', 'Retry', 'Resume', 'RestoreSettings', 'AddDrivers', 'ExportDiagnostics', 'Verify', 'Activate', 'CheckActivation', 'RetryWindowsUpdate', 'ReverifyApplications', 'CheckAppUpdates', 'RevokeMonitorAccess')]
     [string] $Action = 'Menu',
     [ValidateSet('Status', 'Scan', 'RetryUpdates', 'RetryDrivers', 'RetryAll', 'ExportDiagnostics', 'HealthAudit')]
     [string] $UpdateMode = 'Status',
@@ -14706,6 +15646,8 @@ function Invoke-WdrRecovery {
         $state.recoveries = @(@($state.recoveries) + @(@{ atUtc = (Get-WddNow).ToString('o'); by = $identity.Name; action = $Mode; accepted = @($accepted); refused = @($refused | ForEach-Object { $_.operationId }); retargetUser = [bool] $RetargetUser }))
         Save-WddState $Paths $state
         if ($reopen) {
+            # Schema 12: no automatic sleep again while the reopened stages run; the monitor's end restores it.
+            if (Get-Command Enable-WddTemporaryOverrides -ErrorAction SilentlyContinue) { [void] (Enable-WddTemporaryOverrides $Manifest $Paths "recovery ($Mode)") }
             Register-WddMonitorTask $Paths $Manifest
             try { Start-WddTask $script:MonitorTask.path $script:MonitorTask.name } catch { }
         }
@@ -14942,7 +15884,13 @@ function Invoke-WdrAction {
             # Engine 2.0.0: the standalone Retry Windows Update tool shipped with the update engine.
             $tool = Join-Path $Paths.Package 'scripts\\windows-update\\Invoke-WindowsUpdateRetry.ps1'
             if (-not (Test-Path -LiteralPath $tool)) { return @{ Text = 'Retry Windows Update is not part of this deployment package (Windows Update automation was off, or the package predates engine 2.0.0). Copy the Windows Update retry kit to this computer and run it from there.'; Exit = 1 } }
-            $out = Invoke-WdrUpdateRetryTool $tool $UpdateMode $Paths.Root $Json $OutputPath
+            # Schema 12: the install modes run for a long time in this window: no automatic sleep meanwhile
+            # (held by this process; the guard undoes it if the computer restarts), restored afterwards
+            # unless the deployment itself is running again (then its own end restores it).
+            $installs = $UpdateMode -in 'RetryUpdates', 'RetryDrivers', 'RetryAll'
+            if ($installs -and (Get-Command Enable-WddTemporaryOverrides -ErrorAction SilentlyContinue) -and (Get-WddIdentity).IsAdmin) { [void] (Enable-WddTemporaryOverrides $Manifest $Paths "recovery (RetryWindowsUpdate $UpdateMode)" -HoldForProcess) }
+            try { $out = Invoke-WdrUpdateRetryTool $tool $UpdateMode $Paths.Root $Json $OutputPath }
+            finally { if ($installs -and (Get-Command Restore-WddTemporaryOverrides -ErrorAction SilentlyContinue)) { [void] (Restore-WddTemporaryOverrides $Paths "recovery (RetryWindowsUpdate $UpdateMode) finished" -OnlyIfTerminal) } }
             return @{ Text = ($out.Text -join "\`r\`n"); Exit = $(if ($out.Exit -eq 0) { 0 } else { 1 }) }
         }
         { $_ -in 'Activate', 'CheckActivation' } {
@@ -14964,6 +15912,18 @@ function Invoke-WdrAction {
             }
             $text = (@($out.Text) + @('', "Reverify applications (read-only): $what")) -join "\`r\`n"
             return @{ Text = $text; Exit = $(if ($out.Exit -in 0, 10, 20) { [int] $out.Exit } else { 1 }) }
+        }
+        'RevokeMonitorAccess' {
+            # Schema 12: the current monitor link stops working; the monitor issues a new one within a
+            # minute and the Deployment Progress window shows it. Changes nothing else.
+            $info = Read-WddJson $Paths.MonitorInfo
+            if (-not ($info -is [hashtable]) -or -not $info['token']) { return @{ Text = 'The deployment monitor is not running on this computer: there is no access link to revoke.'; Exit = 0 } }
+            $info.token = ''
+            $info.tokenExpiresUtc = (Get-WddNow).ToString('o')
+            Write-WddJson $Paths.MonitorInfo $info
+            Write-WddLog 'Recovery: the deployment monitor access link was revoked; a new one is issued within a minute.'
+            try { Add-WddActivity $Paths 'The monitor access link was revoked by the technician; a new one is shown in the Deployment Progress window.' } catch { }
+            return @{ Text = 'The monitor access link was revoked. Within a minute the monitor issues a new one; the Deployment Progress window on this computer shows the new address. Devices that had the old link lose access.'; Exit = 0 }
         }
         'CheckAppUpdates' {
             # Read-only: the health audit with a WinGet update listing (never an installation).
@@ -15071,6 +16031,7 @@ function Show-WdrMenu {
         Write-Output '  9  Health audit: verify the computer now (writes only its report)'
         Write-Output '  V  Reverify applications: check every selected application again for its evidence'
         Write-Output '  C  Check for application updates (WinGet list; installs nothing)'
+        Write-Output '  L  Revoke the deployment monitor link (a new one is shown in the progress window)'
         Write-Output ' Installs or changes this computer:'
         Write-Output '  2  Retry failed operations   4  Retry one application     5  Resume interrupted provisioning'
         Write-Output '  7  Restore application settings from a backup folder'
@@ -15096,6 +16057,7 @@ function Show-WdrMenu {
             '9' { Invoke-WdrAction $Manifest $Paths 'Verify' }
             { $_ -ieq 'V' } { Invoke-WdrAction $Manifest $Paths 'ReverifyApplications' }
             { $_ -ieq 'C' } { Invoke-WdrAction $Manifest $Paths 'CheckAppUpdates' }
+            { $_ -ieq 'L' } { Invoke-WdrAction $Manifest $Paths 'RevokeMonitorAccess' }
             { $_ -ieq 'U' } {
                 Write-Output '  Read-only:  S Status, recovery history and hardware problems   C Check for updates (search only)'
                 Write-Output '              H Health audit   E Export diagnostics'
@@ -15922,6 +16884,12 @@ function Test-WdhAccounts {
     $names = Invoke-WdhProbe $C 'computerName' { Get-WdhComputerNames }
     $want = [string] $id['computerName']
     if (-not $names) { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' 'Unverifiable' 'Error' $(if ($want) { $want } else { 'Chosen by Windows' }) 'Could not be read' 'ComputerName registry keys' 'Registry' | Out-Null }
+    elseif ($id['computerNamePrefix']) {
+        # Schema 12, one package for several computers: &lt;prefix&gt;&lt;end of the serial number&gt;.
+        $pre = [string] $id['computerNamePrefix']
+        if ($names.active -like "$pre*" -or $names.pending -like "$pre*") { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' $(if ($names.active -like "$pre*") { 'Pass' } else { 'Pending' }) 'Error' "\${pre}&lt;serial&gt;" "$($names.active) (active)$(if ($names.pending -and $names.pending -ne $names.active) { ", pending: $($names.pending)" })" 'ActiveComputerName and the pending ComputerName' 'Registry' | Out-Null }
+        else { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' 'Fail' 'Error' "\${pre}&lt;serial&gt;" $names.active 'ActiveComputerName vs ComputerName' 'Registry' 'The per-computer name was not applied; rename the computer in Settings &gt; System &gt; About if it is still wanted (nothing was changed by this check).' | Out-Null }
+    }
     elseif (-not $want) { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' 'Info' 'Informational' 'A name chosen by Windows' $names.active 'ActiveComputerName' 'Registry' -Required $false | Out-Null }
     elseif ($names.active -ieq $want -and (-not $names.pending -or $names.pending -ieq $want)) { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' 'Pass' 'Error' $want "$($names.active) (active)" 'ActiveComputerName and the pending ComputerName' 'Registry' | Out-Null }
     elseif ($names.pending -ieq $want) { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' 'Pending' 'Error' $want "Renamed to $($names.pending), active after a restart (now $($names.active))" 'ActiveComputerName vs ComputerName' 'Registry' 'Restart the computer to apply the new name.' -AutomaticRecovery $true -TechnicianRequired $false | Out-Null }
@@ -18032,13 +19000,13 @@ if ($script:WdhMain) {
   },
   "identity": {
     "computerNameMode": "derived",
-    "computerName": "Alex-Computer"
+    "computerName": "Alex-Desktop"
   },
   "account": {
     "mode": "unattendedLocal",
     "username": "Alex",
     "expectedGroup": "Administrators",
-    "autoLogon": "persistent"
+    "autoLogon": "deploymentOnly"
   },
   "windowsUpdate": {
     "enabled": true,
@@ -18775,7 +19743,7 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "CB66F1C97B26C8E0",
+  "packageId": "0CE88C2738704CCD",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -18813,7 +19781,7 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "windows": {
     "edition": "Windows 11 Pro",
     "editionMode": "genericKey",
-    "computerName": "Alex-Computer",
+    "computerName": "Alex-Desktop",
     "architectures": [
       "amd64",
       "arm64"
@@ -19077,6 +20045,13 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
       "Failed"
     ]
   },
+  "temporaryOverrides": {
+    "preventSleep": true,
+    "autoLogon": {
+      "deploymentOnly": true
+    },
+    "guardTask": "\\\\WindowsDeploymentBuilder\\\\PowerGuard"
+  },
   "recovery": {
     "tool": "scripts/recovery/DeploymentRecovery.ps1",
     "shortcut": "Deployment recovery (public desktop)",
@@ -19239,10 +20214,18 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/common/DeploymentCommon.ps1",
       "role": "orchestrator",
-      "size": 61502,
-      "sha256": "DE5F41CF8812D713E87EAB0F288B2395BA02E4C76FEE92FA58C3D680949597EE",
-      "textSha256": "4479027533D411BAF58D61DC2EF0712582B61D507FA5BB7580554917309AD20A",
+      "size": 66440,
+      "sha256": "15D5A056AF414452915F203CB693FC402D2A9A09D57CB2E372EEDD0FDBD085CB",
+      "textSha256": "B6EB508D4939F0ABAFD167D1C4A0020B1D7238564FB97239A08742AD0ACE4868",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentCommon.ps1"
+    },
+    {
+      "path": "scripts/common/DeploymentPower.ps1",
+      "role": "orchestrator",
+      "size": 40003,
+      "sha256": "00323A5307106A1C4B0155477DF4DDF60F00B7F09849F1648322DC3BC7A513BE",
+      "textSha256": "6761A1FF925193B1B17DBDF6D47EDF31C2F14070B9D5732CA330A2EC03497B5A",
+      "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentPower.ps1"
     },
     {
       "path": "scripts/bootstrap/Stage-Deployment.ps1",
@@ -19255,41 +20238,41 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/bootstrap/Initialize-Deployment.ps1",
       "role": "orchestrator",
-      "size": 26411,
-      "sha256": "CF02A7D33A83202CF5DA36B260E99F6CC983641E5EF76C980F5BFFA19800DFD4",
-      "textSha256": "5801A6AFBCEF068C0F02A4B7C6EF9ADB9AD58C0D585E654E11730B436D43D7F3",
+      "size": 27815,
+      "sha256": "A8A09A80FDDF614DFA4B58BEC7DBEE4492E5452F812AA5CC63A706A5283899BA",
+      "textSha256": "6E39E7981EA085E6FD9472A6A5A2B4682262C93C9C9E66BFA22DEA4E461AEF4D",
       "embedded": "Deployment\\\\scripts\\\\bootstrap\\\\Initialize-Deployment.ps1"
     },
     {
       "path": "scripts/orchestrator/DeploymentOrchestrator.ps1",
       "role": "orchestrator",
-      "size": 36293,
-      "sha256": "FBFCB372950DEE3465C9B161DDC0F61968116ECEC664D5673E804CC0CB30180B",
-      "textSha256": "EBA0F224DBCA8F666A274BA17BC18C38E3A61BBA29C3DF921AEF07C3E4B64BA0",
+      "size": 39053,
+      "sha256": "B1E432B822D83FABE447D8E93D778E99FB2BA8BEA8E71121E34A91DD6E44A314",
+      "textSha256": "4DF76C923570B85BA848A4777EDA72E369D89AF23C3E2AA7A48D1597DDB0C08D",
       "embedded": "Deployment\\\\scripts\\\\orchestrator\\\\DeploymentOrchestrator.ps1"
     },
     {
       "path": "scripts/orchestrator/Show-DeploymentStatus.ps1",
       "role": "orchestrator",
-      "size": 13629,
-      "sha256": "1127D496EFAAAED317B385CEF40B666883D636CAAB10C9A4CFE61526F3F39796",
-      "textSha256": "0B213643E20A7757CCC4CD0518FB5F60937CF1ADC66DA86182A9C1E1D75139B0",
+      "size": 13871,
+      "sha256": "3C3A813B981EFBF2AB761631F3A7F95FEBCB23E882E6B6AE32C88C363D4D50DC",
+      "textSha256": "C25CEAA74D57B01AA325858E0D9361C143494FD801BF1A0757FFE994DCD2AF3D",
       "embedded": "Deployment\\\\scripts\\\\orchestrator\\\\Show-DeploymentStatus.ps1"
     },
     {
       "path": "scripts/orchestrator/Resume-Deployment.ps1",
       "role": "orchestrator",
-      "size": 6466,
-      "sha256": "B37BFEE2FCA0886FE76AA67E7E9CAA9520122E43E94A7E545F8C7EB43BD7BB95",
-      "textSha256": "5A5CABA00B12CA4B62EB5EBA583D1BDDABE81343E90306970D2A50AD2873B89F",
+      "size": 6738,
+      "sha256": "0D507673FB3D150EEDA689DBFEEA13E6AD1C8A27F72FADE8382AAED2FEA7DE6F",
+      "textSha256": "33770D471C730134814AEA5664D6C3A5113081C0E838F2500D253EEE255D750E",
       "embedded": "Deployment\\\\scripts\\\\orchestrator\\\\Resume-Deployment.ps1"
     },
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 56841,
-      "sha256": "89853AFA5D1DC2B79D5E39E908E25195AA0DFC2B3C89CD4BF2BADE347D8D3B99",
-      "textSha256": "95AB9B33E3FE5D61BD0016379AE69D59F74A2F2B1B8FEBA64D2D2B48C0EB2FCF",
+      "size": 60196,
+      "sha256": "6700650998CAD76BE2D9EF55F8820285E3E4211C51A0EC26053881409CCADC91",
+      "textSha256": "8BD52FB5426C0496F8376203C3395A20B15AEF21317CB64CE8EF2B679CAB7560",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -19303,17 +20286,17 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/monitor/DeploymentStatusServer.ps1",
       "role": "orchestrator",
-      "size": 44084,
-      "sha256": "F7187995E1969BA588203DFA7DA1592CE42C87A8E6A41679B3F956E25DD2719C",
-      "textSha256": "E7CE2648777696DF8C7C80629D9F6B642058EE6328854DF207D46DCC4A6A8525",
+      "size": 45766,
+      "sha256": "5E828AA8E73E75AD1BAEE23DEF494DCF9575F0D2DAFB4A83B28699F8A39570F8",
+      "textSha256": "645E0B0F9069001EE5A220580EFED8D327F1BB738C13B418EBFCCF2BF5EB0D02",
       "embedded": "Deployment\\\\scripts\\\\monitor\\\\DeploymentStatusServer.ps1"
     },
     {
       "path": "scripts/recovery/DeploymentRecovery.ps1",
       "role": "orchestrator",
-      "size": 67733,
-      "sha256": "3DCFCE1B05262F4AAE092E37CCBAA9D059964181A76ED5F1D4FD200536AB9E6B",
-      "textSha256": "158060A224AB9F9E80EE90A24D76AD63842AF76D4AB41B3F663DC5A03D0B9813",
+      "size": 70911,
+      "sha256": "D98CC0B43E98050B2621DB54DD4399D6EE05E02C2794E5A9138892ACEA98C60C",
+      "textSha256": "F35AAAA156032C5673D37E19D3C11454DE38B2E380E1DC4EF8ABF728FBDF4DC8",
       "embedded": "Deployment\\\\scripts\\\\recovery\\\\DeploymentRecovery.ps1"
     },
     {
@@ -19375,17 +20358,17 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/health/DeploymentHealth.ps1",
       "role": "engine",
-      "size": 263958,
-      "sha256": "CA21A3C93C08BBA69480F5AA5FFE80E54A867E1A2D11C383C3CCB290C86EEBE5",
-      "textSha256": "41503FFA3ADD026AF03B9FC7B42B417CAD6F07843BDFD47578F06F5535B0E471",
+      "size": 264926,
+      "sha256": "3B8BAEECBE794CD03E29E0A6B635986F67A0899A3978DFE636E9B0F4EC3AC702",
+      "textSha256": "D78FD438459902AF78DA8248B53BA9DA119178B03800DB6333338D6212EDC7F8",
       "embedded": "Deployment\\\\scripts\\\\health\\\\DeploymentHealth.ps1"
     },
     {
       "path": "scripts/health/health-config.json",
       "role": "configuration",
-      "size": 10774,
-      "sha256": "2813E4A39BB5C79602B4D122E14DF1A929A0AF3ABA9CBAE4284E74FF4FE15117",
-      "textSha256": "68432F53406E675A2970CAA087108DDDB377197480F6328E83CB512D3A14EFE8",
+      "size": 10777,
+      "sha256": "F166AFDB283F0CE39E9AF26ADD7814BB7E1D8C0C82EE7E81E601C90D675673B0",
+      "textSha256": "0B8FF37B1576330D2F810C01DDB3E24A93B4D545EEC4E3D264F50F72008E0408",
       "embedded": "Deployment\\\\scripts\\\\health\\\\health-config.json"
     },
     {

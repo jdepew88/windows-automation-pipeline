@@ -15,6 +15,10 @@ import { ongoingPolicyDeferred, resolveDrivers } from './windows-update';
 import { deploymentActive } from './deployment';
 import { HEALTH_SHORTCUT, healthActive } from './health';
 import { migrationActive, settingsRestoreActive } from './migration/plan';
+import { NETWORK_READINESS_LABEL, NO_NETWORK_TITLE, NO_NETWORK_WARNING, networkReadiness } from '../features/wifi';
+import { officeActive } from './office';
+
+import { PROFILE_FILE_NAME } from './deployment';
 
 /**
  * Phase 4.3 Quick Deployment: a second way to edit the SAME Profile the Advanced Configuration
@@ -42,8 +46,6 @@ export const CUSTOMER_TYPES: readonly CustomerType[] = [
   { profile: 'developer', label: 'Developer', hint: 'Git, Visual Studio Code, Python, Node.js LTS and GitHub CLI' },
   { profile: 'network-engineer', label: 'IT Technician / Network Engineer', hint: 'HWiNFO, CrystalDiskInfo, Sysinternals, WinSCP, PuTTY, Wireshark, Rufus, Revo' },
   { profile: 'remote-support', label: 'Remote Support', hint: 'TeamViewer; RustDesk and AnyDesk as alternatives. Never unattended.' },
-  { profile: 'laptop', label: 'Laptop', hint: 'Battery check tool; location services can be allowed' },
-  { profile: 'touch', label: 'Touchscreen / 2-in-1', hint: 'Handwritten notes and PDF annotation' },
 ];
 
 for (const t of CUSTOMER_TYPES) if (!BUILTIN_PROFILES.some((p) => p.id === t.profile)) throw new Error(`Customer type refers to unknown profile ${t.profile}`);
@@ -55,6 +57,51 @@ export const customerTypesFor = (sel: Profile['applications']['selection']): rea
 };
 
 export const LAPTOP_PROFILE = 'laptop';
+export const TOUCH_PROFILE = 'touch';
+
+// ------------------------------------------------------------------------------------------------
+// Schema 12: device type and touchscreen (step 1). They suggest the computer name (derived names
+// follow the device type) and the device application profiles. A change only adds or removes the
+// profile whose recommendation changed: applications chosen by hand, and a profile ticked by hand
+// in Advanced while the recommendation stays the same, are never touched.
+// ------------------------------------------------------------------------------------------------
+
+export type DeviceType = Profile['accounts']['deviceType'];
+export type Touchscreen = Profile['accounts']['touchscreen'];
+
+/** The device profiles the answers recommend: Laptop for laptops, Touchscreen / 2-in-1 for tablets and touchscreens. */
+export function deviceRecommendations(device: DeviceType, touch: Touchscreen): string[] {
+  const out: string[] = [];
+  if (device === 'laptop') out.push(LAPTOP_PROFILE);
+  if (device === 'tablet' || touch === 'yes') out.push(TOUCH_PROFILE);
+  return out;
+}
+
+function applyDeviceChange(p: Profile, device: DeviceType, touch: Touchscreen): void {
+  const before = deviceRecommendations(p.accounts.deviceType, p.accounts.touchscreen);
+  const after = deviceRecommendations(device, touch);
+  p.accounts.deviceType = device;
+  p.accounts.touchscreen = touch;
+  const sel = p.applications.selection;
+  const known = new Set(allProfiles(sel).map((x) => x.id));
+  for (const id of before) if (!after.includes(id) && known.has(id) && sel.selectedProfiles.includes(id)) toggleProfile(sel, id, false);
+  for (const id of after) if (!before.includes(id) && known.has(id) && !sel.selectedProfiles.includes(id)) toggleProfile(sel, id, true);
+  // Location stays available for a laptop (it travels); other devices keep the privacy setting.
+  if (device === 'laptop' && before.indexOf(LAPTOP_PROFILE) < 0) p.privacy.disableLocation = false;
+}
+
+export function setDeviceType(p: Profile, device: DeviceType): void {
+  // Leaving "laptop" keeps the location setting as it is (it may be an explicit choice); the
+  // "location services are allowed" note under step 1 shows it.
+  applyDeviceChange(p, device, p.accounts.touchscreen);
+}
+
+export function setTouchscreen(p: Profile, touch: Touchscreen): void {
+  applyDeviceChange(p, p.accounts.deviceType, touch);
+}
+
+export const DEVICE_LABEL: Record<DeviceType, string> = { desktop: 'Desktop', laptop: 'Laptop', tablet: 'Tablet / 2-in-1', unspecified: 'Not specified' };
+export const TOUCH_LABEL: Record<Touchscreen, string> = { yes: 'Yes', no: 'No', unspecified: 'Not specified' };
 
 export const isTypeSelected = (p: Profile, profile: string) => p.applications.selection.selectedProfiles.includes(profile);
 
@@ -103,30 +150,28 @@ export function setComputerNameInput(p: Profile, value: string): void {
 // Wizard steps
 // ------------------------------------------------------------------------------------------------
 
-export type StepId = 'identity' | 'type' | 'network' | 'apps' | 'review';
+export type StepId = 'identity' | 'type' | 'apps' | 'review';
 export type StepStatus = 'complete' | 'defaults' | 'customized' | 'incomplete' | 'attention';
 
 export const STEPS: readonly { id: StepId; title: string; short: string }[] = [
   { id: 'identity', title: 'Computer & local account', short: 'Account' },
-  { id: 'type', title: 'Computer & customer type', short: 'Type' },
-  { id: 'network', title: 'Network', short: 'Network' },
-  { id: 'apps', title: 'Applications', short: 'Apps' },
+  { id: 'type', title: 'Customer type', short: 'Type' },
+  { id: 'apps', title: 'Office & applications', short: 'Apps' },
   { id: 'review', title: 'Final Review & Considerations', short: 'Review' },
 ];
 
 /** Which settings each step is responsible for (issues on these paths belong to the step). */
 const STEP_PATHS: Record<Exclude<StepId, 'review'>, string[]> = {
-  identity: ['accounts.personName', 'accounts.customUsername', 'accounts.customComputerName', 'accounts.computerNameMode', 'accounts.usernameMode', 'setup.editionId', 'setup.editionMode', 'setup.languageMode', 'updates.'],
-  type: ['applications.selection.selectedProfiles', 'applications.selection.devices', 'privacy.disableLocation'],
-  network: ['wifi.'],
-  apps: ['applications.'],
+  identity: ['accounts.', 'setup.editionId', 'setup.editionMode', 'setup.languageMode', 'setup.bypassNetworkCheck', 'updates.', 'wifi.', 'privacy.disableLocation'],
+  type: ['applications.selection.selectedProfiles', 'applications.selection.devices'],
+  apps: ['applications.', 'office.'],
 };
 
 const matches = (path: string, prefixes: string[]) => prefixes.some((x) => (x.endsWith('.') ? path.startsWith(x) : path === x || path.startsWith(`${x}.`)));
 
 /** The step whose fields an issue belongs to, or null when it belongs to Advanced only. */
 export function stepOfIssue(issue: Pick<Issue, 'path'>): Exclude<StepId, 'review'> | null {
-  for (const id of ['identity', 'type', 'network'] as const) if (matches(issue.path, STEP_PATHS[id])) return id;
+  for (const id of ['identity', 'type'] as const) if (matches(issue.path, STEP_PATHS[id])) return id;
   if (matches(issue.path, STEP_PATHS.apps)) return 'apps';
   return null;
 }
@@ -147,20 +192,18 @@ export function stepStatus(p: Profile, issues: Issue[], step: StepId, acknowledg
   switch (step) {
     case 'identity':
       if (resolveIdentity(p.accounts).username.trim() === '' && p.accounts.accountMode === 'unattendedLocal') return 'incomplete';
-      return errors.length ? 'attention' : 'complete';
+      if (errors.length) return p.wifi.mode === 'parameters' && errors.every((e) => e.path.startsWith('wifi.')) && (p.wifi.ssid === '' || p.wifi.password === '') ? 'incomplete' : 'attention';
+      return 'complete';
     case 'type': {
       if (errors.length) return 'attention';
       const s = p.applications.selection;
       const same = JSON.stringify(s.selectedProfiles) === JSON.stringify(base.applications.selection.selectedProfiles) && JSON.stringify(s.devices) === JSON.stringify(base.applications.selection.devices);
       return same ? 'defaults' : 'customized';
     }
-    case 'network':
-      if (errors.length) return p.wifi.mode === 'parameters' && (p.wifi.ssid === '' || p.wifi.password === '') ? 'incomplete' : 'attention';
-      return p.wifi.mode === base.wifi.mode ? 'defaults' : 'customized';
     case 'apps': {
       if (errors.length) return 'attention';
       const s = p.applications.selection;
-      return s.added.length || s.removed.length || !p.applications.enabled ? 'customized' : 'defaults';
+      return s.added.length || s.removed.length || !p.applications.enabled || p.office.product !== base.office.product ? 'customized' : 'defaults';
     }
     case 'review': {
       if (errors.length) return 'attention';
@@ -261,12 +304,31 @@ export function considerations(p: Profile, sel: SelectionResult = resolveSelecti
       id: 'autologon-admin',
       severity: 'critical',
       title: 'Administrator account with no password signs in automatically',
-      detail: `${AUTOLOGON_WARNING} ${a.autoLogon === 'persistent' ? 'Automatic sign-in stays on after setup.' : 'Automatic sign-in happens once, at the first sign-in.'} To reduce the risk, set a password and choose "once" or "none" under Advanced › Account & computer name.`,
+      detail: `${AUTOLOGON_WARNING} ${a.autoLogon === 'persistent' ? 'Automatic sign-in stays on after setup.' : a.autoLogon === 'deploymentOnly' ? 'Automatic sign-in lasts while the deployment runs and is switched off when it finishes or is abandoned.' : 'Automatic sign-in happens once, at the first sign-in.'} To reduce the risk, set a password, or choose "once" or "none" under Advanced › Account & computer name.`,
       ack: 'I understand that anyone with physical access to this computer gets an administrator session.',
       edit: { section: 'accounts' },
     });
   } else if (a.accountMode === 'unattendedLocal' && a.password !== '' && !a.noInitialPassword && a.autoLogon === 'persistent') {
     out.push({ id: 'autologon-password', severity: 'warning', title: 'The account password is stored for automatic sign-in', detail: 'Persistent automatic sign-in keeps the password readable by administrators in the registry (Winlogon DefaultPassword), and the answer file contains it until it is deleted at the first sign-in.', edit: { section: 'accounts' } });
+  }
+  if (a.accountMode === 'unattendedLocal' && a.autoLogon === 'persistent') {
+    out.push({ id: 'autologon-persistent', severity: 'warning', title: 'Automatic sign-in stays on after the deployment', detail: 'This computer signs in without a password prompt at every start, also after the deployment. Anyone who switches it on gets the desktop. Choose "Sign in automatically while the deployment runs" to have it switched off at the end.', edit: { step: 'identity', section: 'accounts' } });
+  }
+  if (networkReadiness(p) === 'offline') {
+    out.push({
+      id: 'no-network',
+      severity: 'warning',
+      title: NO_NETWORK_TITLE,
+      detail: NO_NETWORK_WARNING,
+      ack: 'I understand: the computer may need a network connected by hand, and online steps wait until it has one.',
+      edit: { step: 'identity', section: 'wifi' },
+    });
+  }
+  if (!p.system.preventSleepDuringDeployment && deploymentActive(p)) {
+    out.push({ id: 'sleep-allowed', severity: 'warning', title: 'Windows may sleep during the deployment', detail: '"Prevent sleep during deployment" is off: if the computer goes to sleep while Windows Update, drivers, Office or applications install, the deployment stops until it wakes up. Keep it on unless this environment manages power itself.', edit: { section: 'system' } });
+  }
+  if (p.system.deleteWindowsOld) {
+    out.push({ id: 'windows-old', severity: 'info', title: 'An empty C:\\Windows.old folder is removed after setup', detail: 'At the first sign-in WDB removes C:\\Windows.old only if it is empty. A Windows.old that holds a previous installation (after installing over an existing Windows without formatting) is left alone, so the files and the option to go back stay until you remove them with Disk Cleanup. A clean installation has no Windows.old.', edit: { section: 'system' } });
   }
   if (p.setup.editionMode === 'genericKey') {
     const ed = lookup.edition(p.setup.editionId)?.DisplayName ?? p.setup.editionId;
@@ -281,11 +343,11 @@ export function considerations(p: Profile, sel: SelectionResult = resolveSelecti
       title: 'The Wi-Fi password is embedded in the installation media',
       detail: 'The Wi-Fi password is stored in plain text in autounattend.xml inside the ZIP and on the USB drive (it is not encrypted). Anyone with the ZIP or the drive can read it. On the installed computer it is deleted at the first sign-in unless "Keep sensitive files" is on. Delete the ZIP and the answer file from the drive after installing.',
       ack: 'I understand the ZIP and the USB drive contain the Wi-Fi password and must be kept private.',
-      edit: { step: 'network', section: 'wifi' },
+      edit: { step: 'identity', section: 'wifi' },
     });
   }
   if (p.wifi.mode === 'parameters' || p.wifi.mode === 'profileXml') {
-    out.push({ id: 'wifi-driver', severity: 'info', title: 'Wi-Fi needs a supported adapter and driver', detail: 'The profile is added during setup if Windows has a driver for the Wi-Fi adapter, otherwise once more at the first sign-in. Without a working adapter it is reported in the deployment report and must be connected by hand later.', edit: { step: 'network', section: 'wifi' } });
+    out.push({ id: 'wifi-driver', severity: 'info', title: 'Wi-Fi needs a supported adapter and driver', detail: 'The profile is added during setup if Windows has a driver for the Wi-Fi adapter, otherwise once more at the first sign-in. Without a working adapter it is reported in the deployment report and must be connected by hand later.', edit: { step: 'identity', section: 'wifi' } });
   }
   if (p.updates.mode !== 'windowsDefault') {
     out.push({ id: 'update-approval', severity: 'warning', title: 'Updates wait for someone to approve them', detail: `${ongoingPolicyText(p)}. Security fixes are delayed until someone installs them from Settings › Windows Update. ${ongoingPolicyTiming(p)}`, edit: { step: 'identity', section: 'updates' } });
@@ -300,7 +362,7 @@ export function considerations(p: Profile, sel: SelectionResult = resolveSelecti
   }
   const bypassed = enabledBypasses(p);
   if (bypassed.length) out.push({ id: 'bypass', severity: 'warning', title: 'Windows 11 hardware checks are bypassed', detail: `${BYPASSES.filter(([, , v]) => bypassed.includes(v)).map(([, label]) => label).join('; ')}. Microsoft does not support Windows 11 on hardware that fails these checks, and such devices may not receive updates. The bypasses apply only to a clean installation started from this USB; they cannot make Windows 11 run on a processor that lacks the instructions it requires.`, edit: { section: 'setup' } });
-  if (hasSecrets(p) && p.setup.keepSensitiveFiles) out.push({ id: 'keep-sensitive', severity: 'warning', title: 'Sensitive files are kept on the installed computer', detail: '"Keep sensitive files" leaves the answer file and the Wi-Fi profile (with passwords) on the installed system.', edit: { section: 'setup' } });
+  if (p.setup.keepSensitiveFiles) out.push({ id: 'keep-sensitive', severity: hasSecrets(p) ? 'warning' : 'info', title: 'Sensitive setup files are kept on the installed computer', detail: `"Keep sensitive setup files" leaves the answer file (C:\\Windows\\Panther\\unattend.xml) and the Wi-Fi profile on the installed system${hasSecrets(p) ? ': they contain the account and Wi-Fi passwords entered here' : '; they can contain account passwords, Wi-Fi credentials and deployment settings'}. Delete them by hand once they are no longer needed, or turn the option off to have them deleted at the first sign-in. Nothing else is deleted either way.`, edit: { section: 'setup' } });
   return out;
 }
 
@@ -308,6 +370,7 @@ export function considerations(p: Profile, sel: SelectionResult = resolveSelecti
 export function ackKey(p: Profile, id: string): string {
   if (id === 'autologon-admin') return `${id}:${resolveIdentity(p.accounts).username}:${p.accounts.autoLogon}`;
   if (id === 'wifi-secret') return `${id}:${p.wifi.mode}:${p.wifi.ssid}`;
+  if (id === 'no-network') return `${id}:${p.wifi.connection}:${p.wifi.mode}`;
   return id;
 }
 
@@ -327,12 +390,16 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
   const queue = installable(sel);
   const manual = sel.packages.filter((x) => x.resolution === 'manual');
   const profileName = (pid: string) => allProfiles(p.applications.selection).find((x) => x.id === pid)?.name ?? pid;
+  const readiness = networkReadiness(p);
+  const bloatRemoved = Object.values(p.bloatware).filter((v) => v === 'remove').length;
   return {
     computer: {
-      computerName: id.computerName ?? 'Random name chosen by Windows',
+      deviceType: DEVICE_LABEL[p.accounts.deviceType],
+      touchscreen: TOUCH_LABEL[p.accounts.touchscreen],
+      computerName: id.serialPrefix ? `${id.serialPrefix}XXXX (end of each computer's serial number; fallback ${id.computerName})` : (id.computerName ?? 'Random name chosen by Windows'),
       username: p.accounts.accountMode === 'unattendedLocal' ? id.username : p.accounts.accountMode === 'interactiveLocal' ? 'Created during setup (interactive)' : 'Microsoft account (interactive)',
       accountType: p.accounts.accountGroup === 'Administrators' ? 'Administrator' : 'Standard user',
-      signIn: p.accounts.autoLogon === 'persistent' ? 'Automatic (stays on)' : p.accounts.autoLogon === 'firstLogonOnly' ? 'Automatic once' : 'Password required',
+      signIn: p.accounts.autoLogon === 'persistent' ? 'Automatic (stays on after the deployment)' : p.accounts.autoLogon === 'deploymentOnly' ? 'Automatic while the deployment runs, then off' : p.accounts.autoLogon === 'firstLogonOnly' ? 'Automatic once' : 'Password required',
       password: p.accounts.noInitialPassword ? 'No initial password (chosen)' : p.accounts.password === '' ? 'No password' : 'Password set (not shown)',
       edition,
       architecture: p.setup.processorArchitectures.map((x) => ARCH_LABEL[x] ?? x).join(', '),
@@ -342,6 +409,17 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
       timeZone: p.setup.timeZoneMode === 'explicit' ? p.setup.timeZone : 'Determined by Windows',
       computerTypes: types.length ? types : ['Core Essentials only'],
     },
+    windowsSetup: {
+      localAccount: p.accounts.accountMode === 'unattendedLocal' ? 'On: created by the answer file' : p.accounts.accountMode === 'interactiveLocal' ? 'Created interactively during setup' : 'Off: Microsoft account (interactive)',
+      microsoftAccountBypass: p.accounts.accountMode === 'interactiveMicrosoft' ? 'Off (Microsoft account chosen)' : p.accounts.hideOnlineAccountScreens || p.accounts.accountMode === 'interactiveLocal' ? 'On: online account screens hidden' : 'Off',
+      networkBypass: p.setup.bypassNetworkCheck ? 'On (BypassNRO, where the build supports it)' : 'Off',
+      disk: p.setup.diskMode === 'interactive' ? 'Chosen during Setup (interactive)' : p.setup.diskMode,
+    },
+    connectivity: {
+      readiness,
+      label: NETWORK_READINESS_LABEL[readiness],
+      warning: readiness === 'offline' ? NO_NETWORK_WARNING : null,
+    },
     networking: {
       wired: 'Ethernet works automatically when Windows has a driver for the adapter',
       wifi: p.wifi.mode === 'parameters' ? 'Configured from SSID and password' : p.wifi.mode === 'profileXml' ? 'Configured from a WLAN profile XML' : p.wifi.mode === 'skip' ? 'Skipped (the Wi-Fi page is hidden during setup)' : 'Not configured: Windows shows its own network page during setup if needed',
@@ -350,9 +428,25 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
       security: p.wifi.mode === 'parameters' ? { open: 'Open (no password)', WPA2PSK: 'WPA2-Personal', WPA3SAE: 'WPA3-Personal' }[p.wifi.authentication] : null,
       password: p.wifi.mode === 'parameters' && p.wifi.authentication !== 'open' ? (p.wifi.password ? 'Password entered (not shown)' : 'Password missing') : null,
     },
+    software: {
+      office: officeActive(p) ? (((SETTINGS_BY_PATH.get('office.product')?.choices as { value: string; label: string }[] | undefined) ?? []).find((c) => c.value === p.office.product)?.label ?? p.office.product) : 'None',
+    },
+    personalization: {
+      startPins: p.start.pinsMode === 'empty' ? 'Empty (no standard or promotional pins)' : p.start.pinsMode === 'custom' ? 'Custom layout' : 'Windows default',
+      taskbarPins: p.taskbar.icons === 'empty' ? 'Empty' : 'Windows default',
+      bloatware: `${bloatRemoved} component${bloatRemoved === 1 ? '' : 's'} removed (where present on the image)`,
+    },
+    operations: {
+      preventSleep: p.system.preventSleepDuringDeployment ? 'On: no automatic sleep while the deployment runs; the original power plan is restored at the end' : 'Off: Windows may sleep during the deployment',
+      monitoring: !p.monitoring.enabled ? 'Off' : p.monitoring.lanAccess ? `This computer and the local network (port ${p.monitoring.port}, token required)` : `This computer only (http://127.0.0.1:${p.monitoring.port})`,
+      recovery: p.applications.recovery.includeRecoveryTool ? 'Deployment recovery tool included' : 'No recovery tool',
+      reusableProfile: `${PROFILE_FILE_NAME} (${p.output.profileSecrets === 'include' ? 'passwords included' : 'passwords left out: re-enter them after importing'})`,
+    },
     updates: {
       initial: p.windowsUpdate.enabled ? `Automatic after the first sign-in: every applicable update, restarts and resumes (at most ${p.windowsUpdate.maxReboots} restarts, ${p.windowsUpdate.maxRuntimeHours} h); feature updates ${p.windowsUpdate.featureUpdates === 'skip' ? 'skipped' : 'installed'}` : 'Off: Windows updates itself on its own schedule',
       ongoing: ongoingPolicyText(p),
+      optionalDrivers: p.windowsUpdate.drivers === 'exclude' ? 'Not installed' : p.windowsUpdate.drivers === 'include' ? 'Installed' : 'Follow the Windows Update policy',
+      previews: p.windowsUpdate.previewUpdates ? 'Installed' : 'Not installed',
       timing: ongoingPolicyTiming(p),
     },
     drivers: {

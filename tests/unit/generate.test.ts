@@ -60,7 +60,10 @@ describe('owner-default answer file', () => {
     expect(textContent(find(acct, 'Group')!)).toBe('Administrators');
     expect(textContent(find(shell, 'AutoLogon/Username')!)).toBe('Alex');
     expect(textContent(find(shell, 'AutoLogon/Enabled')!)).toBe('true');
-    expect(textContent(find(component(r.root, 'specialize', 'Microsoft-Windows-Shell-Setup')!, 'ComputerName')!)).toBe('Alex-Computer');
+    // Schema 12: automatic sign-in while the deployment runs (Windows Setup's counted AutoLogon).
+    expect(textContent(find(shell, 'AutoLogon/LogonCount')!)).toBe('30');
+    // Schema 12: the owner default is a desktop.
+    expect(textContent(find(component(r.root, 'specialize', 'Microsoft-Windows-Shell-Setup')!, 'ComputerName')!)).toBe('Alex-Desktop');
     expect(textContent(find(shell, 'OOBE/HideOnlineAccountScreens')!)).toBe('true');
     expect(textContent(find(shell, 'OOBE/ProtectYourPC')!)).toBe('3');
     expect(textContent(find(shell, 'OOBE/HideWirelessSetupInOOBE')!)).toBe('false');
@@ -113,20 +116,36 @@ describe('owner-default answer file', () => {
     expect(du).toContain('RunOnce');
     const fl = files.get('FirstLogon.ps1')!;
     expect(fl).toContain("Enable-ComputerRestore -Drive 'C:\\'");
-    expect(fl).toContain("Remove-ItemProperty -LiteralPath 'Registry::HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name 'AutoLogonCount'");
-    expect(fl).toContain('C:\\Windows\\Panther\\unattend.xml');
+    // deploymentOnly: no Winlogon change at the first sign-in (the deployment switches it off at its end).
+    expect(fl).not.toContain("-Name 'AutoAdminLogon'");
+    expect(fl).not.toContain("-Name 'AutoLogonCount'");
+    // Schema 12: sensitive setup files are kept, so the first sign-in does not delete the answer file.
+    expect(fl).not.toContain('C:\\Windows\\Panther\\unattend.xml');
+    // Schema 12 owner defaults: Windows.old, hidden files, End Task, recommendations, empty taskbar.
+    expect(fl).toMatch(/Windows\.old/);
+    expect(du).toContain('/v "Hidden" /t REG_DWORD /d 1');
+    expect(du).toContain('/v "TaskbarEndTask" /t REG_DWORD /d 1');
+    expect(du).toContain('/v "Start_IrisRecommendations" /t REG_DWORD /d 0');
+    expect(du).not.toContain('Start_TrackDocs');
+    expect(sp).toContain('BypassNRO');
   });
 
   it('removes exactly the owner-selected apps and nothing marked Keep', () => {
     const pkg = embedded(r.root).get('RemovePackage.ps1')!;
-    for (const id of ['Microsoft.BingNews', 'Clipchamp.Clipchamp', 'Microsoft.WindowsFeedbackHub', 'MSTeams', 'Microsoft.ZuneVideo', 'Microsoft.Getstarted']) {
-      expect(pkg).toContain(`'${id}';`);
+    // Schema 12 adds Bing Search, Camera, Clock, Copilot, Cortana, the Office hub, Outlook, Solitaire,
+    // Sticky Notes, To Do and the modern Media Player (provisioned packages).
+    for (const id of ['Microsoft.BingNews', 'Clipchamp.Clipchamp', 'Microsoft.WindowsFeedbackHub', 'MSTeams', 'Microsoft.ZuneVideo', 'Microsoft.Getstarted', 'Microsoft.BingSearch', 'Microsoft.WindowsCamera', 'Microsoft.WindowsAlarms', 'Microsoft.549981C3F5F10', 'Microsoft.MicrosoftOfficeHub', 'Microsoft.MicrosoftSolitaireCollection', 'Microsoft.MicrosoftStickyNotes', 'Microsoft.Todos', 'Microsoft.ZuneMusic']) {
+      expect(pkg, id).toContain(`'${id}';`);
     }
-    for (const kept of ['Microsoft.WindowsCalculator', 'Microsoft.WindowsStore', 'Microsoft.YourPhone', 'Microsoft.XboxIdentityProvider', 'Microsoft.549981C3F5F10', 'Microsoft.Windows.Photos']) {
+    for (const kept of ['Microsoft.WindowsCalculator', 'Microsoft.WindowsStore', 'Microsoft.YourPhone', 'Microsoft.XboxIdentityProvider', 'Microsoft.Windows.Photos']) {
       expect(pkg).not.toContain(kept);
     }
     expect(pkg).toMatch(/OSVersion\.Version\.Build -lt 22000/);
-    expect(embedded(r.root).has('RemoveFeature.ps1')).toBe(false);
+    // Recall and the Remote Desktop client are optional features (DISM); legacy Media Player a capability.
+    const feat = embedded(r.root).get('RemoveFeature.ps1')!;
+    expect(feat).toContain("'Recall';");
+    expect(feat).toContain("'Microsoft-RemoteDesktopConnection';");
+    expect(embedded(r.root).get('RemoveCapability.ps1')).toContain("'Media.WindowsMediaPlayer';");
   });
 
   it('only contains ASCII', () => {
@@ -206,6 +225,7 @@ describe('variations', () => {
       p.wifi.mode = 'parameters';
       p.wifi.ssid = "Café & Bar's <Net>";
       p.wifi.password = 'pa&ss"word<1>';
+      p.setup.keepSensitiveFiles = false;
     }));
     expect(find(component(r.root, 'oobeSystem', 'Microsoft-Windows-Shell-Setup')!, 'OOBE/HideWirelessSetupInOOBE')).toBeUndefined();
     const wifi = embedded(r.root).get('Wifi.xml')!;
@@ -253,6 +273,12 @@ describe('variations', () => {
       Object.assign(p.taskbar, { leftAlign: false, search: 'box', disableWidgets: false });
       Object.assign(p.desktop, { deleteEdgeShortcut: false, iconsMode: 'default' });
       p.start.foldersMode = 'default';
+      // Schema 12 owner defaults that write commands.
+      p.setup.bypassNetworkCheck = false;
+      p.system.deleteWindowsOld = false;
+      Object.assign(p.start, { pinsMode: 'default', hideRecommendations: false });
+      Object.assign(p.explorer, { hiddenFiles: 'hideAll', showEndTask: false });
+      p.taskbar.icons = 'default';
       p.security.uacLevel = 'windowsDefault';
       p.security.systemRestore = 'windowsDefault';
       p.security.disableInsiderBuilds = false;
@@ -270,9 +296,9 @@ describe('variations', () => {
 
 describe('account name edits propagate', () => {
   it.each([
-    ['Sam', 'Sam', 'Sam-Computer'],
-    ['Zoë Ålund', 'ZoeAlund', 'ZoeAlu-Computer'],
-    ['Maximilian', 'Maximilian', 'Maximi-Computer'],
+    ['Sam', 'Sam', 'Sam-Desktop'],
+    ['Zoë Ålund', 'ZoeAlund', 'ZoeAlun-Desktop'],
+    ['Maximilian', 'Maximilian', 'Maximil-Desktop'],
   ])('%j → user %j, computer %j', (name, user, computer) => {
     const r = generateOk(profile(undefined, name));
     const shell = component(r.root, 'oobeSystem', 'Microsoft-Windows-Shell-Setup')!;
@@ -280,7 +306,7 @@ describe('account name edits propagate', () => {
     expect(textContent(find(shell, 'UserAccounts/LocalAccounts/LocalAccount/DisplayName')!)).toBe(name);
     expect(textContent(find(shell, 'AutoLogon/Username')!)).toBe(user);
     expect(textContent(find(component(r.root, 'specialize', 'Microsoft-Windows-Shell-Setup')!, 'ComputerName')!)).toBe(computer);
-    expect(embedded(r.root).get('FirstLogon.ps1')).toContain(`-Name 'DefaultUserName' -Type 'String' -Value '${user}'`);
+    expect(textContent(find(shell, 'AutoLogon/LogonCount')!)).toBe('30');
   });
 
   it('a cleared account name refuses to generate', () => {

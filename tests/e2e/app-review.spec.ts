@@ -61,7 +61,8 @@ test.describe('Quick Deployment: profile previews', () => {
     await expect(viewBtn(page, 'gaming')).toHaveAttribute('aria-expanded', 'true');
     await expect(viewBtn(page, 'gaming')).toHaveAttribute('aria-controls', 'wiz-preview-gaming');
     await expect(preview(page, 'gaming')).toHaveAttribute('role', 'region');
-    expect(await names(preview(page, 'gaming'))).toEqual(['Steam', 'Epic Games Launcher', 'Battle.net', 'GOG GALAXY', 'Ubisoft Connect', 'Rockstar Games Launcher', 'Discord']);
+    // Battle.net is a manual follow-up since the 2026-11-27 catalog audit, listed after the automatic apps.
+    expect(await names(preview(page, 'gaming'))).toEqual(['Steam', 'Epic Games Launcher', 'GOG GALAXY', 'Ubisoft Connect', 'Rockstar Games Launcher', 'Discord', 'Battle.net']);
     await expect(preview(page, 'gaming')).toContainText('Viewing does not select it');
     await expect(gaming).not.toBeChecked();
     await expect(wiz(page).locator('.wiz-step[data-step="type"]')).not.toHaveAttribute('data-status', 'customized');
@@ -116,10 +117,10 @@ test.describe('Quick Deployment: profile previews', () => {
   test('an app unticked in Applications is shown as left out, never as included', async ({ page }) => {
     await toType(page);
     await card(page, 'gaming').locator('input').check();
+    // Schema 12: Applications directly follows Customer type (no separate network step).
     await next(page);
-    await next(page);
+    await expect(wiz(page)).toHaveAttribute('data-step', 'apps');
     await wiz(page).locator('[data-app="steam"] input').uncheck();
-    await wiz(page).locator('[data-wiz="top-back"]').click();
     await wiz(page).locator('[data-wiz="top-back"]').click();
     await viewBtn(page, 'gaming').click();
     const steam = preview(page, 'gaming').locator('[data-key="winget:valve.steam"]');
@@ -163,11 +164,11 @@ test.describe('Quick Deployment: Final Review application summary', () => {
     await toReview(page);
     const s = summary(page);
     await expect(s).toBeVisible();
-    // Core Essentials (9) + Gamer (7).
-    await expect(wiz(page).getByTestId('review-app-summary-count')).toHaveText('16 applications selected: 16 installed automatically.');
-    expect(await names(wiz(page).getByTestId('review-app-summary-manual'))).toEqual([]);
+    // Core Essentials (9) + Gamer (7); Battle.net is a manual follow-up (no silent installer, catalog audit 2026-11-27).
+    await expect(wiz(page).getByTestId('review-app-summary-count')).toHaveText('16 applications selected: 15 installed automatically, 1 manual follow-up.');
+    expect(await names(wiz(page).getByTestId('review-app-summary-manual'))).toEqual(['Battle.net']);
     const auto = await names(wiz(page).getByTestId('review-app-summary-auto'));
-    expect(auto).toHaveLength(16);
+    expect(auto).toHaveLength(15);
     expect(auto).toEqual(expect.arrayContaining(['Google Chrome', 'Steam', 'Epic Games Launcher', 'Discord']));
     // Never the whole catalog: unselected apps (here a Gamer recommendation) are absent.
     expect(auto).not.toContain('Playnite');
@@ -175,7 +176,7 @@ test.describe('Quick Deployment: Final Review application summary', () => {
     await expect(wiz(page).locator('[data-testid="review-apps"] [data-action="review-edit"]')).toBeVisible();
     const cfg = await readConfig(page);
     expect(cfg.packages.map((x) => x.displayName).sort()).toEqual([...auto].sort());
-    expect(cfg.manual).toEqual([]);
+    expect(cfg.manual.map((x) => x.displayName)).toEqual(['Battle.net']);
   });
 
   test('changes made in Advanced reach the summary through the shared selection', async ({ page }) => {

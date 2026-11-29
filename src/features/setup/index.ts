@@ -181,14 +181,14 @@ export const settings: SettingDef[] = [
   {
     path: 'setup.bypassNetworkCheck',
     section: 'setup',
-    label: 'Allow OOBE to proceed without an Internet connection (BypassNRO)',
+    label: 'Bypass the OOBE network requirement (BypassNRO)',
     control: 'checkbox',
     description:
-      'Not needed when the local account is created by this answer file. Relevant only for interactive account modes. Microsoft has been removing this switch from newer builds.',
-    applicability: 'Windows 11 builds that still honor BypassNRO',
+      'Lets OOBE continue without an Internet connection. With the local account created by this answer file, OOBE skips account creation anyway, so this is a second safeguard: WDB does not rely on BypassNRO alone, because Microsoft has been removing it from newer builds. It does not decide which account is created: that is the local-account setting above.',
+    applicability: 'Windows 11 builds that still honor BypassNRO (verify on the target build)',
     stages: ['specialize'],
     mapping: 'Specialize.ps1: reg.exe add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OOBE /v BypassNRO /t REG_DWORD /d 1',
-    advanced: true,
+    advanced: false,
     verification: 'upstream-tested',
   },
   {

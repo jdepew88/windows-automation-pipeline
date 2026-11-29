@@ -87,6 +87,8 @@ $script:ReportFormat = 'windows-deployment-builder/media-report'
 $script:ManifestFormat = 'windows-deployment-builder/deployment-manifest'
 $script:PackageDir = 'WindowsDeployment'
 $script:AnswerFile = 'autounattend.xml'
+# Schema 12: the reusable WDB profile at the ZIP root (not read by Windows Setup); copied to the drive root with the answer file.
+$script:ProfileFile = 'Windows-Deployment-Builder.json'
 $script:StateFile = 'wdb-media-state.json'
 $script:ReportFile = 'wdb-media-report.txt'
 $script:PreviousDir = 'WDB-previous'
@@ -568,7 +570,7 @@ function Read-WdmPackage {
                 $n = $e.FullName.Replace('\', '/')
                 if ($n.EndsWith('/')) { continue }
                 if (-not (Test-WdmRelativePath $n)) { $problems.Add("Unsafe entry in the package: $n"); return $res }
-                if ($n -notmatch '^[^/]+\.xml$' -and $n -notmatch "^$($script:PackageDir)/") { $problems.Add("Unexpected entry in the package: $n (only the answer file and $($script:PackageDir)\ belong in it)"); return $res }
+                if ($n -notmatch '^[^/]+\.xml$' -and $n -ne $script:ProfileFile -and $n -notmatch "^$($script:PackageDir)/") { $problems.Add("Unexpected entry in the package: $n (only the answer file, $($script:ProfileFile) and $($script:PackageDir)\ belong in it)"); return $res }
                 $sum += $e.Length
                 if ($sum -gt $script:WdmLimits.zipBytes) { $problems.Add('The package expands to more than the size limit.'); return $res }
             }
@@ -586,6 +588,7 @@ function Read-WdmPackage {
             if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { $problems.Add("Link inside the package folder: $($f.Name)"); return $res }
         }
         if (Test-Path -LiteralPath (Join-Path $Path $script:AnswerFile)) { Copy-Item -LiteralPath (Join-Path $Path $script:AnswerFile) -Destination $staging }
+        if (Test-Path -LiteralPath (Join-Path $Path $script:ProfileFile)) { Copy-Item -LiteralPath (Join-Path $Path $script:ProfileFile) -Destination $staging }
         $src = Join-Path $Path $script:PackageDir
         if (Test-Path -LiteralPath $src) {
             foreach ($f in @(Get-ChildItem -LiteralPath $src -Recurse -File -Force)) {
@@ -912,7 +915,7 @@ function New-WdmPlan {
         $ops.Add([ordered]@{ id = 'placeDrivers'; kind = 'placeDrivers'; destructive = $false; description = "Copy offline driver bundle $($pkg.Drivers.folderName) ($(@($drivers.Validated.Packages).Count) INF package(s)) to $($script:PackageDir)\drivers\, verified"; bytes = $drivers.Bytes })
         if (@($drivers.SetupPackages).Count) { $ops.Add([ordered]@{ id = 'placeSetupDrivers'; kind = 'placeSetupDrivers'; destructive = $false; description = "Copy $(@($drivers.SetupPackages).Count) Setup-critical driver package(s) to $($script:WinPEDriverDir)\$($pkg.Drivers.folderName)\ so Windows Setup can load them (the Windows image is not modified)"; bytes = $drivers.SetupBytes }) }
     }
-    $ops.Add([ordered]@{ id = 'placeAnswerFile'; kind = 'placeAnswerFile'; destructive = $false; description = "Write $($script:AnswerFile) to the drive root (last, so a drive is never half-configured)"; bytes = 0 })
+    $ops.Add([ordered]@{ id = 'placeAnswerFile'; kind = 'placeAnswerFile'; destructive = $false; description = "Write $($script:AnswerFile) and $($script:ProfileFile) (when the package has it) to the drive root (last, so a drive is never half-configured)"; bytes = 0 })
     $ops.Add([ordered]@{ id = 'verify'; kind = 'verify'; destructive = $false; description = 'Verify every written file and write the readiness report'; bytes = 0 })
     $needed = [int64] 0
     foreach ($o in $ops) { $needed += [int64] $o['bytes'] }
@@ -1182,6 +1185,14 @@ function Invoke-WdmApply {
                 if (Test-Path -LiteralPath $live) { Move-Item -LiteralPath $live -Destination (Join-Path $keep $script:PackageDir) }
                 $journal['previous'] = $keep
             }
+            # Schema 12: the previous deployment's reusable profile goes with it (it may hold passwords),
+            # so the drive root never pairs a new answer file with an old profile.
+            $existingProfile = Join-Path $root $script:ProfileFile
+            if (-not $sameId -and (Test-Path -LiteralPath $existingProfile)) {
+                New-Item -ItemType Directory -Path $keep -Force | Out-Null
+                Move-Item -LiteralPath $existingProfile -Destination (Join-Path $keep $script:ProfileFile)
+                $journal['previous'] = $keep
+            }
             # Setup loads every driver in $WinPEDriver$: one from another deployment goes with it.
             $winpeOld = Join-Path $root $script:WinPEDriverDir
             if (-not $sameId -and (Test-Path -LiteralPath $winpeOld)) {
@@ -1204,6 +1215,9 @@ function Invoke-WdmApply {
         if (-not (& $done 'placeAnswerFile')) {
             & $checkpoint
             [void] (Copy-WdmVerifiedFile $pkg.AnswerFile (Join-Path $root $script:AnswerFile))
+            # Schema 12: the reusable profile beside it (kept with the media for the next deployment).
+            $profileSrc = $(if ($pkg.Staging) { Join-Path $pkg.Staging $script:ProfileFile } else { $null })
+            if ($profileSrc -and (Test-Path -LiteralPath $profileSrc)) { [void] (Copy-WdmVerifiedFile $profileSrc (Join-Path $root $script:ProfileFile)) }
             & $mark 'placeAnswerFile' 'Done' 'verified'
         }
         Write-WdmProgress 'Verify' 'Checking the prepared drive'

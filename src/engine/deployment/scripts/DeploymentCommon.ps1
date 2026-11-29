@@ -306,7 +306,81 @@ function Get-WddPaths {
         # Orchestrator 1.2.0: the timestamped activity feed and the LAN monitor's address and token.
         Activity      = Join-Path $deployment 'activity.jsonl'
         MonitorInfo   = Join-Path $state 'monitor.json'
+        # Schema 12: the temporary deployment settings (DeploymentPower.ps1) and how they were undone.
+        Power         = Join-Path $deployment 'power.json'
+        AutoLogon     = Join-Path $deployment 'autologon.json'
     }
+}
+
+# ------------------------------------------------------------------------------------------------
+# Temporary deployment settings (schema 12): read-only views. DeploymentPower.ps1 changes them.
+# ------------------------------------------------------------------------------------------------
+
+<# The record of one temporary setting ('Power' or 'AutoLogon'), or $null (none: an older package, or not requested). #>
+function Read-WddOverrideRecord {
+    param([hashtable] $Paths, [ValidateSet('Power', 'AutoLogon')] [string] $Kind)
+    $p = $(if ($Paths.ContainsKey($Kind)) { $Paths[$Kind] } elseif ($Paths['Deployment']) { Join-Path $Paths.Deployment $(if ($Kind -eq 'Power') { 'power.json' } else { 'autologon.json' }) } else { $null })
+    if (-not $p) { return $null }
+    $r = Read-WddJson $p
+    if ($r -is [hashtable] -and $r['status']) { return $r }
+    return $null
+}
+
+$script:WddPowerTexts = @{
+    Activating    = 'Deployment power mode is being turned on.'
+    Active        = "Deployment power mode active $([char] 0x2014) automatic sleep temporarily disabled."
+    Restored      = 'Automatic sleep is back: the original power plan is active again.'
+    Fallback      = 'The original power plan no longer exists, so Balanced was made active (exact restoration unavailable).'
+    RestoreFailed = 'The original power plan could not be restored.'
+    EnableFailed  = 'Deployment power mode could not be turned on; Windows keeps its own sleep settings.'
+}
+
+<#
+    The power section of status.json (progress window, LAN monitor): $null when the deployment does
+    not change the power plan. Plan names and states only.
+#>
+function Get-WddPowerView {
+    param([hashtable] $Paths)
+    $r = Read-WddOverrideRecord $Paths 'Power'
+    if (-not $r) { return $null }
+    $st = [string] $r['status']
+    $orig = $(if ($r['originalScheme'] -is [hashtable]) { [string] $r['originalScheme']['name'] } else { '' })
+    $text = $(if ($script:WddPowerTexts.ContainsKey($st)) { $script:WddPowerTexts[$st] } else { $st })
+    if ($st -eq 'Restored' -and $orig) { $text = "Automatic sleep is back: the original power plan ($orig) is active again." }
+    if ($st -eq 'Restored' -and $r['userChangedScheme'] -is [hashtable]) { $text = "The power plan was changed to $([string] $r['userChangedScheme']['name']) during the deployment; that choice was kept and the temporary plan was removed." }
+    if ($st -in 'RestoreFailed', 'EnableFailed' -and $r['message']) { $text = "$text $([string] $r['message'])" }
+    [ordered]@{ status = $st; active = ($st -in 'Active', 'Activating'); text = $text; originalScheme = $orig
+                activatedUtc = $r['activatedUtc']; restoredUtc = $r['restoredUtc']; technicianAction = [string] $r['technicianAction'] }
+}
+
+<# The report sections of the temporary settings (deployment-report.json): power and autoLogon, each $null when not used. #>
+function Get-WddOverridesReport {
+    param([hashtable] $Paths)
+    $p = Read-WddOverrideRecord $Paths 'Power'
+    $a = Read-WddOverrideRecord $Paths 'AutoLogon'
+    $power = $null
+    if ($p) {
+        $st = [string] $p['status']
+        $power = [ordered]@{
+            status           = $st
+            originalScheme   = $p['originalScheme']
+            temporaryScheme  = $p['temporaryScheme']
+            captured         = $p['captured']
+            activatedUtc     = $p['activatedUtc']
+            restoration      = [ordered]@{ attempted = ([int] $p['restoreAttempts'] -gt 0); succeeded = ($st -in 'Restored', 'Fallback'); exact = ($st -eq 'Restored' -and $p['userChangedScheme'] -isnot [hashtable])
+                                           restoredUtc = $p['restoredUtc']; reason = [string] $p['restoreReason']; verification = $p['verification']
+                                           userChangedScheme = $p['userChangedScheme']; temporarySchemeRemoved = $p['tempSchemeRemoved'] }
+            message          = (Get-WddPowerView $Paths).text
+            detail           = [string] $p['message']
+            technicianAction = [string] $p['technicianAction']
+        }
+    }
+    $auto = $null
+    if ($a) {
+        $auto = [ordered]@{ status = [string] $a['status']; user = [string] $a['user']; disabledUtc = $a['disabledUtc']; reason = [string] $a['reason']
+                            before = $a['before']; after = $a['after']; message = [string] $a['message']; technicianAction = [string] $a['technicianAction'] }
+    }
+    return [ordered]@{ power = $power; autoLogon = $auto }
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -742,6 +816,9 @@ function Get-WddSnapshot {
     }
     # Schema 9: the activation stage (only when the deployment has one).
     if ($Manifest.ContainsKey('activation') -and $Manifest.activation) { $snap.activation = Get-WddActivationView $Manifest $State }
+    # Schema 12: the temporary deployment power mode (only when the deployment uses it).
+    $pv = Get-WddPowerView $Paths
+    if ($pv) { $snap.power = $pv }
     if ($snap.monitorOverdue) {
         $snap.needsAttention = @(@($snap.needsAttention) + @("Deployment monitor: it has not run since $(if ($snap.monitorLastRunUtc) { Format-WddAge $snap.monitorLastRunUtc } else { 'the deployment started' }) (it should run every $(Get-WddMonitorInterval $Manifest) minutes as SYSTEM, task \WindowsDeploymentBuilder\Deployment). Nothing is finished or restarted automatically until it runs again; run Resume-Deployment.ps1 as administrator."))
     }

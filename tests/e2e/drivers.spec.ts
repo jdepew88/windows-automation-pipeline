@@ -129,7 +129,9 @@ test('Quick Deployment states what happens to drivers without implying the websi
   await page.reload();
   const wiz = page.getByTestId('wizard');
   await wiz.getByTestId('wiz-username').fill('Alex');
-  for (let i = 0; i < 4; i++) await wiz.locator('[data-wiz="top-next"]').click();
+  // Schema 12: four steps, so three Next clicks reach Final Review.
+  for (let i = 0; i < 3; i++) await wiz.locator('[data-wiz="top-next"]').click();
+  await expect(wiz).toHaveAttribute('data-step', 'review');
   const r = wiz.getByTestId('final-review').getByTestId('review-drivers');
   await expect(r).toContainText('Windows will identify hardware, use compatible existing or Windows Update drivers, and report any missing drivers.');
   await expect(r).toContainText('Detected on the installed computer, not by this website.');

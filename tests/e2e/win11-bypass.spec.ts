@@ -93,7 +93,10 @@ test('Advanced: a local account without an initial password has no encoded passw
   await expect(section.locator('[data-path="accounts.password"]')).toBeVisible();
   await none.check();
   await expect(section.locator('[data-path="accounts.password"]')).toBeHidden();
-  // Persistent sign-in (the owner default) is refused until "once" or "none" is chosen.
+  // Persistent sign-in is refused until "once" or "none" is chosen (schema 12: the owner default is
+  // "while the deployment runs", so persistent is chosen here explicitly).
+  await expect(section).not.toContainText('cannot keep automatic sign-in on');
+  await section.locator('input[type=radio][name="accounts.autoLogon"][value="persistent"]').check();
   await expect(section).toContainText('cannot keep automatic sign-in on');
   await section.locator('input[type=radio][name="accounts.autoLogon"][value="firstLogonOnly"]').check();
   await expect(section).not.toContainText('cannot keep automatic sign-in on');

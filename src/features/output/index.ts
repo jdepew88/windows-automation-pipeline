@@ -18,6 +18,24 @@ export const settings: SettingDef[] = [
     advanced: true,
     verification: 'documented',
   },
+  {
+    path: 'output.profileSecrets',
+    section: 'output',
+    label: 'Passwords in the reusable profile (Windows-Deployment-Builder.json)',
+    control: 'radio',
+    choices: [
+      { value: 'omit', label: 'Leave the passwords out (recommended): they are asked for again after importing' },
+      { value: 'include', label: 'Include the account and Wi-Fi passwords, so the profile is complete' },
+    ],
+    description:
+      'Every ZIP contains this configuration as a profile you can import again to change a setting and generate the package anew. Left out, the profile lists which passwords were removed, and importing it asks for them before a package can be generated, so it never silently becomes an account without its password. The answer file itself always contains the passwords Windows Setup needs.',
+    applicability: 'All',
+    risk: 'Included: anyone with the ZIP or the profile file can read the passwords in plain text.',
+    stages: ['none'],
+    mapping: 'Windows-Deployment-Builder.json at the root of the ZIP',
+    advanced: false,
+    verification: 'documented',
+  },
 ];
 
 export const deferredSettings: SettingDef[] = [

@@ -139,6 +139,10 @@ export const settings: SettingDef[] = [
   },
 ];
 
+export const LAN_MONITOR_TITLE = 'Local network access required';
+export const LAN_MONITOR_CAVEAT =
+  'To view this deployment from another computer, both devices must be connected to the same reachable local network. Remote monitoring is not automatically available over the internet. Network isolation, firewalls, guest Wi-Fi separation and VLANs can prevent access even on the same physical network. The monitor is read-only: it shows the deployment, it cannot control the computer.';
+
 /** Text that looks like a password, a key or a product key (the notes are printed for the customer). */
 export const SECRET_LIKE = /(\b(password|passwd|pwd|passphrase|pin|wifi key|wi-fi key|network key|recovery key|product key)\b\s*[:=])|(\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\b)|(\b\d{6}(-\d{6}){7}\b)/i;
 
@@ -147,6 +151,7 @@ export function validate(p: Profile, issues: Issue[]): void {
   if (m.enabled && (!Number.isInteger(m.port) || m.port < MONITOR_PORT_RANGE[0] || m.port > MONITOR_PORT_RANGE[1])) {
     issues.push({ severity: 'error', path: 'monitoring.port', message: `The monitor port must be a whole number from ${MONITOR_PORT_RANGE[0]} to ${MONITOR_PORT_RANGE[1]}.` });
   }
+  if (m.enabled && m.lanAccess) issues.push({ severity: 'warning', path: 'monitoring.lanAccess', message: `${LAN_MONITOR_TITLE}: ${LAN_MONITOR_CAVEAT}` });
   const h = p.health;
   if (SECRET_LIKE.test(h.customerNotes)) {
     issues.push({ severity: 'error', path: 'health.customerNotes', message: 'The notes look like they contain a password, a product key or a recovery key. The customer report is printed and shared: remove it.' });

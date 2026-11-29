@@ -48,6 +48,10 @@
     Phase 5: a damaged deployment.json is replaced by its last good copy; if neither is usable the
     monitor stops (StateCorrupt) instead of acting on a guess, and the recovery tool rebuilds it.
     status.json carries the machine-readable outcome (outcome, outcomeCode, outcomeDetail).
+
+    Schema 12: every terminal exit (finished, minimal report, integrity failure, damaged state, no
+    state) undoes the temporary deployment settings (DeploymentPower.ps1: original power plan back,
+    deployment-only automatic sign-in off); status.json carries the power mode (power).
 #>
 [CmdletBinding()]
 param()
@@ -390,11 +394,20 @@ function Invoke-WddFinalize {
         }
         $overall = Get-WddOverall $Snapshot.stages -DeadlineReached:$DeadlineReached
         if ($overall -eq 'Succeeded') { $overall = 'CompletedWithFollowUp' }
+        # Schema 12: the deployment ends here too: original power plan back, deployment-only automatic sign-in off.
+        $overrides = [ordered]@{ power = $null; autoLogon = $null }
+        if (Get-Command Restore-WddTemporaryOverrides -ErrorAction SilentlyContinue) {
+            try { [void] (Restore-WddTemporaryOverrides $Paths 'deployment ended with a minimal report') } catch { Write-WddLog "Temporary settings: $($_.Exception.Message)" 'WARN' }
+            try { $overrides = Get-WddOverridesReport $Paths; $pv = Get-WddPowerView $Paths; if ($pv) { $Snapshot.power = $pv } } catch { }
+        }
         $now = (Get-WddNow).ToString('o')
         $msg = "The final report could not be written after $max attempts ($($State.lastFinalizeError)); this minimal report lists the stage results. See $($Paths.Log)."
         $report = [ordered]@{ packageId = $Manifest.packageId; generatedUtc = $now; overall = $overall; reason = $msg; minimal = $true
                               stages = @(@($Snapshot.stages) | ForEach-Object { [ordered]@{ id = $_.id; name = $_.name; state = $_.state; status = $_.status; detail = $_.detail } }) }
-        try { Write-WddJson $Paths.ReportJson $report; [IO.File]::WriteAllText($Paths.ReportText, "Windows Deployment Builder - deployment report (minimal)`r`nOverall: $overall`r`n$msg`r`n" + ((@($report.stages) | ForEach-Object { "$($_.name): $($_.state) $($_.status) $($_.detail)" }) -join "`r`n"), (New-Object System.Text.UTF8Encoding($true))) } catch { }
+        if ($overrides.power) { $report.power = $overrides.power }
+        if ($overrides.autoLogon) { $report.autoLogon = $overrides.autoLogon }
+        $extra = @(if ($overrides.power) { "Power plan: $($overrides.power.message) $($overrides.power.technicianAction)".Trim() }; if ($overrides.autoLogon) { "Automatic sign-in: $($overrides.autoLogon.status). $($overrides.autoLogon.message) $($overrides.autoLogon.technicianAction)".Trim() })
+        try { Write-WddJson $Paths.ReportJson $report; [IO.File]::WriteAllText($Paths.ReportText, "Windows Deployment Builder - deployment report (minimal)`r`nOverall: $overall`r`n$msg`r`n" + ((@(@($report.stages) | ForEach-Object { "$($_.name): $($_.state) $($_.status) $($_.detail)" }) + $extra) -join "`r`n"), (New-Object System.Text.UTF8Encoding($true))) } catch { }
         Write-WddJson $Paths.Marker ([ordered]@{ status = $overall; finishedUtc = $now; report = $Paths.ReportJson })
         $State.status = 'Completed'; $State.overall = $overall; $State.completedUtc = $now; $State.message = $msg
         Save-WddState $Paths $State
@@ -406,6 +419,16 @@ function Invoke-WddFinalize {
         try { Unregister-WddTask '\WindowsDeploymentBuilder\' 'Deployment'; Unregister-WddTask '\WindowsDeploymentBuilder\' 'Progress' } catch { }
         return "Completed:$overall"
     }
+}
+
+<#
+    Schema 12: undoes the temporary deployment settings at a terminal exit of the monitor
+    (DeploymentPower.ps1; idempotent, nothing to do for packages without them). Never throws.
+#>
+function Restore-WddMonitorOverrides {
+    param([hashtable] $Paths, [string] $Reason)
+    if (-not (Get-Command Restore-WddTemporaryOverrides -ErrorAction SilentlyContinue)) { return }
+    try { [void] (Restore-WddTemporaryOverrides $Paths $Reason) } catch { Write-WddLog "Temporary settings: $($_.Exception.Message)" 'WARN' }
 }
 
 <# The progress window and LAN monitor tasks, registered again if they were removed while the deployment runs. #>
@@ -430,15 +453,20 @@ function Invoke-WddMonitor {
         if ($read.Source -eq 'corrupt') {
             $msg = "The deployment state is damaged and its backup is unusable ($($read.Problem)). The monitor stopped; nothing is run. Run DeploymentRecovery.ps1 -Action Resume to rebuild it."
             Write-WddLog $msg 'ERROR'
+            # Schema 12: nothing follows the deployment any more; its temporary settings are undone (Resume turns them on again).
+            Restore-WddMonitorOverrides $Paths 'the deployment state is damaged; the monitor stopped'
             $snap = [ordered]@{ updatedUtc = (Get-WddNow).ToString('o'); deploymentState = 'StateCorrupt'; overall = 'Failed'; message = $msg }
+            $pv = Get-WddPowerView $Paths
+            if ($pv) { $snap.power = $pv }
             Set-WddSnapshotOutcome $snap $null $read.Problem
             Write-WddJson $Paths.Status $snap
             Write-WddEvent 3004 $msg 'Error'
             return 'StateCorrupt'
         }
-        if (-not $state) { Write-WddLog 'Monitor: no deployment state; nothing to follow.' 'WARN'; return 'NoState' }
-        if ($state.status -eq 'Completed') { Unregister-WddTask '\WindowsDeploymentBuilder\' 'Deployment'; return 'AlreadyCompleted' }
-        if ($state.status -eq 'IntegrityFailed') { return 'IntegrityFailed' }
+        # Schema 12: temporary settings left behind by a deployment that is gone (orphaned) are undone.
+        if (-not $state) { Write-WddLog 'Monitor: no deployment state; nothing to follow.' 'WARN'; Restore-WddMonitorOverrides $Paths 'no deployment state (orphaned)'; return 'NoState' }
+        if ($state.status -eq 'Completed') { Restore-WddMonitorOverrides $Paths 'deployment already finished'; Unregister-WddTask '\WindowsDeploymentBuilder\' 'Deployment'; return 'AlreadyCompleted' }
+        if ($state.status -eq 'IntegrityFailed') { Restore-WddMonitorOverrides $Paths 'the staged package failed its integrity check; the monitor stopped'; return 'IntegrityFailed' }
 
         $manifestPath = Join-Path $Paths.Package 'deployment-manifest.json'
         try { $manifest = Read-WddManifest $manifestPath } catch { $manifest = $null; $err = $_.Exception.Message }
@@ -449,7 +477,10 @@ function Invoke-WddMonitor {
             Save-WddState $Paths $state
             Write-WddLog $state.message 'ERROR'
             foreach ($m in @($check.Missing) + @($check.Mismatched)) { Write-WddLog "  $m" 'ERROR' }
+            Restore-WddMonitorOverrides $Paths 'the staged package failed its integrity check; the monitor stopped'
             $snap = [ordered]@{ packageId = $state.packageId; updatedUtc = (Get-WddNow).ToString('o'); deploymentState = 'IntegrityFailed'; overall = 'Failed'; message = $state.message }
+            $pv = Get-WddPowerView $Paths
+            if ($pv) { $snap.power = $pv }
             Set-WddSnapshotOutcome $snap $state
             Write-WddJson $Paths.Status $snap
             Write-WddEvent 3003 $state.message 'Error'

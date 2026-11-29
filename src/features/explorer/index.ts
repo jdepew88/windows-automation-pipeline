@@ -3,6 +3,7 @@ import type { SettingDef } from '../../engine/settings/types';
 import { HKU_DEFAULT, regAdd } from '../shared';
 
 const ADVANCED = `${HKU_DEFAULT}\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced`;
+const EXPLORER = `${HKU_DEFAULT}\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer`;
 
 export const settings: SettingDef[] = [
   {
@@ -96,6 +97,30 @@ export const settings: SettingDef[] = [
     advanced: true,
     verification: 'upstream-tested',
   },
+  {
+    path: 'explorer.hideRecentInHome',
+    section: 'explorer',
+    label: 'Hide recent files in File Explorer Home / Quick access',
+    control: 'checkbox',
+    description: 'Turns off "Show recently used files" in Folder Options for new users.',
+    applicability: 'Windows 10/11',
+    stages: ['defaultUser'],
+    mapping: `${EXPLORER}\\ShowRecent = 0`,
+    advanced: false,
+    verification: 'documented',
+  },
+  {
+    path: 'explorer.hideFrequentFolders',
+    section: 'explorer',
+    label: 'Hide frequently used folders in File Explorer Home / Quick access',
+    control: 'checkbox',
+    description: 'Turns off "Show frequently used folders" in Folder Options for new users.',
+    applicability: 'Windows 10/11',
+    stages: ['defaultUser'],
+    mapping: `${EXPLORER}\\ShowFrequent = 0`,
+    advanced: false,
+    verification: 'documented',
+  },
 ];
 
 export function modify(ctx: GenContext): void {
@@ -113,6 +138,8 @@ export function modify(ctx: GenContext): void {
   }
   if (e.showEndTask) du.append(regAdd(`${ADVANCED}\\TaskbarDeveloperSettings`, 'TaskbarEndTask', 1));
   if (e.hideInfoTip) du.append(regAdd(ADVANCED, 'ShowInfoTip', 0));
+  if (e.hideRecentInHome) du.append(regAdd(EXPLORER, 'ShowRecent', 0));
+  if (e.hideFrequentFolders) du.append(regAdd(EXPLORER, 'ShowFrequent', 0));
   if (e.removeShortcutArrows) {
     ctx.seq.specialize.append(regAdd('HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Icons', '29', '%SystemRoot%\\System32\\imageres.dll,-17', 'REG_EXPAND_SZ'));
   }

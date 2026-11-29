@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
  * its applications until the technician adopts the new profile defaults.
  */
 
-const CATALOG_SIZE = 289;
+const CATALOG_SIZE = 287; // catalog audit 2026-11-27
 const wiz = (page: Page) => page.getByTestId('wizard');
 const next = (page: Page) => wiz(page).locator('[data-wiz="top-next"]').click();
 const catalog = (page: Page) => wiz(page).getByTestId('app-catalog');
@@ -117,6 +117,10 @@ test('an older saved deployment keeps its applications until the new profile def
   await page.locator('.mode-switch [data-mode="advanced"]').click();
   await page.getByTestId('import-input').setInputFiles({ name: 'older.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(old)) });
   await expect(page.getByTestId('notice')).toContainText('Use the new profile defaults');
+  // Schema 12: an older profile is previewed with a migration report and replaces the configuration only once accepted.
+  await expect(page.getByTestId('notice')).toContainText('Migration report');
+  await page.getByTestId('notice-actions').getByRole('button', { name: 'Use the imported profile' }).click();
+  await expect(page.getByTestId('notice')).toContainText('Imported older.json');
   await page.locator('.mode-switch [data-mode="quick"]').click();
   await wiz(page).locator('[data-wiz="go-apps"]').click();
   await expect(wiz(page).getByTestId('app-legacy-profiles')).toBeVisible();

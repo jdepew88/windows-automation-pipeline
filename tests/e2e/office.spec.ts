@@ -2,8 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
 /**
- * Schema 9: Microsoft Office LTSC on the Applications page (Basic and Advanced) and the activation
- * preferences (Advanced only). Every check reads back what the website really produces.
+ * Schema 9: Microsoft Office LTSC (Basic and Advanced) and the activation preferences (Advanced
+ * only). Schema 12: both live on their own "Microsoft Office Deployment" page. Every check reads back what the website really produces.
  */
 
 async function go(page: Page, target: string) {
@@ -29,7 +29,7 @@ test.beforeEach(async ({ page }) => {
     }
   });
   await page.goto('/');
-  await go(page, 'section-applications');
+  await go(page, 'section-office');
 });
 
 test('Basic view: Office is optional (off by default), 2024 is the current LTSC, 2021 carries a legacy notice; no activation controls', async ({ page }) => {
