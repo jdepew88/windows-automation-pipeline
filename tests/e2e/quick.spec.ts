@@ -381,13 +381,13 @@ test('region pages and laptop location map onto the Advanced settings', async ({
   await expect(page.locator('input[type=radio][name="setup.languageMode"][value="interactive"]')).toBeChecked();
   await adv(page, 'section-privacy');
   await expect(page.locator('input[type=checkbox][name="privacy.disableLocation"]')).not.toBeChecked();
-  // Leaving "laptop" restores the owner privacy default the laptop choice had changed.
+  // Leaving "laptop" keeps the location setting (it may be an explicit choice); Quick shows it as customized.
   await page.locator('.mode-switch [data-mode="quick"]').click();
   await wiz(page).getByTestId('wiz-device-desktop').check();
   await expect(wiz(page).getByTestId('wiz-location-toggle')).toHaveCount(0);
   await page.locator('.mode-switch [data-mode="advanced"]').click();
   await adv(page, 'section-privacy');
-  await expect(page.locator('input[type=checkbox][name="privacy.disableLocation"]')).toBeChecked();
+  await expect(page.locator('input[type=checkbox][name="privacy.disableLocation"]')).not.toBeChecked();
   // Location allowed in Advanced on a desktop is shown in Quick as customized.
   await page.locator('input[type=checkbox][name="privacy.disableLocation"]').uncheck();
   await page.locator('.mode-switch [data-mode="quick"]').click();
