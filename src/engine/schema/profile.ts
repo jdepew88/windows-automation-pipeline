@@ -11,7 +11,7 @@ import { HealthSchema } from './health';
  *
  * Bump {@link SCHEMA_VERSION} and add a migration in `migrations.ts` for any breaking change.
  */
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 export const ScriptTypeSchema = z.enum(['ps1', 'cmd', 'reg', 'vbs']);
 export type ScriptType = z.infer<typeof ScriptTypeSchema>;
@@ -216,6 +216,21 @@ export const ProfileSchema = z
     /** Phase 8: hardware-aware driver policy (detection happens on the installed computer). */
     drivers: DriversSchema,
 
+    /**
+     * Schema 13: display scaling after the graphics drivers. At the end of the deployment the installed
+     * computer reads each display's native resolution and physical size (EDID) and, for a single display
+     * (or displays that all get the same value), sets the deployment user's scaling (LogPixels). Mixed
+     * displays keep Windows' per-display recommendation. Native resolution is never changed.
+     */
+    display: z
+      .object({
+        optimizeScaling: bool,
+        /** recommended = the WDB rules adjusted for the display's size; fixed = fixedPercent for every display. */
+        rule: z.enum(['recommended', 'fixed']),
+        fixedPercent: z.number().int(),
+      })
+      .strict(),
+
     /** Phase 9: independent end-of-deployment verification, health reports and customer handoff. */
     health: HealthSchema,
 
@@ -306,7 +321,9 @@ export const ProfileSchema = z
         hideTaskView: bool,
         disableWidgets: bool,
         showAllTrayIcons: bool,
-        icons: z.enum(['default', 'empty']),
+        icons: z.enum(['default', 'empty', 'custom']),
+        /** Schema 13: a TaskbarLayoutModification.xml (Windows 11 taskbar pins) used when icons = custom. */
+        customLayoutXml: z.string().max(100_000),
       })
       .strict(),
 

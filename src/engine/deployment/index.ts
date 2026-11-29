@@ -10,6 +10,7 @@ import policySource from './scripts/Set-UpdatePolicy.ps1?raw';
 import recoverySource from './scripts/DeploymentRecovery.ps1?raw';
 import statusServerSource from './scripts/DeploymentStatusServer.ps1?raw';
 import powerSource from './scripts/DeploymentPower.ps1?raw';
+import displaySource from './scripts/DisplayScaling.ps1?raw';
 import type { GenContext } from '../context';
 import type { GenerateResult } from '../pipeline';
 import type { Profile } from '../schema/profile';
@@ -28,6 +29,7 @@ import { isEffective, PHASES } from '../../features/scripts';
 import { sha256, utf8 } from './sha256';
 import { createZip } from './zip';
 import { mediaBlock } from '../media';
+import { DISPLAY_SCRIPT, displayActive, displayManifest } from '../display';
 import { EMBEDDED_HEALTH_FILES, HEALTH_DIR, HEALTH_ENGINE_VERSION, HEALTH_REPORT_DIR, HEALTH_REPORT_FILE, HEALTH_SHORTCUT, HEALTH_TOOL, healthActive, healthAssets } from '../health';
 import { OFFICE_CATALOG, OFFICE_ENGINE_VERSION, OFFICE_FINAL_STATUSES, OFFICE_INSTALLER_FILE, OFFICE_REPOSITORY, OFFICE_SOURCES, OFFICE_STAGE, OFFICE_TASK_NAME, embeddedOfficeFile, officeActive, officeAssets, officeConfiguration, officeProduct } from '../office';
 import { activationActive, activationFiles, activationNeedsTechnician, activationPlan } from '../activation';
@@ -202,6 +204,9 @@ export function packageFiles(p: Profile): PackageFile[] {
   if (updatePolicyPlan(p)) {
     files.push({ path: POLICY_SCRIPT, content: crlf(policySource), role: 'orchestrator', description: 'Applies the ongoing Windows Update policy once the initial update stage is final', embedded: embeddedDeploymentPath(POLICY_SCRIPT) });
   }
+  if (displayActive(p, deploymentActive(p))) {
+    files.push({ path: DISPLAY_SCRIPT, content: crlf(displaySource), role: 'orchestrator', description: 'Display scaling after the graphics drivers: native resolution and size per display, custom scaling for the deployment user when the values agree (finalization)', embedded: embeddedDeploymentPath(DISPLAY_SCRIPT) });
+  }
   if (monitorActive(p)) {
     files.push({ path: STATUS_SERVER_SCRIPT, content: crlf(statusServerSource), role: 'orchestrator', description: 'Read-only deployment monitor (HTTP status page, access token; SYSTEM task while the deployment runs)', embedded: embeddedDeploymentPath(STATUS_SERVER_SCRIPT) });
   }
@@ -357,6 +362,8 @@ export function buildManifest(p: Profile) {
       edition: p.setup.editionMode === 'genericKey' ? `Windows 11 ${lookup.edition(p.setup.editionId)?.DisplayName ?? p.setup.editionId}` : p.setup.editionMode,
       editionMode: p.setup.editionMode,
       computerName: id.computerName ?? null,
+      // Schema 13: shown by the deployment monitor (only when chosen, so older manifests keep their shape).
+      ...(p.accounts.deviceType !== 'unspecified' ? { deviceType: p.accounts.deviceType, touchscreen: p.accounts.touchscreen } : {}),
       architectures: p.setup.processorArchitectures,
       diskSelection: 'interactive',
     },
@@ -472,6 +479,8 @@ export function buildManifest(p: Profile) {
     ...(activationActive(p) ? { activation: activationPlan(p) } : {}),
     // Phase 6: only when the deployment migrates applications or restores settings.
     ...(migrationActive(p) ? { migration: migrationManifest(p) } : {}),
+    // Schema 13: only when the deployment optimizes display scaling, so other manifests keep their shape.
+    ...(displayActive(p, deploymentActive(p)) ? { display: displayManifest(p) } : {}),
     // Phase 4.3: only when the policy is deferred, so other manifests keep their Phase 4 shape.
     ...(updatePolicyPlan(p) ? { updatePolicy: updatePolicyPlan(p) } : {}),
     /**

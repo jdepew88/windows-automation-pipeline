@@ -22,31 +22,33 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 | Bypass TPM 2.0 requirement | `setup.bypassTpmCheck` | false | Advanced | windowsPE | windowsPE › Microsoft-Windows-Setup › RunSynchronous: reg.exe add "HKLM\SYSTEM\Setup\LabConfig" /v BypassTPMCheck /t REG_DWORD /d 1 /f | Windows 11 Setup (windowsPE); not shown when only x86 (Windows 10) is selected | Microsoft does not support Windows 11 on hardware that fails this check. | documented |
 | Bypass unsupported CPU check | `setup.bypassCpuCheck` | false | Advanced | windowsPE | windowsPE › Microsoft-Windows-Setup › RunSynchronous: reg.exe add "HKLM\SYSTEM\Setup\LabConfig" /v BypassCPUCheck /t REG_DWORD /d 1 /f | Windows 11 Setup (windowsPE); not shown when only x86 (Windows 10) is selected | Microsoft does not support Windows 11 on hardware that fails this check. | documented |
 | Bypass Secure Boot requirement | `setup.bypassSecureBootCheck` | false | Advanced | windowsPE | windowsPE › Microsoft-Windows-Setup › RunSynchronous: reg.exe add "HKLM\SYSTEM\Setup\LabConfig" /v BypassSecureBootCheck /t REG_DWORD /d 1 /f | Windows 11 Setup (windowsPE); not shown when only x86 (Windows 10) is selected | Microsoft does not support Windows 11 on hardware that fails this check. | documented |
-| Allow OOBE to proceed without an Internet connection (BypassNRO) | `setup.bypassNetworkCheck` | false | Advanced | specialize | Specialize.ps1: reg.exe add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE /v BypassNRO /t REG_DWORD /d 1 | Windows 11 builds that still honor BypassNRO |  | upstream-tested |
+| Bypass the OOBE network requirement (BypassNRO) | `setup.bypassNetworkCheck` | true | Basic | specialize | Specialize.ps1: reg.exe add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE /v BypassNRO /t REG_DWORD /d 1 | Windows 11 builds that still honor BypassNRO (verify on the target build) |  | upstream-tested |
 | Processor architectures | `setup.processorArchitectures` | amd64 | Advanced | windowsPE, specialize, oobeSystem | component/@processorArchitecture (component duplicated per architecture) | Windows 11 has no x86 edition |  | upstream-tested |
 | Time zone | `setup.timeZoneMode` | implicit | Advanced | specialize | specialize › Microsoft-Windows-Shell-Setup › TimeZone | Windows 10/11 |  | upstream-tested |
 | Time zone ID | `setup.timeZone` | Eastern Standard Time | Advanced | specialize | specialize › Microsoft-Windows-Shell-Setup › TimeZone | Windows 10/11 |  | upstream-tested |
 | Use a configuration set / distribution share ($OEM$ folders) | `setup.useConfigurationSet` | false | Advanced | windowsPE | windowsPE › Microsoft-Windows-Setup › UseConfigurationSet = true | Windows 10/11 |  | upstream-tested |
 | Start Narrator during Setup and for new users | `setup.useNarrator` | false | Advanced | windowsPE, specialize, userOnce | windowsPE RunSynchronous: start X:\Windows\System32\Narrator.exe; specialize + UserOnce: Accessibility\Configuration = narrator | Windows 10/11 |  | upstream-tested |
 | Hide PowerShell windows while setup scripts run | `setup.hidePowerShellWindows` | false | Advanced | specialize, firstLogon | powershell.exe -WindowStyle Hidden instead of Normal | All |  | upstream-tested |
-| Keep sensitive files after setup | `setup.keepSensitiveFiles` | false | Advanced | firstLogon | FirstLogon.ps1: Remove-Item C:\Windows\Panther\unattend.xml, unattend-original.xml, C:\Windows\Setup\Scripts\Wifi.xml | All | Keeping them leaves account/Wi-Fi data readable on disk. | upstream-tested |
+| Keep sensitive files after setup | `setup.keepSensitiveFiles` | true | Advanced | firstLogon | FirstLogon.ps1: Remove-Item C:\Windows\Panther\unattend.xml, unattend-original.xml, C:\Windows\Setup\Scripts\Wifi.xml | All | Keeping them leaves account/Wi-Fi data readable on disk. | upstream-tested |
 
 ## Account & computer name
 
 | Setting | Path | Owner default | View | Stage | Mapping | Applies to | Caveat | Status |
 |---|---|---|---|---|---|---|---|---|
-| Account creation | `accounts.accountMode` | unattendedLocal | Advanced | oobeSystem | oobeSystem › Microsoft-Windows-Shell-Setup › UserAccounts/LocalAccounts/LocalAccount (wcm:action="add") | Windows 11 Pro (verify per build) |  | upstream-tested |
+| Account creation | `accounts.accountMode` | unattendedLocal | Basic | oobeSystem | oobeSystem › Microsoft-Windows-Shell-Setup › UserAccounts/LocalAccounts/LocalAccount (wcm:action="add") | Windows 11 Pro (verify per build) |  | upstream-tested |
 | Person's name | `accounts.personName` | owner | Basic | oobeSystem, specialize | LocalAccount/DisplayName; derived LocalAccount/Name, AutoLogon/Username; derived specialize › Shell-Setup › ComputerName | All |  | documented |
 | Local username | `accounts.usernameMode` | derived | Advanced | oobeSystem | LocalAccount/Name and AutoLogon/Username | All |  | documented |
 | Username | `accounts.customUsername` | (empty) | Advanced | oobeSystem | LocalAccount/Name | All |  | documented |
 | Account group | `accounts.accountGroup` | Administrators | Advanced | oobeSystem | LocalAccount/Group | All |  | upstream-tested |
 | Create the account without an initial password | `accounts.noInitialPassword` | false | Advanced | oobeSystem | LocalAccount/Password and AutoLogon/Password: empty Value, PlainText=true (never Base64-encoded) | Windows 10/11 | Until a password is set, anyone with physical access can sign in to this account. | documented |
 | Password | `accounts.password` | (empty) | Advanced | oobeSystem | LocalAccount/Password/Value (+ AutoLogon/Password/Value) | All | Answer-file passwords can be recovered from the file and from C:\Windows\Panther. Base64 "obscuring" is not encryption. | upstream-tested |
-| Automatic sign-in | `accounts.autoLogon` | persistent | Basic | oobeSystem, firstLogon | oobeSystem › Shell-Setup › AutoLogon (Username, Enabled, LogonCount=1, Password). FirstLogon.ps1: firstLogonOnly sets Winlogon\AutoLogonCount=0; persistent removes AutoLogonCount and sets AutoAdminLogon=1, DefaultUserName and an empty DefaultPassword. | Windows 10/11. Persistent mode requires an empty password in M1. | With an Administrator account and no password, anyone with physical access gets an administrator session. See Final Review & Considerations. | unverified |
+| Automatic sign-in | `accounts.autoLogon` | deploymentOnly | Basic | oobeSystem, firstLogon | oobeSystem › Shell-Setup › AutoLogon (Username, Enabled, LogonCount, Password). deploymentOnly: LogonCount=30, switched off by the deployment at its end (Winlogon AutoAdminLogon=0, AutoLogonCount and DefaultPassword removed). FirstLogon.ps1: firstLogonOnly sets Winlogon\AutoLogonCount=0; persistent removes AutoLogonCount and sets AutoAdminLogon=1, DefaultUserName and an empty DefaultPassword. | Windows 10/11. "At every start" requires an empty password. | With an Administrator account and no password, anyone with physical access gets an administrator session. See Final Review & Considerations. | unverified |
 | Obscure passwords with Base64 (PlainText=false) | `accounts.obscurePasswords` | true | Advanced | oobeSystem | …/Password/PlainText = false and an encoded Value | All |  | upstream-tested |
-| Hide Microsoft account sign-in screens in OOBE | `accounts.hideOnlineAccountScreens` | true | Advanced | oobeSystem | oobeSystem › Shell-Setup › OOBE/HideOnlineAccountScreens | Windows 10/11 (OOBE behaviour varies by build) |  | documented |
+| Bypass the Microsoft account requirement (hide the online account screens) | `accounts.hideOnlineAccountScreens` | true | Basic | oobeSystem | oobeSystem › Shell-Setup › OOBE/HideOnlineAccountScreens | Windows 10/11 (OOBE behaviour varies by build; verify on the target build) |  | documented |
 | Computer name | `accounts.computerNameMode` | derived | Advanced | specialize | specialize › Microsoft-Windows-Shell-Setup › ComputerName | All |  | upstream-tested |
 | Computer name | `accounts.customComputerName` | (empty) | Advanced | specialize | specialize › Shell-Setup › ComputerName | All |  | upstream-tested |
+| What type of computer are you installing Windows on? | `accounts.deviceType` | desktop | Basic | none | No answer-file element: the suggested ComputerName and the application recommendations | All |  | documented |
+| Does this device have a touchscreen? | `accounts.touchscreen` | no | Basic | none | No answer-file element: the application recommendations | All |  | documented |
 | Account lockout policy | `accounts.lockoutMode` | default | Advanced | specialize | Specialize.ps1: net.exe accounts /lockoutthreshold /lockoutduration /lockoutwindow | Windows 10/11 local accounts |  | upstream-tested |
 | Lockout threshold (failed attempts, 0–999) | `accounts.lockoutThreshold` | 10 | Advanced | specialize | net.exe accounts /lockoutthreshold | Windows 10/11 |  | upstream-tested |
 | Lockout duration (minutes, 1–99999) | `accounts.lockoutDuration` | 10 | Advanced | specialize | net.exe accounts /lockoutduration | Windows 10/11 |  | upstream-tested |
@@ -111,6 +113,19 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 | Restart warning in seconds (0-600) | `windowsUpdate.rebootWarningSeconds` | 60 | Advanced | firstLogon | config.json › rebootWarningSeconds | Windows 10/11 (Windows PowerShell 5.1, Windows Update Agent API) |  | unverified |
 | Never install these KB numbers | `windowsUpdate.excludedKbs` | (empty) | Advanced | firstLogon | config.json › excludedKbs | Windows 10/11 (Windows PowerShell 5.1, Windows Update Agent API) |  | documented |
 
+## Microsoft Office Deployment
+
+| Setting | Path | Owner default | View | Stage | Mapping | Applies to | Caveat | Status |
+|---|---|---|---|---|---|---|---|---|
+| Microsoft Office LTSC (volume licensed) | `office.product` | none | Basic | firstLogon | \WindowsDeploymentBuilder\Office (SYSTEM) runs Install_Office.ps1 from https://github.com/jdepew88/download_office_ltsc (commit 3e28171) with the edition's pinned configuration (Product ID Standard/ProPlus 2021/2024 Volume, channel PerpetualVL2021/PerpetualVL2024). | Windows 10/11; needs a volume license (KMS, Active Directory or MAK) to activate |  | unverified |
+| Remove Windows Installer (MSI) Office 2016 and earlier first | `office.removeMsiOffice` | false | Advanced | firstLogon | Install_Office.ps1 -RemovePreviousVersions (<RemoveMSI />) | Office LTSC 2021 / 2024 deployment | Uninstalls the existing MSI Office suite on the computer. | documented |
+| Windows activation | `activation.windows` | none | Advanced | firstLogon | Activation.ps1 (deployment monitor, SYSTEM) → SoftwareLicensingProduct.Activate(); result Activation\result.json | Windows 10/11 |  | unverified |
+| Windows: Microsoft activation method | `activation.windowsMethod` | digitalLicense | Advanced | firstLogon | SoftwareLicensingService.InstallProductKey / SetKeyManagementServiceMachine; SoftwareLicensingProduct.Activate | Windows 10/11 |  | documented |
+| Windows: KMS host (optional) | `activation.windowsKmsHost` | (empty) | Advanced | firstLogon | SoftwareLicensingService.SetKeyManagementServiceMachine / Port | Windows volume editions |  | documented |
+| Office activation | `activation.office` | none | Advanced | firstLogon | Activation.ps1 → Activate_Office.ps1 (OSPP.VBS) or SoftwareLicensingProduct; result Activation\result.json | Office LTSC 2021 / 2024 volume licensed |  | unverified |
+| Office: Microsoft activation method | `activation.officeMethod` | kms | Advanced | firstLogon | Activate_Office.ps1 -KmsHost / -Activate (OSPP.VBS); MAK: SoftwareLicensingService.InstallProductKey | Office LTSC 2021 / 2024 volume licensed |  | documented |
+| Office: KMS host (optional) | `activation.officeKmsHost` | (empty) | Advanced | firstLogon | Activate_Office.ps1 -KmsHost (OSPP.VBS /sethst, /setprt) | Office LTSC volume licensed |  | documented |
+
 ## Application provisioning
 
 | Setting | Path | Owner default | View | Stage | Mapping | Applies to | Caveat | Status |
@@ -131,14 +146,6 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 | Maximum installation time in hours (1-24) | `applications.maxRuntimeHours` | 4 | Advanced | firstLogon | applications-config.json › maxRuntimeHours | Windows 10 1809+ / Windows 11 with Microsoft App Installer (WinGet); Windows PowerShell 5.1 |  | unverified |
 | Maximum wait for Windows Update in hours (1-48) | `applications.waitForUpdatesHours` | 8 | Advanced | firstLogon | applications-config.json › waitForUpdatesHours | Windows 10 1809+ / Windows 11 with Microsoft App Installer (WinGet); Windows PowerShell 5.1 |  | unverified |
 | Restart warning in seconds (0-600) | `applications.rebootWarningSeconds` | 60 | Advanced | firstLogon | applications-config.json › rebootWarningSeconds | Windows 10 1809+ / Windows 11 with Microsoft App Installer (WinGet); Windows PowerShell 5.1 |  | unverified |
-| Microsoft Office LTSC (volume licensed) | `office.product` | none | Basic | firstLogon | \WindowsDeploymentBuilder\Office (SYSTEM) runs Install_Office.ps1 from https://github.com/jdepew88/download_office_ltsc (commit 3e28171) with the edition's pinned configuration (Product ID Standard/ProPlus 2021/2024 Volume, channel PerpetualVL2021/PerpetualVL2024). | Windows 10/11; needs a volume license (KMS, Active Directory or MAK) to activate |  | unverified |
-| Remove Windows Installer (MSI) Office 2016 and earlier first | `office.removeMsiOffice` | false | Advanced | firstLogon | Install_Office.ps1 -RemovePreviousVersions (<RemoveMSI />) | Office LTSC 2021 / 2024 deployment | Uninstalls the existing MSI Office suite on the computer. | documented |
-| Windows activation | `activation.windows` | none | Advanced | firstLogon | Activation.ps1 (deployment monitor, SYSTEM) → SoftwareLicensingProduct.Activate(); result Activation\result.json | Windows 10/11 |  | unverified |
-| Windows: Microsoft activation method | `activation.windowsMethod` | digitalLicense | Advanced | firstLogon | SoftwareLicensingService.InstallProductKey / SetKeyManagementServiceMachine; SoftwareLicensingProduct.Activate | Windows 10/11 |  | documented |
-| Windows: KMS host (optional) | `activation.windowsKmsHost` | (empty) | Advanced | firstLogon | SoftwareLicensingService.SetKeyManagementServiceMachine / Port | Windows volume editions |  | documented |
-| Office activation | `activation.office` | none | Advanced | firstLogon | Activation.ps1 → Activate_Office.ps1 (OSPP.VBS) or SoftwareLicensingProduct; result Activation\result.json | Office LTSC 2021 / 2024 volume licensed |  | unverified |
-| Office: Microsoft activation method | `activation.officeMethod` | kms | Advanced | firstLogon | Activate_Office.ps1 -KmsHost / -Activate (OSPP.VBS); MAK: SoftwareLicensingService.InstallProductKey | Office LTSC 2021 / 2024 volume licensed |  | documented |
-| Office: KMS host (optional) | `activation.officeKmsHost` | (empty) | Advanced | firstLogon | Activate_Office.ps1 -KmsHost (OSPP.VBS /sethst, /setprt) | Office LTSC volume licensed |  | documented |
 
 ## Additional Software
 
@@ -173,6 +180,9 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 | Offline driver bundle | `drivers.bundle` | null | Basic | firstLogon | drivers-config.json › bundle; on the USB drive WindowsDeployment\drivers\<folder>, Setup-critical packages in $WinPEDriver$\<folder> | Bundle tool: Windows 10/11; export needs administrator rights |  | unverified |
 | Verified driver packages (download) | `drivers.verifiedPackages` | (empty) | Advanced | firstLogon | drivers-config.json › verifiedPackages | Windows 10/11 (Windows PowerShell 5.1, Plug and Play, pnputil.exe) |  | unverified |
 | Approved replacements of working drivers | `drivers.approvals` | (empty) | Advanced | firstLogon | drivers-config.json › approvals | Windows 10/11 (Windows PowerShell 5.1, Plug and Play, pnputil.exe) |  | unverified |
+| Automatically optimize display scaling | `display.optimizeScaling` | true | Basic | firstLogon | scripts/common/DisplayScaling.ps1 at finalization: WmiMonitorListedSupportedSourceModes (preferred mode) and WmiMonitorBasicDisplayParams (size); the deployment user’s HKCU\Control Panel\Desktop LogPixels (96 × percent / 100) and Win8DpiScaling = 1. Report: reports\display-scaling.json | Windows 10/11 (EDID through WMI root\wmi; Windows custom scaling) | Uses Windows’ custom scaling (one value for every display); Settings › Display then shows "Turn off custom scaling and sign out" to go back to Windows’ per-display choice. A display connected later (for example a laptop docked to a monitor) gets the same value until then. | documented |
+| Scaling rule | `display.rule` | recommended | Advanced | firstLogon | deployment-manifest.json › display.rule | Windows 10/11 (EDID through WMI root\wmi; Windows custom scaling) |  | documented |
+| Fixed scaling (percent) | `display.fixedPercent` | 125 | Advanced | firstLogon | deployment-manifest.json › display.fixedPercent | Windows 10/11 (EDID through WMI root\wmi; Windows custom scaling) |  | documented |
 
 ## Deployment Verification & Health
 
@@ -203,7 +213,7 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 | Delete hidden compatibility junction points | `system.deleteJunctions` | false | Advanced | firstLogon, userOnce | FirstLogon.ps1/UserOnce.ps1: Remove-Item on ReparsePoint entries in C:\, C:\Users, Default, Public, ProgramData, user profile | Windows 10/11 | Old software relying on these paths may break. | upstream-tested |
 | Do not update NTFS last-access timestamps | `system.disableLastAccess` | false | Advanced | specialize | fsutil.exe behavior set disableLastAccess 1 | Windows 10/11 |  | upstream-tested |
 | Turn off system sounds | `system.turnOffSystemSounds` | false | Advanced | defaultUser, userOnce, specialize | TurnOffSystemSounds.ps1 on the default hive; HKCU\AppEvents\Schemes = .None; DisableStartupSound | Windows 10/11 |  | upstream-tested |
-| Delete empty C:\Windows.old folder | `system.deleteWindowsOld` | false | Advanced | firstLogon | FirstLogon.ps1: cmd.exe /c "rmdir C:\Windows.old" | Windows 10/11 |  | upstream-tested |
+| Delete empty C:\Windows.old folder | `system.deleteWindowsOld` | true | Advanced | firstLogon | FirstLogon.ps1: cmd.exe /c "rmdir C:\Windows.old" | Windows 10/11 |  | upstream-tested |
 | Disable automatic sign-on of the last user after an update restart (ARSO) | `system.disableAutomaticRestartSignOn` | false | Advanced | specialize | HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System\DisableAutomaticRestartSignOn = 1 | Windows 10/11 |  | upstream-tested |
 | Ignore the Windows Platform Binary Table (WPBT) | `system.disableWpbt` | false | Advanced | specialize | HKLM\System\CurrentControlSet\Control\Session Manager\DisableWpbtExecution = 1 | Windows 10/11 | Some anti-theft/OEM tools rely on WPBT. | upstream-tested |
 | Prevent hardware-triggered app installs (device metadata / co-installers) | `system.preventDeviceApps` | true | Basic | specialize | HKLM\…\Device Metadata\PreventDeviceMetadataFromNetwork = 1; …\Device Installer\DisableCoInstallers = 1 | Windows 10/11 |  | upstream-tested |
@@ -211,18 +221,21 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 | Suppress the Microsoft Edge first-run experience | `system.hideEdgeFirstRun` | true | Basic | specialize | HKLM\SOFTWARE\Policies\Microsoft\Edge\HideFirstRunExperience = 1 | Microsoft Edge (Chromium) policy |  | upstream-tested |
 | Disable Edge Startup Boost and background mode | `system.disableEdgeStartupBoost` | true | Basic | specialize | HKLM\SOFTWARE\Policies\Microsoft\Edge\Recommended\StartupBoostEnabled = 0, BackgroundModeEnabled = 0 | Microsoft Edge policy |  | upstream-tested |
 | Make Edge uninstallable via Settings | `system.makeEdgeUninstallable` | false | Advanced | specialize | MakeEdgeUninstallable.ps1 (upstream) | Windows 11 in EEA regions (policy file edit) | Edits C:\Windows\System32\IntegratedServicesRegionPolicySet.json. Effect depends on build and region. | upstream-tested |
+| Prevent sleep during deployment | `system.preventSleepDuringDeployment` | true | Basic | firstLogon | DeploymentPower.ps1: powercfg /duplicatescheme of the active plan, STANDBYIDLE and HIBERNATEIDLE 0 (AC and DC) in the copy, /setactive; restored (original plan active, copy deleted) by Complete-Deployment, the recovery tool and the PowerGuard task | Windows 10/11, deployments that run the deployment engine | Off: a long deployment can be interrupted when Windows goes to sleep (Windows Update, drivers, Office and applications can take hours). | unverified |
 
 ## File Explorer
 
 | Setting | Path | Owner default | View | Stage | Mapping | Applies to | Caveat | Status |
 |---|---|---|---|---|---|---|---|---|
 | Always show file extensions | `explorer.showFileExtensions` | true | Basic | defaultUser | HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideFileExt = 0 | Windows 10/11 |  | upstream-tested |
-| Hidden files | `explorer.hiddenFiles` | hideAll | Basic | defaultUser | HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Hidden = 1 (show) and ShowSuperHidden = 1 (show protected) | Windows 10/11 |  | upstream-tested |
+| Hidden files | `explorer.hiddenFiles` | showHidden | Basic | defaultUser | HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Hidden = 1 (show) and ShowSuperHidden = 1 (show protected) | Windows 10/11 |  | upstream-tested |
 | Open File Explorer to This PC | `explorer.launchToThisPC` | true | Basic | userOnce | UserOnce.ps1: HKCU\…\Explorer\Advanced\LaunchTo = 1 | Windows 10/11 |  | upstream-tested |
 | Use the classic (Windows 10) context menu | `explorer.classicContextMenu` | false | Advanced | userOnce | UserOnce.ps1: HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32 (empty default); restart Explorer | Windows 11 |  | upstream-tested |
 | Hide pop-up descriptions for folder and desktop items | `explorer.hideInfoTip` | false | Advanced | defaultUser | HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowInfoTip = 0 | Windows 10/11 |  | upstream-tested |
 | Remove shortcut arrow overlays | `explorer.removeShortcutArrows` | true | Basic | specialize | HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons\29 = "%SystemRoot%\System32\imageres.dll,-17" (REG_EXPAND_SZ) | Windows 10/11 (undocumented) | Not a supported Microsoft setting and may stop working or render incorrectly after feature updates. Undo by deleting the "29" value. | unverified |
-| Show "End task" in taskbar right-click menu | `explorer.showEndTask` | false | Advanced | defaultUser | HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings\TaskbarEndTask = 1 | Windows 11 23H2+ |  | upstream-tested |
+| Show "End task" in taskbar right-click menu | `explorer.showEndTask` | true | Advanced | defaultUser | HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings\TaskbarEndTask = 1 | Windows 11 23H2+ |  | upstream-tested |
+| Hide recent files in File Explorer Home / Quick access | `explorer.hideRecentInHome` | false | Basic | defaultUser | HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\ShowRecent = 0 | Windows 10/11 |  | documented |
+| Hide frequently used folders in File Explorer Home / Quick access | `explorer.hideFrequentFolders` | false | Basic | defaultUser | HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\ShowFrequent = 0 | Windows 10/11 |  | documented |
 
 ## Taskbar
 
@@ -233,7 +246,8 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 | Hide the Task View button | `taskbar.hideTaskView` | false | Basic | defaultUser | HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowTaskViewButton = 0 | Windows 10/11 |  | upstream-tested |
 | Disable Widgets | `taskbar.disableWidgets` | true | Basic | specialize | HKLM\SOFTWARE\Policies\Microsoft\Dsh\AllowNewsAndInterests = 0 | Windows 11 |  | upstream-tested |
 | Always show all notification-area icons | `taskbar.showAllTrayIcons` | false | Advanced | defaultUser | ShowAllTrayIcons.ps1/.xml (upstream): EnableAutoTray=0 on Windows 10; scheduled task promoting NotifyIconSettings on Windows 11 | Windows 10/11 |  | upstream-tested |
-| Pinned taskbar icons | `taskbar.icons` | default | Advanced | specialize, defaultUser, userOnce | TaskbarLayoutModification.xml via StartLayoutFile/LockedStartLayout policy, unlocked after first logon by the UnlockStartLayout task (upstream) | Windows 11 |  | upstream-tested |
+| Pinned taskbar icons | `taskbar.icons` | empty | Advanced | specialize, defaultUser, userOnce | TaskbarLayoutModification.xml via StartLayoutFile/LockedStartLayout policy, unlocked after first logon by the UnlockStartLayout task (upstream) | Windows 11 |  | upstream-tested |
+| Custom taskbar layout XML | `taskbar.customLayoutXml` | (empty) | Advanced | specialize, defaultUser, userOnce | TaskbarLayoutModification.xml (the text below) via the same StartLayoutFile/LockedStartLayout policy as the empty layout, unlocked after first logon | Windows 11 | Windows ignores a layout it cannot read; check the XML on a test computer first. | documented |
 
 ## Desktop
 
@@ -247,10 +261,13 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 
 | Setting | Path | Owner default | View | Stage | Mapping | Applies to | Caveat | Status |
 |---|---|---|---|---|---|---|---|---|
-| Start menu pins | `start.pinsMode` | default | Advanced | specialize | SetStartPins.ps1 (upstream): HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Start\ConfigureStartPins | Windows 11 (build ≥ 20000) |  | upstream-tested |
+| Start menu pins | `start.pinsMode` | empty | Advanced | specialize | SetStartPins.ps1 (upstream): HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Start\ConfigureStartPins | Windows 11 (build ≥ 20000) |  | upstream-tested |
 | ConfigureStartPins JSON | `start.pinsJson` | (empty) | Advanced | specialize | Value of ConfigureStartPins | Windows 11 |  | upstream-tested |
 | Folders next to the power button | `start.foldersMode` | custom | Basic | userOnce | UserOnce.ps1: HKCU\Software\Microsoft\Windows\CurrentVersion\Start\VisiblePlaces (REG_BINARY concatenated folder GUIDs) | Windows 11 |  | upstream-tested |
 | Folders on Start | `start.folders` | Downloads, PersonalFolder, Pictures, Settings | Basic | userOnce | GUID bytes from upstream resource/StartFolder.json | Windows 11 |  | upstream-tested |
+| Hide recommendations, tips and promoted apps in Start | `start.hideRecommendations` | true | Basic | defaultUser | HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Start_IrisRecommendations = 0 | Windows 11 22H2+ |  | documented |
+| Hide recently opened files (Start, Jump Lists and File Explorer) | `start.hideRecentFiles` | false | Basic | defaultUser | HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Start_TrackDocs = 0 | Windows 10/11 |  | documented |
+| Hide the "Recently added" list in Start | `start.hideRecentlyAddedApps` | false | Advanced | specialize | HKLM\SOFTWARE\Policies\Microsoft\Windows\Explorer\HideRecentlyAddedApps = 1 | Windows 10/11 |  | documented |
 
 ## Personalization & accessibility
 
@@ -269,36 +286,36 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 
 | App | Owner default | Removal steps (selector — applies to) | Note |
 |---|---|---|---|
-| Alarms & Clock | keep | package: `Microsoft.WindowsAlarms` — Windows 10, Windows 11 |  |
+| Alarms & Clock | remove | package: `Microsoft.WindowsAlarms` — Windows 10, Windows 11 |  |
 | Calculator | keep | package: `Microsoft.WindowsCalculator` — Windows 10, Windows 11 |  |
-| Camera | keep | package: `Microsoft.WindowsCamera` — Windows 10, Windows 11 |  |
+| Camera | remove | package: `Microsoft.WindowsCamera` — Windows 10, Windows 11 |  |
 | Clipchamp | remove | package: `Clipchamp.Clipchamp` — Windows 11 |  |
 | Feedback Hub | remove | package: `Microsoft.WindowsFeedbackHub` — Windows 10, Windows 11 |  |
-| Get Help | keep | package: `Microsoft.GetHelp` — Windows 10, Windows 11 |  |
+| Get Help | remove | package: `Microsoft.GetHelp` — Windows 10, Windows 11 |  |
 | Maps | remove | package: `Microsoft.WindowsMaps` — Windows 10, Windows 11 |  |
 | Microsoft News | remove | package: `Microsoft.BingNews` — Windows 11 |  |
 | Weather | remove | package: `Microsoft.BingWeather` — Windows 10, Windows 11 |  |
 | Tips | remove | package: `Microsoft.Getstarted` — Windows 10, Windows 11 |  |
 | Microsoft Photos | keep | package: `Microsoft.Windows.Photos` — Windows 10, Windows 11 |  |
-| Media Player (modern) | keep | package: `Microsoft.ZuneMusic` — Windows 10, Windows 11 |  |
+| Media Player (modern) | remove | package: `Microsoft.ZuneMusic` — Windows 10, Windows 11 |  |
 | Movies & TV | remove | package: `Microsoft.ZuneVideo` — Windows 10, Windows 11 |  |
 | Sound Recorder / Voice Recorder | keep | package: `Microsoft.WindowsSoundRecorder` — Windows 10, Windows 11 |  |
 | Snipping Tool | keep | package: `Microsoft.ScreenSketch` — Windows 10, Windows 11<br>feature: `Microsoft-SnippingTool` — Windows 10<br>capability: `Microsoft.Windows.SnippingTool` — Windows 11 |  |
-| Sticky Notes | keep | package: `Microsoft.MicrosoftStickyNotes` — Windows 10, Windows 11 |  |
-| Microsoft To Do | keep | package: `Microsoft.Todos` — Windows 11 |  |
+| Sticky Notes | remove | package: `Microsoft.MicrosoftStickyNotes` — Windows 10, Windows 11 |  |
+| Microsoft To Do | remove | package: `Microsoft.Todos` — Windows 11 |  |
 | Power Automate | keep | package: `Microsoft.PowerAutomateDesktop` — Windows 11 |  |
-| Solitaire Collection | keep | package: `Microsoft.MicrosoftSolitaireCollection` — Windows 10, Windows 11 |  |
+| Solitaire Collection | remove | package: `Microsoft.MicrosoftSolitaireCollection` — Windows 10, Windows 11 |  |
 | Microsoft Store | keep | package: `Microsoft.WindowsStore` — Windows 10, Windows 11<br>package: `Microsoft.StorePurchaseApp` — Windows 10, Windows 11 | Removing the Store also breaks later Store/WinGet msstore installs. |
 | Paint | untouched | capability: `Microsoft.Windows.MSPaint` — Windows 10<br>package: `Microsoft.Paint` — Windows 11 |  |
 | Notepad (modern) | untouched | package: `Microsoft.WindowsNotepad` — Windows 11<br>custom (notepad) — Windows 11 |  |
 | Windows Terminal | untouched | package: `Microsoft.WindowsTerminal` — Windows 11 |  |
 | Dev Home | keep | custom (devHome) — Windows 11 23H2<br>package: `Microsoft.Windows.DevHome` — Windows 11 24H2 | Retired by Microsoft in 2025; often absent on current media. |
-| Microsoft 365 (Office) hub | untouched | package: `Microsoft.MicrosoftOfficeHub` — Windows 10, Windows 11 |  |
+| Microsoft 365 (Office) hub | remove | package: `Microsoft.MicrosoftOfficeHub` — Windows 10, Windows 11 |  |
 | Microsoft Family | untouched | package: `MicrosoftCorporationII.MicrosoftFamily` — Windows 11 |  |
-| Bing Search | untouched | package: `Microsoft.BingSearch` — Windows 11 24H2 |  |
-| Copilot app | untouched | package: `Microsoft.Copilot` — Windows 11 25H2<br>custom (copilot) — Windows 11 | Privacy section separately applies the Copilot policy. |
-| Mail & Calendar | keep | package: `microsoft.windowscommunicationsapps` — Windows 10, Windows 11 | Retired; replaced by Outlook for Windows on current builds. |
-| Outlook for Windows | untouched | custom (outlook) — Windows 11 23H2<br>package: `Microsoft.OutlookForWindows` — Windows 11 24H2 |  |
+| Bing Search | remove | package: `Microsoft.BingSearch` — Windows 11 24H2 |  |
+| Copilot app | remove | package: `Microsoft.Copilot` — Windows 11 25H2<br>custom (copilot) — Windows 11 | Privacy section separately applies the Copilot policy. |
+| Mail & Calendar | untouched | package: `microsoft.windowscommunicationsapps` — Windows 10, Windows 11 | Retired; replaced by Outlook for Windows on current builds. |
+| Outlook for Windows | remove | custom (outlook) — Windows 11 23H2<br>package: `Microsoft.OutlookForWindows` — Windows 11 24H2 |  |
 | People | remove | package: `Microsoft.People` — Windows 10, Windows 11 |  |
 | Teams (personal) | remove | custom (teams) — Windows 11<br>package: `MicrosoftTeams` — Windows 11 23H2<br>package: `MSTeams` — Windows 11 24H2 |  |
 | Phone Link | keep | package: `Microsoft.YourPhone` — Windows 10, Windows 11 |  |
@@ -309,10 +326,10 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 | Xbox Identity Provider | keep | package: `Microsoft.XboxIdentityProvider` — Windows 10, Windows 11 |  |
 | Game Assist | untouched | package: `Microsoft.Edge.GameAssist` — Windows 11 27902.1000 |  |
 | Windows Backup | keep | (none: not removable) | Part of the Windows shell package; there is no supported per-app removal, so only Keep / Leave untouched are offered. |
-| Cortana | untouched | package: `Microsoft.549981C3F5F10` — Windows 10, Windows 11 | Retired; normally absent on current Windows 11 media. |
-| Recall (optional feature) | untouched | feature: `Recall` — Windows 11 24H2 | Privacy section separately applies the Recall snapshot policy. |
+| Cortana | remove | package: `Microsoft.549981C3F5F10` — Windows 10, Windows 11 | Retired; normally absent on current Windows 11 media. |
+| Recall (optional feature) | remove | feature: `Recall` — Windows 11 24H2 | Privacy section separately applies the Recall snapshot policy. |
 | Internet Explorer mode components | untouched | capability: `Browser.InternetExplorer` — Windows 10, Windows 11<br>custom (internetExplorer) — Windows 10, Windows 11 |  |
-| Windows Media Player (legacy) | untouched | capability: `Media.WindowsMediaPlayer` — Windows 10, Windows 11 |  |
+| Windows Media Player (legacy) | remove | capability: `Media.WindowsMediaPlayer` — Windows 10, Windows 11 |  |
 | Media Features | untouched | feature: `MediaPlayback` — Windows 10, Windows 11 |  |
 | WordPad | untouched | capability: `Microsoft.Windows.WordPad` — Windows 10, Windows 11 |  |
 | Notepad (classic) | untouched | capability: `Microsoft.Windows.Notepad` — Windows 10<br>capability: `Microsoft.Windows.Notepad.System` — Windows 11 |  |
@@ -321,7 +338,7 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 | PowerShell ISE | untouched | capability: `Microsoft.Windows.PowerShell.ISE` — Windows 10, Windows 11 |  |
 | PowerShell 2.0 | untouched | feature: `MicrosoftWindowsPowerShellV2Root` — Windows 10, Windows 11 |  |
 | OpenSSH Client | untouched | capability: `OpenSSH.Client` — Windows 10, Windows 11 |  |
-| Remote Desktop Connection client | untouched | feature: `Microsoft-RemoteDesktopConnection` — Windows 10, Windows 11 |  |
+| Remote Desktop Connection client | remove | feature: `Microsoft-RemoteDesktopConnection` — Windows 10, Windows 11 |  |
 | Facial recognition (Windows Hello) | untouched | capability: `Hello.Face.18967` — Windows 10<br>capability: `Hello.Face.Migration.18967` — Windows 10<br>capability: `Hello.Face.20134` — Windows 11 |  |
 | Handwriting (all languages) | untouched | capability: `Language.Handwriting` — Windows 10, Windows 11 |  |
 | Speech (all languages) | untouched | capability: `Language.Speech` — Windows 10, Windows 11<br>capability: `Language.TextToSpeech` — Windows 10, Windows 11 |  |
@@ -347,6 +364,7 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 
 | Setting | Path | Owner default | View | Stage | Mapping | Applies to | Caveat | Status |
 |---|---|---|---|---|---|---|---|---|
+| How will this computer connect to the internet during installation? | `wifi.connection` | unspecified | Basic | oobeSystem | Ethernet / no network: Wi-Fi page hidden in OOBE (HideWirelessSetupInOOBE). Wi-Fi: the network below (WLAN profile). | All |  | documented |
 | Wi-Fi during setup | `wifi.mode` | interactive | Basic | oobeSystem, specialize | oobeSystem › Shell-Setup › OOBE/HideWirelessSetupInOOBE (false = interactive, true = skip). Profiles: embedded Wifi.xml and Add-WifiProfile.ps1. Specialize waits for WlanSvc, checks for a Wi-Fi adapter with a driver and runs netsh wlan add profile … user=all [connect]; without an adapter it retries once at the first sign-in. Result (no key): C:\ProgramData\WindowsDeploymentBuilder\Network\wifi-result.json. | Devices with a Wi-Fi adapter supported by inbox drivers | SSID/password modes put the Wi-Fi key in the answer file. It is deleted from disk at first logon unless "Keep sensitive files" is on. | upstream-tested |
 | Network name (SSID) | `wifi.ssid` | (empty) | Basic | specialize | WLANProfile/name, SSIDConfig/SSID/name and hex | All |  | upstream-tested |
 | Authentication | `wifi.authentication` | WPA2PSK | Advanced | specialize | MSM/security/authEncryption/authentication + encryption | WPA3 requires a WPA3-capable adapter and driver |  | upstream-tested |
@@ -376,6 +394,7 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 | Setting | Path | Owner default | View | Stage | Mapping | Applies to | Caveat | Status |
 |---|---|---|---|---|---|---|---|---|
 | Answer file name | `output.answerFileName` | autounattend.xml | Advanced | none | Download filename only | All |  | documented |
+| Passwords in the reusable profile (Windows-Deployment-Builder.json) | `output.profileSecrets` | omit | Basic | none | Windows-Deployment-Builder.json at the root of the ZIP | All | Included: anyone with the ZIP or the profile file can read the passwords in plain text. | documented |
 
 ## Later milestones (recorded only)
 

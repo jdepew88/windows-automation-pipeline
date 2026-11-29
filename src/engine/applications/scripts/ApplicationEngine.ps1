@@ -100,7 +100,10 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.6.0'
+$script:EngineVersion = '1.7.0'
+# Engine 1.7.0: the installer running now (name, start, time limit) and the last status written for it (heartbeat).
+$script:WdaCurrent = $null
+$script:WdaLastStatus = $null
 $script:StateVersion = 3
 $script:EventSource = 'WindowsDeploymentBuilder'
 $script:LogFile = $null
@@ -334,6 +337,58 @@ function Limit-WdaLogSize {
     }
 }
 
+<#
+    Engine 1.7.0: every application in exactly one group, so the counts always add up (operations
+    that restore settings are not applications and are left out):
+      installed          installed and verified
+      installing         the installer is running now
+      pending            not started yet, or waiting before a retry
+      waitingDependency  waiting for another stage or package (waitingFor)
+      pendingRestart     installed, takes effect after a restart or sign-in
+      unverified         the installer reported success; verification is pending or did not confirm it
+      skipped            deselected or not applicable
+      failed             failed or not available
+      needsPerson        needs a person (manual or interactive installer)
+#>
+function Get-WdaBreakdown {
+    param([hashtable] $State)
+    $b = [ordered]@{ total = 0; installed = 0; installing = 0; pending = 0; waitingDependency = 0; pendingRestart = 0; unverified = 0; skipped = 0; failed = 0; needsPerson = 0 }
+    if (-not $State -or -not $State.ContainsKey('packages') -or -not $State.packages) { return $b }
+    foreach ($e in @($State.packages.Values)) {
+        if ($e -isnot [System.Collections.IDictionary]) { continue }
+        if ([string] $e['operationId'] -like 'settings:*') { continue }
+        $b.total++
+        $st = [string] $e['status']
+        if ($st -eq 'Installing') { $b.installing++ }
+        elseif ($st -in 'Skipped', 'SkippedByUser') { $b.skipped++ }
+        elseif ($st -in 'Failed', 'Unavailable') { $b.failed++ }
+        elseif ($st -eq 'RequiresInteraction') { $b.needsPerson++ }
+        elseif ($st -eq 'RequiresRestart') { $b.pendingRestart++ }
+        elseif ($st -in 'Succeeded', 'AlreadyInstalled') {
+            $out = Get-WdaOutcome $e
+            if ($out -eq 'InstalledVerified') { $b.installed++ }
+            elseif ($out -eq 'RestartOrSignInRequired') { $b.pendingRestart++ }
+            else { $b.unverified++ }
+        }
+        elseif ($e.Contains('waitingFor') -and $e['waitingFor']) { $b.waitingDependency++ }
+        else { $b.pending++ }
+    }
+    return $b
+}
+
+<#
+    Engine 1.7.0: while an installer runs, the status file gets a heartbeat every minute (the engine
+    is alive and waiting for that installer), so the monitor can tell a slow installer from a stopped
+    engine. Never throws.
+#>
+function Update-WdaHeartbeat {
+    if (-not $script:StatusFile -or -not $script:WdaLastStatus) { return }
+    try {
+        $script:WdaLastStatus.heartbeatUtc = (Get-WdaNow).ToString('o')
+        Write-WdaJson $script:StatusFile $script:WdaLastStatus
+    } catch { }
+}
+
 function Set-WdaStatus {
     param([string] $Phase, [string] $Detail = '', [hashtable] $State)
     if (-not $script:StatusFile) { return }
@@ -358,8 +413,16 @@ function Set-WdaStatus {
         $o.selected = @($State.packages.Values | Where-Object { $_.status -ne 'SkippedByUser' }).Count
         if ($State.ContainsKey('lastFailure') -and $State.lastFailure) { $o.lastFailure = $State.lastFailure }
     }
-    if ($Phase -eq 'Installing' -and $Detail) { $o.current = $Detail }
+    if ($State) { $o.breakdown = Get-WdaBreakdown $State }
+    if ($Phase -eq 'Installing' -and $Detail) {
+        $o.current = $Detail
+        # Engine 1.7.0: when this installer started, and its time limit (the engine stops it then).
+        if ($script:WdaCurrent -and $script:WdaCurrent.name -eq $Detail) { $o.currentStartedUtc = $script:WdaCurrent.startedUtc; $o.currentTimeoutUtc = $script:WdaCurrent.timeoutUtc }
+        $o.workerPid = $PID
+        $o.heartbeatUtc = $o.updatedUtc
+    }
     $o.progress = 'unavailable'
+    $script:WdaLastStatus = $(if ($Phase -eq 'Installing' -and $Detail) { $o } else { $null })
     try { Write-WdaJson $script:StatusFile $o } catch { Write-WdaLog "Could not write status: $($_.Exception.Message)" 'WARN' }
 }
 
@@ -647,7 +710,13 @@ function Invoke-WdaWinGet {
     $proc = [System.Diagnostics.Process]::Start($psi)
     $stdout = $proc.StandardOutput.ReadToEndAsync()
     $stderr = $proc.StandardError.ReadToEndAsync()
-    $timedOut = -not $proc.WaitForExit([int] [Math]::Min([int]::MaxValue, $TimeoutMinutes * 60000))
+    # Engine 1.7.0: wait in one-minute steps with a heartbeat in between (same time limit).
+    $deadline = [DateTime]::UtcNow.AddMinutes($TimeoutMinutes)
+    $timedOut = $false
+    while (-not $proc.WaitForExit(60000)) {
+        Update-WdaHeartbeat
+        if ([DateTime]::UtcNow -ge $deadline) { $timedOut = $true; break }
+    }
     if ($timedOut) { try { $proc.Kill() } catch { } }
     $proc.WaitForExit()
     $text = ($stdout.Result + $stderr.Result) -replace '[\u2580-\u259F\u2800-\u28FF]', '' -replace "(?m)^\s*[-\\|/]\s*$", ''
@@ -1968,6 +2037,8 @@ function Complete-Wda {
         reboots            = $State.reboots
         bootstrap          = [ordered]@{ status = $(if ($b) { $b.status } else { 'NotRun' }); method = $(if ($b) { $b.method } else { '' }); winGetVersion = $(if ($b) { $b.version } else { '' }); message = $(if ($b) { $b.message } else { '' }) }
         counts             = Get-WdaCounts $State
+        # Engine 1.7.0: the same groups the status showed while the stage ran (the monitor's final view).
+        breakdown          = Get-WdaBreakdown $State
         packages           = $packages
         additionalSoftware = $additional
         followUp           = $followUp
@@ -2496,6 +2567,7 @@ function Invoke-WdaQueue {
                 $e.interrupted = $false; $e.waitingFor = ''; $e.nextAttemptUtc = $null
                 Set-WdaPackage $e 'Installing' "Attempt $($e.attempts)."
                 Save-WdaState $State $Paths
+                $script:WdaCurrent = @{ name = [string] $p.name; startedUtc = (Get-WdaNow).ToString('o'); timeoutUtc = (Get-WdaNow).AddMinutes([int] $Config.packageTimeoutMinutes).ToString('o') }
                 Set-WdaStatus 'Installing' $p.name $State
                 $started = Get-WdaNow
                 # Engine 1.5.0: the retry after a hash mismatch starts from a freshly updated source.
@@ -2513,6 +2585,7 @@ function Invoke-WdaQueue {
                 }
                 Write-WdaLog ("  installing {0} ({1}:{2}) attempt {3}/{4}" -f $p.name, $p.source, $p.packageIdentifier, $e.attempts, $policy.maxAttempts)
                 $r = Install-WdaPackage $p ([int] $Config.packageTimeoutMinutes) $log
+                $script:WdaLastStatus = $null
                 if ($r.TimedOut -and $p.interaction -eq 'mayPrompt') {
                     # An installer known to prompt that is still running after the timeout is most
                     # likely waiting for a person: another full timeout would not help.
@@ -2524,8 +2597,10 @@ function Invoke-WdaQueue {
                 if ($m.Class -eq 'Elevation' -and $Config.userContextFallback -and -not ($e.ContainsKey('userContextTried') -and $e.userContextTried)) {
                     $e.userContextTried = $true
                     Write-WdaLog "  $($p.name): the installer refuses administrator rights; running it once as $((Get-WdaContext).User) without elevation."
+                    $script:WdaCurrent = @{ name = "$($p.name) (without administrator rights)"; startedUtc = (Get-WdaNow).ToString('o'); timeoutUtc = (Get-WdaNow).AddMinutes([int] $Config.packageTimeoutMinutes).ToString('o') }
                     Set-WdaStatus 'Installing' "$($p.name) (without administrator rights)" $State
                     $r2 = Install-WdaPackageAsUser $p ([int] $Config.packageTimeoutMinutes) $log
+                    $script:WdaLastStatus = $null
                     $e.installContext = 'user (not elevated)'
                     if ($r2.Error) {
                         $m = @{ Status = 'RequiresInteraction'; Retry = $false; Restart = 'none'; Message = "The installer refuses administrator rights, and running it without them failed ($($r2.Error)). Install it from a normal (non-administrator) session: winget install --id $($p.packageIdentifier) --exact."; Code = $m.Code; Class = 'Elevation' }

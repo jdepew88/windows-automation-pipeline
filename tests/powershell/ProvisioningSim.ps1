@@ -62,6 +62,34 @@ function Reset-Sim {
     # Phase 9: a healthy simulated Windows for the health engine (HealthSim.ps1), when it is loaded.
     if (Get-Command Reset-HealthSim -ErrorAction SilentlyContinue) { Reset-HealthSim }
     Reset-PowerSim
+    Reset-DisplaySim
+}
+
+# ------------------------------------------------------------------------------------------------
+# Schema 13: simulated displays, graphics adapters and the deployment user's registry values.
+# DisplayScaling.ps1 reaches the computer only through Get-WdscDisplays, Get-WdscVideoControllers and
+# Invoke-WdscUserRegistry (and resolves the user with Get-WdscUserSid); these replace them.
+# ------------------------------------------------------------------------------------------------
+
+function Reset-DisplaySim {
+    # One 24" 1920 x 1080 desktop monitor with a vendor graphics driver (53 x 30 cm = 24.0").
+    $script:SimDisplays = @(@{ id = 'DISPLAY\SIM0001\1'; name = 'Sim 24'; width = 1920; height = 1080; widthCm = 53; heightCm = 30 })
+    $script:SimVideo = @(@{ name = 'Sim Graphics'; pnpId = 'PCI\VEN_10DE&DEV_2484\1'; basic = $false })
+    $script:SimDisplayThrows = $false
+    $script:SimUserSid = 'S-1-5-21-1000-2000-3000-1001'
+    $script:SimUserDesktop = @{}
+    $script:SimUserRegistryCalls = New-Object System.Collections.Generic.List[string]
+    $script:SimUserRegistryFail = $false
+}
+function Get-WdscDisplays { if ($script:SimDisplayThrows) { throw 'WMI is not available (simulated).' }; return , @($script:SimDisplays) }
+function Get-WdscVideoControllers { return , @($script:SimVideo) }
+function Get-WdscUserSid { param([hashtable] $State) return $script:SimUserSid }
+function Invoke-WdscUserRegistry {
+    param([string] $Operation, [string] $Sid, [int] $LogPixels = 0)
+    $script:SimUserRegistryCalls.Add("$Operation $Sid $LogPixels")
+    if ($script:SimUserRegistryFail) { throw $(if ($script:SimUserRegistryFail -is [string]) { $script:SimUserRegistryFail } else { 'Access is denied to C:\Users\Alex\NTUSER.DAT (simulated).' }) }
+    if ($Operation -eq 'Set') { $script:SimUserDesktop['LogPixels'] = $LogPixels; $script:SimUserDesktop['Win8DpiScaling'] = 1 }
+    return @{ LogPixels = $script:SimUserDesktop['LogPixels']; Win8DpiScaling = $script:SimUserDesktop['Win8DpiScaling'] }
 }
 
 # ------------------------------------------------------------------------------------------------

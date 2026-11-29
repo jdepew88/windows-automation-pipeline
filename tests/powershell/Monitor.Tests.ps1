@@ -78,7 +78,7 @@ Test-Scenario 'authorized: a whitelisted, sanitized model; no credentials, keys 
     foreach ($secret in 'Hunter2', 'SuperSecretKey', 'VK7JG-NPHTM', 'WifiPassw0rd', $script:Token, 'keyMaterial', 'HomeWiFi') { Assert-True ($r.Body -notmatch [regex]::Escape($secret)) "never in the answer: $secret" }
     Assert-True ($r.Body -match '\[hidden\]' -and $r.Body -match '\[product key hidden\]') 'masked'
     $m = $r.Body | ConvertFrom-Json
-    Assert-Equal (($m.PSObject.Properties.Name | Sort-Object) -join ',') 'activity,applications,attention,completedUtc,computerName,deploymentId,drivers,final,format,lastActivityUtc,overall,power,refreshSeconds,restartPending,serverTimeUtc,startedUtc,status,statusText,version,windowsUpdate' 'top-level fields are the whitelist'
+    Assert-Equal (($m.PSObject.Properties.Name | Sort-Object) -join ',') 'activity,applications,attention,completedUtc,computerName,deploymentId,deviceType,drivers,final,format,lastActivityUtc,overall,power,refreshSeconds,restartPending,serverTimeUtc,startedUtc,status,statusText,version,windowsUpdate' 'top-level fields are the whitelist'
     # Schema 12: the temporary power mode, as state and one sentence only (no plan GUID, no record).
     Assert-Equal (($m.power.PSObject.Properties.Name | Sort-Object) -join ',') 'active,status,text' 'power fields are the whitelist'
     Assert-True ($m.power.active -and $m.power.text -match '^Deployment power mode active .* automatic sleep temporarily disabled\.$') "power: $($m.power.text)"

@@ -123,13 +123,13 @@ test('Quick Deployment end to end under the production policy: live counts, Fina
   const { readZip } = await import('../../src/engine/deployment/zip');
   const entries = readZip(new Uint8Array(await readFile((await dl.path())!)));
   const paths = entries.map((e) => e.path);
-  // Ready to extract to the root of a Windows installation USB: three items at the root (schema 12):
+  // Ready to extract to the root of a Windows installation USB: three items at the root (schema 13):
   // the answer file, the deployment folder and the reusable profile.
   expect(paths).toContain('autounattend.xml');
   expect(paths.filter((p) => !p.includes('/')).sort()).toEqual(['Windows-Deployment-Builder.json', 'autounattend.xml']);
   expect(paths.every((p) => p === 'autounattend.xml' || p === 'Windows-Deployment-Builder.json' || p.startsWith('WindowsDeployment/'))).toBe(true);
   const reusable = JSON.parse(new TextDecoder().decode(entries.find((e) => e.path === 'Windows-Deployment-Builder.json')!.data)) as { schemaVersion: number; accounts: { personName: string } };
-  expect(reusable.schemaVersion).toBe(12);
+  expect(reusable.schemaVersion).toBe(13);
   expect(reusable.accounts.personName).toBe('Sam');
   const manifest = JSON.parse(new TextDecoder().decode(entries.find((e) => e.path === 'WindowsDeployment/deployment-manifest.json')!.data)) as { files: { path: string; sha256: string }[] };
   for (const f of manifest.files) {

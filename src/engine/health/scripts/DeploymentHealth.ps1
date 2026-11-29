@@ -1998,6 +1998,22 @@ function Test-WdhDrivers {
         $tools = @(@(ConvertTo-WdhList $report['optionalApplications']) | ForEach-Object { [string] $_['name'] } | Where-Object { $_ })
         if ($tools.Count) { Add-WdhFinding $C 'drivers.vendorReview' 'drivers' 'Vendor driver review' 'Info' 'Informational' 'Optional' "Vendor driver review recommended: $($tools -join ', '). These tools have not scanned this computer; the deployment never runs them." 'drivers.json optionalApplications' 'reports\drivers.json' 'Optionally run the vendor tool with the customer. A working driver does not need replacing.' -Required $false | Out-Null }
     }
+    # Schema 13: display scaling after the graphics drivers (what the deployment measured and set; read-only).
+    if ($cfg -is [hashtable] -and $cfg.ContainsKey('displayScaling') -and $cfg['displayScaling']) { Test-WdhDisplayScaling $C }
+}
+
+function Test-WdhDisplayScaling {
+    param($C)
+    $r = Read-WdhSource $C 'display' 'reports\display-scaling.json'
+    $d = $r.Data
+    if ($r.Source.state -ne 'ok' -or -not $d) {
+        Add-WdhFinding $C 'drivers.displayScaling' 'drivers' 'Display scaling' 'Info' 'Informational' 'Scaling set after the graphics drivers' $(if ($r.Source.state -eq 'corrupt') { 'display-scaling.json is damaged' } else { 'Not recorded (the deployment has not reached its end yet)' }) 'reports\display-scaling.json' 'reports\display-scaling.json' 'Check Settings > System > Display > Scale.' -Required $false | Out-Null
+        return
+    }
+    $screens = @(ConvertTo-WdhList $d['displays'] | Where-Object { $_ } | ForEach-Object { "$($_['width'])x$($_['height'])$(if ($_['diagonalInches']) { " $($_['diagonalInches']) in" }) -> $(if ($null -ne $_['percent']) { "$($_['percent'])%" } else { 'unknown' })" })
+    $observed = "$([string] $d['status']): $([string] $d['message'])$(if ($screens.Count) { " Displays: $($screens -join '; ')." })"
+    $status = switch ([string] $d['status']) { 'Applied' { 'Pass' } 'AlreadySet' { 'Pass' } 'KeptWindowsRecommendation' { 'Info' } default { 'Warning' } }
+    Add-WdhFinding $C 'drivers.displayScaling' 'drivers' 'Display scaling' $status $(if ($status -eq 'Warning') { 'Warning' } else { 'Informational' }) $(if ($d['percent']) { "$($d['percent'])% (custom scaling, next sign-in)" } else { 'Scaling suited to each display' }) $observed 'WMI root\wmi (EDID) and the deployment user''s LogPixels, recorded at the end of the deployment' 'reports\display-scaling.json' $(if ($status -eq 'Warning') { [string] $d['followUp'] } else { '' }) -Required $false -TechnicianRequired ($status -eq 'Warning') | Out-Null
 }
 
 # ------------------------------------------------------------------------------------------------

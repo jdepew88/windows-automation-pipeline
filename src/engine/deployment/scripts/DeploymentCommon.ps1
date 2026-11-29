@@ -680,6 +680,8 @@ function Get-WddStageSnapshot {
         # Phase 5: the user-context stage runs only while its user is signed in; say so when it has
         # not checked in for a long time instead of looking busy.
         $seen = ConvertTo-WddDate $o.updatedUtc
+        # Application engine 1.7.0: a heartbeat while an installer runs counts as the engine running.
+        if ($status -is [hashtable] -and $status.ContainsKey('heartbeatUtc')) { $hb = ConvertTo-WddDate $status['heartbeatUtc']; if ($hb -and (-not $seen -or $hb -gt $seen)) { $seen = $hb } }
         $limit = [int] $State.stalledAfterMinutes
         if ($Stage.context -eq 'user' -and $limit -gt 0 -and $age -ge $limit -and (-not $seen -or ((Get-WddNow) - $seen).TotalMinutes -ge $limit)) {
             $who = $(if ($launch.ContainsKey('user') -and $launch.user) { [string] $launch.user } else { 'the user who started the deployment' })
@@ -730,6 +732,13 @@ function Set-WddStageNarrative {
         if ($Status.ContainsKey('current') -and $Status['current']) { $O.current = [string] $Status['current'] }
         if ($Status.ContainsKey('lastError') -and $Status['lastError']) { $O.lastError = [string] $Status['lastError']; $O.lastErrorUtc = $Status['lastErrorUtc'] }
         if ($Status.ContainsKey('lastFailure') -and $Status['lastFailure'] -is [hashtable]) { $O.lastError = [string] $Status['lastFailure']['message']; $O.lastErrorUtc = $Status['lastFailure']['atUtc'] }
+        # Application engine 1.7.0: counts that add up, the running installer's start and time limit,
+        # and a heartbeat every minute while it runs (evidence that the engine is alive and waiting).
+        if ($Status.ContainsKey('breakdown') -and $Status['breakdown'] -is [hashtable]) { $O.counts['breakdown'] = $Status['breakdown'] }
+        foreach ($k in 'currentStartedUtc', 'currentTimeoutUtc', 'heartbeatUtc', 'workerPid') { if ($Status.ContainsKey($k) -and $Status[$k]) { $O.counts[$k] = $Status[$k] } }
+        $hb = $(if ($Status.ContainsKey('heartbeatUtc')) { ConvertTo-WddDate $Status['heartbeatUtc'] } else { $null })
+        $up = ConvertTo-WddDate $Status['updatedUtc']
+        if ($hb -and (-not $up -or $hb -gt $up)) { $O.lastActivityUtc = $Status['heartbeatUtc'] }
     }
     switch ($O.state) {
         'Final' {
@@ -764,6 +773,10 @@ function Set-WddStageNarrative {
     } else {
         $O.condition = 'active'
         $O.activity = "$(if ($O.detail) { $O.detail } else { $phase })$(if ($O.detail -notmatch '\.$') { '.' }) Last activity: $(Format-WddAge $O.lastActivityUtc)."
+        # Application engine 1.7.0: the installer that runs now, since when, and its time limit.
+        if ($phase -eq 'Installing' -and $O.counts.Contains('currentStartedUtc') -and $O.counts['currentStartedUtc']) {
+            $O.activity = "Installing $($O.current) (started $(Format-WddAge $O.counts['currentStartedUtc'])$(if ($O.counts.Contains('currentTimeoutUtc') -and (ConvertTo-WddDate $O.counts['currentTimeoutUtc'])) { "; the engine stops it at $((ConvertTo-WddDate $O.counts['currentTimeoutUtc']).ToLocalTime().ToString('HH:mm')) if it has not finished" })). Engine last checked in: $(Format-WddAge $O.lastActivityUtc)."
+        }
     }
     # No progress for longer than the limit. Never while Windows Update is still servicing.
     $max = $(if ($phase -in $script:LongPhases -and $Stage.id -eq 'windowsUpdate') { $long } else { $limit })

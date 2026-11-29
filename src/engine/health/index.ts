@@ -209,7 +209,8 @@ export function healthConfig(p: Profile) {
           adapters: restore.settings.filter((s) => s.enabled && adapterById(s.adapterId)).map((s) => ({ id: s.adapterId, name: adapterById(s.adapterId)!.name })),
         }
       : { required: false, backupId: '', folderName: '', adapters: [] },
-    drivers: { enabled: driversActive(p), useWindowsUpdate: p.drivers.useWindowsUpdate, reportUnresolved: p.drivers.reportUnresolved },
+    // Schema 13: displayScaling only when the deployment sets it, so other health plans keep their shape.
+    drivers: { enabled: driversActive(p), useWindowsUpdate: p.drivers.useWindowsUpdate, reportUnresolved: p.drivers.reportUnresolved, ...(p.display.optimizeScaling ? { displayScaling: true } : {}) },
     security: {
       uac: { level: p.security.uacLevel, ...UAC_EXPECTED[p.security.uacLevel] },
       smartScreenExpected: !p.security.disableSmartScreen,

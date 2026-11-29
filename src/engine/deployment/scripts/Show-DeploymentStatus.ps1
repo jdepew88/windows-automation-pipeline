@@ -109,6 +109,12 @@ function Format-WddStatus {
         if ($st.id -eq 'applications') {
             if ($st.current) { $l.Add("  installing now: $($st.current) (progress unavailable: WinGet does not report it)") }
             if ($null -ne $st.total -and [int] $st.total -gt 0) { $l.Add("  applications: $($st.done) of $($st.total) done, $([int] $st.total - [int] $st.done) remaining$(if ($st.Contains('counts') -and $st.counts.Contains('failed') -and [int] $st.counts.failed) { ", $($st.counts.failed) failed" })") }
+            # Application engine 1.7.0: the groups add up to the number of applications.
+            if ($st.Contains('counts') -and $st.counts.Contains('breakdown') -and $st.counts['breakdown'] -is [System.Collections.IDictionary]) {
+                $b = $st.counts['breakdown']
+                $parts = @(foreach ($k in @(@('installed', 'verified'), @('installing', 'installing'), @('pending', 'pending'), @('waitingDependency', 'waiting for another stage'), @('pendingRestart', 'after a restart'), @('unverified', 'not verified yet'), @('skipped', 'skipped'), @('failed', 'failed'), @('needsPerson', 'need a person'))) { if ($b.Contains($k[0]) -and [int] $b[$k[0]]) { "$([int] $b[$k[0]]) $($k[1])" } })
+                if ($parts.Count) { $l.Add("  $($parts -join ', ')") }
+            }
         }
         if ($st.Contains('lastError') -and $st.lastError -and $st.state -ne 'Final') { $l.Add("  last problem ($(Format-WddAge $st.lastErrorUtc)): $($st.lastError)") }
         if ($st.reboots) { $l.Add("  restarts so far: $($st.reboots)") }

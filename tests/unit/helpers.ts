@@ -23,7 +23,7 @@ export function noApps(p: Profile): void {
 }
 
 /**
- * Schema 12 changed these owner defaults (Owner-default (3)). Tests that reproduce answer files of
+ * Schema 12 changed these owner defaults (Owner-default (3)); schema 13 removes Get Help too. Tests that reproduce answer files of
  * earlier milestones set the earlier values, as they already do for the Phase 9 driver default.
  */
 export function preSchema12Defaults(p: Profile): void {
@@ -34,7 +34,7 @@ export function preSchema12Defaults(p: Profile): void {
   p.taskbar.icons = 'default';
   Object.assign(p.start, { pinsMode: 'default', hideRecommendations: false });
   Object.assign(p.bloatware, {
-    BingSearch: 'untouched', Camera: 'keep', Clock: 'keep', Copilot: 'untouched', Cortana: 'untouched', MailCalendar: 'keep', Office365: 'untouched',
+    BingSearch: 'untouched', Camera: 'keep', Clock: 'keep', Copilot: 'untouched', Cortana: 'untouched', GetHelp: 'keep', MailCalendar: 'keep', Office365: 'untouched',
     Outlook: 'untouched', RdpClient: 'untouched', Recall: 'untouched', Solitaire: 'keep', StickyNotes: 'keep', ToDo: 'keep', WindowsMediaPlayer: 'untouched', ZuneMusic: 'keep',
   });
 }

@@ -195,6 +195,7 @@ function Get-WddMonitorStatus {
     $now = (Get-WddNow).ToString('o')
     $m = [ordered]@{ format = $script:MonitorFormat; version = 1; serverTimeUtc = $now; refreshSeconds = $Settings.refreshSeconds
                      computerName = Protect-WddText $env:COMPUTERNAME 64; deploymentId = [string] $Manifest.packageId; status = 'waiting'; statusText = ''
+                     deviceType = $(if ($Manifest.ContainsKey('windows') -and $Manifest.windows -is [hashtable] -and $Manifest.windows.ContainsKey('deviceType')) { Protect-WddText ([string] $Manifest.windows.deviceType) 20 } else { '' })
                      overall = ''; startedUtc = $null; completedUtc = $null; lastActivityUtc = $null; restartPending = $false
                      windowsUpdate = $null; applications = $null; drivers = $null; attention = @(); activity = @(); final = $null }
     $read = Read-WddDeploymentState $Paths
@@ -235,7 +236,13 @@ function Get-WddMonitorStatus {
         $selected = Get-WddNumber $s.counts 'selected'
         $installed = Get-WddNumber $s.counts 'installed'
         $failed = Get-WddNumber $s.counts 'failed'
-        if ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['counts'] -is [hashtable]) {
+        if ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['breakdown'] -is [hashtable]) {
+            # Engine 1.7.0 result: the same groups as during the run.
+            $src = $s.result['breakdown']
+            $bd = [ordered]@{}
+            foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
+        } elseif ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['counts'] -is [hashtable]) {
+            # Older engines: derived from the result counts.
             $c = $s.result['counts']
             $selected = [int] $c['total'] - [int] $c['skippedByUser']; $installed = [int] $c['succeeded'] + [int] $c['alreadyInstalled']; $failed = [int] $c['failed'] + [int] $c['unavailable']
             $a.needsPerson = [int] $c['requiresInteraction']
@@ -243,6 +250,24 @@ function Get-WddMonitorStatus {
         $a.selected = $selected; $a.installed = $installed; $a.failed = $failed
         $a.remaining = $(if ($null -ne $s.total -and $null -ne $s.done -and $s.state -ne 'Final') { [Math]::Max(0, [int] $s.total - [int] $s.done) } elseif ($s.state -eq 'Final') { 0 } else { $null })
         $a.current = Protect-WddText $(if ([string] $s.status -eq 'Installing') { $s.current } else { '' })
+        # Application engine 1.7.0: every application in one group (the groups add up to the total),
+        # when the running installer started, and the engine's last heartbeat. Numbers and times only.
+        $bd = $null
+        if ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['counts'] -is [hashtable]) {
+            $c = $s.result['counts']
+            $n = { param($k) [int] $(if ($c.ContainsKey($k) -and $null -ne $c[$k]) { $c[$k] } else { 0 }) }
+            $bd = [ordered]@{ total = (& $n 'total'); installed = (& $n 'succeeded') + (& $n 'alreadyInstalled'); installing = 0; pending = (& $n 'pending'); waitingDependency = 0
+                              pendingRestart = (& $n 'requiresRestart'); unverified = (& $n 'verificationPending') + (& $n 'verificationFailed'); skipped = (& $n 'skipped') + (& $n 'skippedByUser')
+                              failed = (& $n 'failed') + (& $n 'unavailable'); needsPerson = (& $n 'requiresInteraction') }
+        } elseif ($s.counts.Contains('breakdown') -and $s.counts['breakdown'] -is [hashtable]) {
+            $src = $s.counts['breakdown']
+            $bd = [ordered]@{}
+            foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
+        }
+        $a.breakdown = $bd
+        $a.currentStartedUtc = $(if ($a.current -and $s.counts.Contains('currentStartedUtc')) { [string] $s.counts['currentStartedUtc'] } else { $null })
+        $a.currentTimeoutUtc = $(if ($a.current -and $s.counts.Contains('currentTimeoutUtc')) { [string] $s.counts['currentTimeoutUtc'] } else { $null })
+        $a.heartbeatUtc = $(if ($s.counts.Contains('heartbeatUtc')) { [string] $s.counts['heartbeatUtc'] } else { $null })
         # WinGet does not report download progress to a redirected process: shown as unavailable.
         $a.progress = 'unavailable'; $a.percent = $null; $a.bytesPerSecond = $null
         $m.applications = $a
@@ -483,6 +508,7 @@ $script:DashboardHtml = @'
     <div class="row"><span id="badge" class="badge">Connecting</span><span id="statusText">Connecting to the deployment monitor...</span></div>
     <dl class="facts">
       <dt>Computer</dt><dd id="computer">-</dd>
+      <dt>Device type</dt><dd id="deviceType">-</dd>
       <dt>Deployment</dt><dd id="deployment">-</dd>
       <dt>Last activity</dt><dd id="lastActivity">-</dd>
       <dt>Last contact with the monitor</dt><dd id="lastContact">-</dd>
@@ -564,6 +590,7 @@ $script:DashboardJs = @'
     document.title = (LABEL[s.status] || s.status) + ' - ' + (s.computerName || 'Deployment');
     badge(s.status, s.statusText || '');
     $('computer').textContent = s.computerName || '-';
+    $('deviceType').textContent = ({ desktop: 'Desktop', laptop: 'Laptop', tablet: 'Tablet / 2-in-1' })[s.deviceType] || '-';
     $('deployment').textContent = s.deploymentId || '-';
     $('lastActivity').textContent = when(s.lastActivityUtc);
     var at = $('attention'); clear(at); (s.attention || []).forEach(function (a) { at.appendChild(el('li', null, a)); });
@@ -583,9 +610,16 @@ $script:DashboardJs = @'
     var ap = $('apps'); clear(ap);
     if (s.applications) {
       var a = s.applications;
-      if (a.current) { text(ap, 'Installing ' + a.current + ' - progress unavailable'); }
+      if (a.current) { text(ap, 'Installing ' + a.current + (a.currentStartedUtc ? ' since ' + when(a.currentStartedUtc) : '') + ' - progress unavailable'); }
       text(ap, a.activity);
-      kv(ap, [['Selected', a.selected], ['Installed', a.installed], ['Remaining', a.remaining], ['Failed', a.failed], ['Need a person', a.needsPerson]]);
+      var b = a.breakdown;
+      if (b) {
+        kv(ap, [['Selected', a.selected], ['Installed (verified)', b.installed], ['Installing', b.installing], ['Pending', b.pending], ['Waiting for another stage', b.waitingDependency],
+                ['After a restart', b.pendingRestart], ['Installed, not verified yet', b.unverified], ['Skipped', b.skipped], ['Failed', b.failed], ['Need a person', b.needsPerson],
+                ['Engine last checked in', a.heartbeatUtc ? when(a.heartbeatUtc) : '']]);
+      } else {
+        kv(ap, [['Selected', a.selected], ['Installed', a.installed], ['Remaining', a.remaining], ['Failed', a.failed], ['Need a person', a.needsPerson]]);
+      }
       if (a.lastError) { text(ap, a.lastError, 'error'); }
     } else { text(ap, 'Not part of this deployment.'); }
 

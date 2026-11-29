@@ -238,6 +238,7 @@ $selectors = @(
 	'Microsoft.Copilot';
 	'Microsoft.549981C3F5F10';
 	'Microsoft.WindowsFeedbackHub';
+	'Microsoft.GetHelp';
 	'Microsoft.Getstarted';
 	'Microsoft.WindowsMaps';
 	'Microsoft.MixedReality.Portal';
@@ -6884,7 +6885,10 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.6.0'
+$script:EngineVersion = '1.7.0'
+# Engine 1.7.0: the installer running now (name, start, time limit) and the last status written for it (heartbeat).
+$script:WdaCurrent = $null
+$script:WdaLastStatus = $null
 $script:StateVersion = 3
 $script:EventSource = 'WindowsDeploymentBuilder'
 $script:LogFile = $null
@@ -7118,6 +7122,58 @@ function Limit-WdaLogSize {
     }
 }
 
+&lt;#
+    Engine 1.7.0: every application in exactly one group, so the counts always add up (operations
+    that restore settings are not applications and are left out):
+      installed          installed and verified
+      installing         the installer is running now
+      pending            not started yet, or waiting before a retry
+      waitingDependency  waiting for another stage or package (waitingFor)
+      pendingRestart     installed, takes effect after a restart or sign-in
+      unverified         the installer reported success; verification is pending or did not confirm it
+      skipped            deselected or not applicable
+      failed             failed or not available
+      needsPerson        needs a person (manual or interactive installer)
+#&gt;
+function Get-WdaBreakdown {
+    param([hashtable] $State)
+    $b = [ordered]@{ total = 0; installed = 0; installing = 0; pending = 0; waitingDependency = 0; pendingRestart = 0; unverified = 0; skipped = 0; failed = 0; needsPerson = 0 }
+    if (-not $State -or -not $State.ContainsKey('packages') -or -not $State.packages) { return $b }
+    foreach ($e in @($State.packages.Values)) {
+        if ($e -isnot [System.Collections.IDictionary]) { continue }
+        if ([string] $e['operationId'] -like 'settings:*') { continue }
+        $b.total++
+        $st = [string] $e['status']
+        if ($st -eq 'Installing') { $b.installing++ }
+        elseif ($st -in 'Skipped', 'SkippedByUser') { $b.skipped++ }
+        elseif ($st -in 'Failed', 'Unavailable') { $b.failed++ }
+        elseif ($st -eq 'RequiresInteraction') { $b.needsPerson++ }
+        elseif ($st -eq 'RequiresRestart') { $b.pendingRestart++ }
+        elseif ($st -in 'Succeeded', 'AlreadyInstalled') {
+            $out = Get-WdaOutcome $e
+            if ($out -eq 'InstalledVerified') { $b.installed++ }
+            elseif ($out -eq 'RestartOrSignInRequired') { $b.pendingRestart++ }
+            else { $b.unverified++ }
+        }
+        elseif ($e.Contains('waitingFor') -and $e['waitingFor']) { $b.waitingDependency++ }
+        else { $b.pending++ }
+    }
+    return $b
+}
+
+&lt;#
+    Engine 1.7.0: while an installer runs, the status file gets a heartbeat every minute (the engine
+    is alive and waiting for that installer), so the monitor can tell a slow installer from a stopped
+    engine. Never throws.
+#&gt;
+function Update-WdaHeartbeat {
+    if (-not $script:StatusFile -or -not $script:WdaLastStatus) { return }
+    try {
+        $script:WdaLastStatus.heartbeatUtc = (Get-WdaNow).ToString('o')
+        Write-WdaJson $script:StatusFile $script:WdaLastStatus
+    } catch { }
+}
+
 function Set-WdaStatus {
     param([string] $Phase, [string] $Detail = '', [hashtable] $State)
     if (-not $script:StatusFile) { return }
@@ -7142,8 +7198,16 @@ function Set-WdaStatus {
         $o.selected = @($State.packages.Values | Where-Object { $_.status -ne 'SkippedByUser' }).Count
         if ($State.ContainsKey('lastFailure') -and $State.lastFailure) { $o.lastFailure = $State.lastFailure }
     }
-    if ($Phase -eq 'Installing' -and $Detail) { $o.current = $Detail }
+    if ($State) { $o.breakdown = Get-WdaBreakdown $State }
+    if ($Phase -eq 'Installing' -and $Detail) {
+        $o.current = $Detail
+        # Engine 1.7.0: when this installer started, and its time limit (the engine stops it then).
+        if ($script:WdaCurrent -and $script:WdaCurrent.name -eq $Detail) { $o.currentStartedUtc = $script:WdaCurrent.startedUtc; $o.currentTimeoutUtc = $script:WdaCurrent.timeoutUtc }
+        $o.workerPid = $PID
+        $o.heartbeatUtc = $o.updatedUtc
+    }
     $o.progress = 'unavailable'
+    $script:WdaLastStatus = $(if ($Phase -eq 'Installing' -and $Detail) { $o } else { $null })
     try { Write-WdaJson $script:StatusFile $o } catch { Write-WdaLog "Could not write status: $($_.Exception.Message)" 'WARN' }
 }
 
@@ -7431,7 +7495,13 @@ function Invoke-WdaWinGet {
     $proc = [System.Diagnostics.Process]::Start($psi)
     $stdout = $proc.StandardOutput.ReadToEndAsync()
     $stderr = $proc.StandardError.ReadToEndAsync()
-    $timedOut = -not $proc.WaitForExit([int] [Math]::Min([int]::MaxValue, $TimeoutMinutes * 60000))
+    # Engine 1.7.0: wait in one-minute steps with a heartbeat in between (same time limit).
+    $deadline = [DateTime]::UtcNow.AddMinutes($TimeoutMinutes)
+    $timedOut = $false
+    while (-not $proc.WaitForExit(60000)) {
+        Update-WdaHeartbeat
+        if ([DateTime]::UtcNow -ge $deadline) { $timedOut = $true; break }
+    }
     if ($timedOut) { try { $proc.Kill() } catch { } }
     $proc.WaitForExit()
     $text = ($stdout.Result + $stderr.Result) -replace '[\\u2580-\\u259F\\u2800-\\u28FF]', '' -replace "(?m)^\\s*[-\\\\|/]\\s*$", ''
@@ -8752,6 +8822,8 @@ function Complete-Wda {
         reboots            = $State.reboots
         bootstrap          = [ordered]@{ status = $(if ($b) { $b.status } else { 'NotRun' }); method = $(if ($b) { $b.method } else { '' }); winGetVersion = $(if ($b) { $b.version } else { '' }); message = $(if ($b) { $b.message } else { '' }) }
         counts             = Get-WdaCounts $State
+        # Engine 1.7.0: the same groups the status showed while the stage ran (the monitor's final view).
+        breakdown          = Get-WdaBreakdown $State
         packages           = $packages
         additionalSoftware = $additional
         followUp           = $followUp
@@ -9280,6 +9352,7 @@ function Invoke-WdaQueue {
                 $e.interrupted = $false; $e.waitingFor = ''; $e.nextAttemptUtc = $null
                 Set-WdaPackage $e 'Installing' "Attempt $($e.attempts)."
                 Save-WdaState $State $Paths
+                $script:WdaCurrent = @{ name = [string] $p.name; startedUtc = (Get-WdaNow).ToString('o'); timeoutUtc = (Get-WdaNow).AddMinutes([int] $Config.packageTimeoutMinutes).ToString('o') }
                 Set-WdaStatus 'Installing' $p.name $State
                 $started = Get-WdaNow
                 # Engine 1.5.0: the retry after a hash mismatch starts from a freshly updated source.
@@ -9297,6 +9370,7 @@ function Invoke-WdaQueue {
                 }
                 Write-WdaLog ("  installing {0} ({1}:{2}) attempt {3}/{4}" -f $p.name, $p.source, $p.packageIdentifier, $e.attempts, $policy.maxAttempts)
                 $r = Install-WdaPackage $p ([int] $Config.packageTimeoutMinutes) $log
+                $script:WdaLastStatus = $null
                 if ($r.TimedOut -and $p.interaction -eq 'mayPrompt') {
                     # An installer known to prompt that is still running after the timeout is most
                     # likely waiting for a person: another full timeout would not help.
@@ -9308,8 +9382,10 @@ function Invoke-WdaQueue {
                 if ($m.Class -eq 'Elevation' -and $Config.userContextFallback -and -not ($e.ContainsKey('userContextTried') -and $e.userContextTried)) {
                     $e.userContextTried = $true
                     Write-WdaLog "  $($p.name): the installer refuses administrator rights; running it once as $((Get-WdaContext).User) without elevation."
+                    $script:WdaCurrent = @{ name = "$($p.name) (without administrator rights)"; startedUtc = (Get-WdaNow).ToString('o'); timeoutUtc = (Get-WdaNow).AddMinutes([int] $Config.packageTimeoutMinutes).ToString('o') }
                     Set-WdaStatus 'Installing' "$($p.name) (without administrator rights)" $State
                     $r2 = Install-WdaPackageAsUser $p ([int] $Config.packageTimeoutMinutes) $log
+                    $script:WdaLastStatus = $null
                     $e.installContext = 'user (not elevated)'
                     if ($r2.Error) {
                         $m = @{ Status = 'RequiresInteraction'; Retry = $false; Restart = 'none'; Message = "The installer refuses administrator rights, and running it without them failed ($($r2.Error)). Install it from a normal (non-administrator) session: winget install --id $($p.packageIdentifier) --exact."; Code = $m.Code; Class = 'Elevation' }
@@ -10369,7 +10445,7 @@ exit 1
 		<File path="C:\\Windows\\Setup\\Scripts\\Applications\\applications-config.json">
 {
   "schemaVersion": 1,
-  "engineVersion": "1.6.0",
+  "engineVersion": "1.7.0",
   "dataRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder",
   "taskPath": "\\\\WindowsDeploymentBuilder\\\\",
   "taskName": "Applications",
@@ -11287,6 +11363,8 @@ function Get-WddStageSnapshot {
         # Phase 5: the user-context stage runs only while its user is signed in; say so when it has
         # not checked in for a long time instead of looking busy.
         $seen = ConvertTo-WddDate $o.updatedUtc
+        # Application engine 1.7.0: a heartbeat while an installer runs counts as the engine running.
+        if ($status -is [hashtable] -and $status.ContainsKey('heartbeatUtc')) { $hb = ConvertTo-WddDate $status['heartbeatUtc']; if ($hb -and (-not $seen -or $hb -gt $seen)) { $seen = $hb } }
         $limit = [int] $State.stalledAfterMinutes
         if ($Stage.context -eq 'user' -and $limit -gt 0 -and $age -ge $limit -and (-not $seen -or ((Get-WddNow) - $seen).TotalMinutes -ge $limit)) {
             $who = $(if ($launch.ContainsKey('user') -and $launch.user) { [string] $launch.user } else { 'the user who started the deployment' })
@@ -11337,6 +11415,13 @@ function Set-WddStageNarrative {
         if ($Status.ContainsKey('current') -and $Status['current']) { $O.current = [string] $Status['current'] }
         if ($Status.ContainsKey('lastError') -and $Status['lastError']) { $O.lastError = [string] $Status['lastError']; $O.lastErrorUtc = $Status['lastErrorUtc'] }
         if ($Status.ContainsKey('lastFailure') -and $Status['lastFailure'] -is [hashtable]) { $O.lastError = [string] $Status['lastFailure']['message']; $O.lastErrorUtc = $Status['lastFailure']['atUtc'] }
+        # Application engine 1.7.0: counts that add up, the running installer's start and time limit,
+        # and a heartbeat every minute while it runs (evidence that the engine is alive and waiting).
+        if ($Status.ContainsKey('breakdown') -and $Status['breakdown'] -is [hashtable]) { $O.counts['breakdown'] = $Status['breakdown'] }
+        foreach ($k in 'currentStartedUtc', 'currentTimeoutUtc', 'heartbeatUtc', 'workerPid') { if ($Status.ContainsKey($k) -and $Status[$k]) { $O.counts[$k] = $Status[$k] } }
+        $hb = $(if ($Status.ContainsKey('heartbeatUtc')) { ConvertTo-WddDate $Status['heartbeatUtc'] } else { $null })
+        $up = ConvertTo-WddDate $Status['updatedUtc']
+        if ($hb -and (-not $up -or $hb -gt $up)) { $O.lastActivityUtc = $Status['heartbeatUtc'] }
     }
     switch ($O.state) {
         'Final' {
@@ -11371,6 +11456,10 @@ function Set-WddStageNarrative {
     } else {
         $O.condition = 'active'
         $O.activity = "$(if ($O.detail) { $O.detail } else { $phase })$(if ($O.detail -notmatch '\\.$') { '.' }) Last activity: $(Format-WddAge $O.lastActivityUtc)."
+        # Application engine 1.7.0: the installer that runs now, since when, and its time limit.
+        if ($phase -eq 'Installing' -and $O.counts.Contains('currentStartedUtc') -and $O.counts['currentStartedUtc']) {
+            $O.activity = "Installing $($O.current) (started $(Format-WddAge $O.counts['currentStartedUtc'])$(if ($O.counts.Contains('currentTimeoutUtc') -and (ConvertTo-WddDate $O.counts['currentTimeoutUtc'])) { "; the engine stops it at $((ConvertTo-WddDate $O.counts['currentTimeoutUtc']).ToLocalTime().ToString('HH:mm')) if it has not finished" })). Engine last checked in: $(Format-WddAge $O.lastActivityUtc)."
+        }
     }
     # No progress for longer than the limit. Never while Windows Update is still servicing.
     $max = $(if ($phase -in $script:LongPhases -and $Stage.id -eq 'windowsUpdate') { $long } else { $limit })
@@ -11954,6 +12043,8 @@ function Enable-WdpPreventSleep {
         $check = Get-WdpActiveScheme
         $new.verification = [ordered]@{ checkedUtc = (Get-WddNow).ToString('o'); activeScheme = $check.guid; expected = $tempGuid; ok = ($check.guid -eq $tempGuid) }
         if ($check.guid -ne $tempGuid) { throw "the temporary plan is not active after switching (active: $($check.name) $($check.guid))" }
+        # A temporary plan of an interrupted earlier run that was still active is no longer needed.
+        if ($oldTemp -and $oldTemp -ne $tempGuid -and $schemes -contains $oldTemp) { try { [void] (Invoke-WdpPowerCfg @('/delete', $oldTemp)); Add-WdpHistory $new "Removed the temporary plan of an interrupted run ($oldTemp)." } catch { } }
         $new.status = 'Active'; $new.activatedUtc = (Get-WddNow).ToString('o')
         Add-WdpHistory $new 'On: automatic sleep and hibernation are off while the deployment runs.'
         Save-WdpRecord $Paths 'Power' $new
@@ -12182,8 +12273,19 @@ function Get-WdpGuardVerdict {
     if (-not $state) { return &amp; $v 'Orphaned' 'there is no deployment state' }
     $status = [string] $state['status']
     if ($status -in 'Completed', 'IntegrityFailed', 'StagingFailed') { return &amp; $v 'Terminal' "the deployment has ended ($status)" }
-    $since = @(@($(if ($p) { $p['activatedUtc'] }), $(if ($p) { $p['requestedUtc'] }), $(if ($a) { $a['activatedUtc'] })) | ForEach-Object { ConvertTo-WddDate $_ } | Where-Object { $_ } | Sort-Object | Select-Object -First 1)
-    $maxAge = (Get-WdpDeadlineHours $Manifest) + $lim.maxAgeExtraHours
+    # Age of the temporary settings, measured from the latest (re)start of this deployment: only records
+    # still pending count, and a deployment reopened by the recovery tool or Resume-Deployment (which set
+    # a new deadline) starts a new window, so a long-finished first run never makes a reopened one look orphaned.
+    $deadlineH = Get-WdpDeadlineHours $Manifest
+    $pending = @()
+    if ($p -and [string] $p['status'] -in 'Active', 'Activating', 'RestoreFailed') { $pending += @($p['activatedUtc'], $p['requestedUtc']) }
+    if ($a -and [string] $a['status'] -in 'Active', 'Failed') { $pending += @($a['activatedUtc']) }
+    # A reopen sets deadline = now + the deployment's limit, so its window start is never in the future; a
+    # deadline pushed further out by other means does not count (the absolute age bound still applies).
+    $windowStart = $(if (ConvertTo-WddDate $state['deadlineUtc']) { (ConvertTo-WddDate $state['deadlineUtc']).AddHours(-$deadlineH) } else { $null })
+    if ($windowStart -and $windowStart -gt $now.AddMinutes(5)) { $windowStart = $null }
+    $since = @(@($pending + @($windowStart)) | ForEach-Object { if ($_ -is [datetime]) { $_ } else { ConvertTo-WddDate $_ } } | Where-Object { $_ } | Sort-Object -Descending | Select-Object -First 1)
+    $maxAge = $deadlineH + $lim.maxAgeExtraHours
     if ($since.Count -and ($now - $since[0]).TotalHours -ge $maxAge) { return &amp; $v 'Orphaned' "the temporary settings are older than $maxAge hours (the deployment's limit plus $($lim.maxAgeExtraHours) hours)" }
     $deadline = ConvertTo-WddDate $state['deadlineUtc']
     if ($deadline -and ($now - $deadline).TotalHours -ge $lim.deadlineMarginHours) { return &amp; $v 'Orphaned' "the deployment deadline ($($state['deadlineUtc'])) passed more than $($lim.deadlineMarginHours) hours ago without the deployment finishing" }
@@ -12668,16 +12770,26 @@ function Invoke-WddInitialize {
     $mutex = Enter-WddMutex 120
     if (-not $mutex) { Write-WddLog 'Another deployment process is running; nothing to do.' 'WARN'; return 'Busy' }
     try {
+        # Schema 12: when this deployment cannot run, its deployment-only automatic sign-in (from the
+        # answer file) is switched off now; otherwise Windows' own sign-in count would keep it on.
+        $autoLogonOff = {
+            param([string] $Why)
+            if ((Get-Command Get-WddOverrideRequest -ErrorAction SilentlyContinue) -and (Get-WddOverrideRequest $Manifest).AutoLogon) {
+                try { [void] (Enable-WdpAutoLogonRecord $Paths (Get-WddOverrideRequest $Manifest).AutoLogon $Why); [void] (Disable-WdpDeploymentAutoLogon $Paths "the deployment could not start ($Why)") } catch { Write-WddLog "Automatic sign-in: $($_.Exception.Message)" 'WARN' }
+            }
+        }
         $read = Read-WddDeploymentState $Paths
         if ($read.Source -eq 'corrupt') {
             # Never start over on top of a damaged state: that would launch stages a second time.
             Write-WddLog "The deployment state is damaged ($($read.Problem)); refusing to start over. Run DeploymentRecovery.ps1 -Action Resume." 'ERROR'
+            &amp; $autoLogonOff 'state damaged'
             return 'StateCorrupt'
         }
         $state = $read.State
         if ($state) {
             if ($state.packageId -ne $Manifest.packageId -and $state.status -notin 'Completed', 'StagingFailed') {
                 Write-WddLog "A different deployment ($($state.packageId)) is still in progress; refusing to start $($Manifest.packageId). Finish or reset it first (see recovery instructions)." 'ERROR'
+                &amp; $autoLogonOff 'another deployment in progress'
                 return 'AnotherDeploymentInProgress'
             }
             if ($state.packageId -eq $Manifest.packageId -and $state.status -eq 'Completed') {
@@ -12705,9 +12817,7 @@ function Invoke-WddInitialize {
                 Write-WddEvent 3002 "Deployment not started: $($staged.Message) See $($Paths.Log)." 'Error'
                 # Schema 12: the deployment never starts, so the deployment-only automatic sign-in of the
                 # answer file is switched off now (otherwise Windows' own sign-in count would keep it on).
-                if ((Get-Command Get-WddOverrideRequest -ErrorAction SilentlyContinue) -and (Get-WddOverrideRequest $Manifest).AutoLogon) {
-                    try { [void] (Enable-WdpAutoLogonRecord $Paths (Get-WddOverrideRequest $Manifest).AutoLogon 'staging failed'); [void] (Disable-WdpDeploymentAutoLogon $Paths 'the deployment could not start (staging failed)') } catch { Write-WddLog "Automatic sign-in: $($_.Exception.Message)" 'WARN' }
-                }
+                &amp; $autoLogonOff 'staging failed'
                 return 'StagingFailed'
             }
             Set-WddAcl $Paths.Root
@@ -13472,6 +13582,12 @@ function Format-WddStatus {
         if ($st.id -eq 'applications') {
             if ($st.current) { $l.Add("  installing now: $($st.current) (progress unavailable: WinGet does not report it)") }
             if ($null -ne $st.total -and [int] $st.total -gt 0) { $l.Add("  applications: $($st.done) of $($st.total) done, $([int] $st.total - [int] $st.done) remaining$(if ($st.Contains('counts') -and $st.counts.Contains('failed') -and [int] $st.counts.failed) { ", $($st.counts.failed) failed" })") }
+            # Application engine 1.7.0: the groups add up to the number of applications.
+            if ($st.Contains('counts') -and $st.counts.Contains('breakdown') -and $st.counts['breakdown'] -is [System.Collections.IDictionary]) {
+                $b = $st.counts['breakdown']
+                $parts = @(foreach ($k in @(@('installed', 'verified'), @('installing', 'installing'), @('pending', 'pending'), @('waitingDependency', 'waiting for another stage'), @('pendingRestart', 'after a restart'), @('unverified', 'not verified yet'), @('skipped', 'skipped'), @('failed', 'failed'), @('needsPerson', 'need a person'))) { if ($b.Contains($k[0]) -and [int] $b[$k[0]]) { "$([int] $b[$k[0]]) $($k[1])" } })
+                if ($parts.Count) { $l.Add("  $($parts -join ', ')") }
+            }
         }
         if ($st.Contains('lastError') -and $st.lastError -and $st.state -ne 'Final') { $l.Add("  last problem ($(Format-WddAge $st.lastErrorUtc)): $($st.lastError)") }
         if ($st.reboots) { $l.Add("  restarts so far: $($st.reboots)") }
@@ -13721,6 +13837,10 @@ if ($script:ResumeMain) {
     undone whatever the result (DeploymentPower.ps1): the original power plan is made active again
     and the deployment-only automatic sign-in is switched off. The report says how (power,
     autoLogon) and lists a technician action when something could not be undone.
+
+    Schema 13: when the manifest has a display block, display scaling is set after the drivers and
+    the last restart (DisplayScaling.ps1), before the report; the report's "display" section says
+    what was measured and set, and anything a person should check is a remaining task.
 #&gt;
 [CmdletBinding()]
 param(
@@ -13743,6 +13863,9 @@ if (Test-Path -LiteralPath $script:HealthScript) { . $script:HealthScript -Mode 
 # Schema 12: the temporary deployment settings, undone when the deployment ends (functions only).
 $script:PowerScript = Join-Path $PSScriptRoot '..\\common\\DeploymentPower.ps1'
 if (Test-Path -LiteralPath $script:PowerScript) { . $script:PowerScript }
+# Schema 13: present when the deployment optimizes display scaling (functions only).
+$script:DisplayScript = Join-Path $PSScriptRoot '..\\common\\DisplayScaling.ps1'
+if (Test-Path -LiteralPath $script:DisplayScript) { . $script:DisplayScript }
 $script:HealthShortcut = "Windows Deployment $([char] 0x2014) Health Report"
 
 function Get-WddSystemInfo {
@@ -14045,6 +14168,9 @@ function New-WddReport {
     $overrides = Get-WddOverridesReport $Paths
     if ($overrides.power -and $overrides.power.technicianAction) { $remaining += "Power plan: $($overrides.power.message) $($overrides.power.technicianAction)" }
     if ($overrides.autoLogon -and [string] $overrides.autoLogon.status -ne 'Disabled' -and $overrides.autoLogon.technicianAction) { $remaining += "Automatic sign-in: $($overrides.autoLogon.message) $($overrides.autoLogon.technicianAction)" }
+    # Schema 13: display scaling (only when the deployment set it).
+    $display = $(if ($Snapshot -and $Snapshot.Contains('display') -and $Snapshot.display) { $Snapshot.display } else { $null })
+    if ($display -and [string] $display.status -in 'ManualFollowUp', 'Failed', 'Skipped') { $remaining += "Display scaling: $($display.message) $($display.followUp)".Trim() }
     $outcome = Get-WddDeploymentOutcome @{ status = 'Completed'; overall = $Overall; message = $Reason } $null
     $report = [ordered]@{
         format             = 'windows-deployment-builder/deployment-report'
@@ -14084,6 +14210,7 @@ function New-WddReport {
     if ($activationReport) { $report.activation = $activationReport; $report.logs['activation'] = $activationReport.log }
     if ($overrides.power) { $report.power = $overrides.power }
     if ($overrides.autoLogon) { $report.autoLogon = $overrides.autoLogon }
+    if ($display) { $report.display = $display }
     return $report
 }
 
@@ -14242,6 +14369,15 @@ function Format-WddReport {
         if ($al.technicianAction) { $l.Add("  ACTION  $($al.technicianAction)") }
         $l.Add('')
     }
+    # Schema 13: display scaling.
+    if ($Report.Contains('display') -and $Report.display) {
+        $ds = $Report.display
+        $l.Add('Display scaling (after the graphics drivers)')
+        $l.Add("  $($ds.status). $($ds.message)")
+        foreach ($d in @($ds.displays)) { $l.Add("  - $(if ($d.name) { $d.name } else { 'Display' }): $($d.width) x $($d.height)$(if ($d.diagonalInches) { ", $($d.diagonalInches) in" }) -&gt; $(if ($null -ne $d.percent) { "$($d.percent)%" } else { 'unknown' })") }
+        if ($ds.followUp) { $l.Add("  $($ds.followUp)") }
+        $l.Add('')
+    }
     $l.Add('Incomplete stages')
     if (@($Report.incompleteStages).Count) { foreach ($x in $Report.incompleteStages) { $l.Add("  - $x") } } else { $l.Add('  None.') }
     $l.Add('')
@@ -14315,6 +14451,10 @@ function Complete-WddDeployment {
         [void] (Restore-WddTemporaryOverrides $Paths $(if ($DeadlineReached -and -not $Snapshot.allFinal) { 'deployment ended at its deadline' } else { "deployment finished ($overall)" }))
         $pv = Get-WddPowerView $Paths
         if ($pv) { $Snapshot.power = $pv }
+    }
+    # Schema 13: display scaling after the drivers and the last restart (never fails the deployment).
+    if ($Manifest.ContainsKey('display') -and $Manifest.display -and (Get-Command Invoke-WddDisplayScaling -ErrorAction SilentlyContinue)) {
+        try { $Snapshot.display = Invoke-WddDisplayScaling $Manifest $Paths $State } catch { Write-WddLog "Display scaling could not run: $($_.Exception.Message)" 'WARN' }
     }
     $report = New-WddReport $Manifest $Paths $State $Snapshot $overall $reason
     Write-WddReport $report $Paths
@@ -14498,6 +14638,255 @@ function Step-WddUpdatePolicy {
     if (-not $final) { $r.note = 'Applied when the deployment ended; the initial Windows Update stage had not reported a final result.' }
     $State.updatePolicy = $r
     return $r
+}
+		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\scripts\\common\\DisplayScaling.ps1">
+#Requires -Version 5.1
+&lt;#
+.SYNOPSIS
+    Windows Deployment Builder - display scaling after the graphics drivers (schema 13).
+
+.DESCRIPTION
+    Dot-sourced by Complete-Deployment.ps1 (functions only). Runs once at the end of the deployment,
+    after Windows Update, the driver stage and their restarts, as SYSTEM:
+
+      1. Reads every active display (WMI root\\wmi): the native resolution (the EDID preferred mode,
+         WmiMonitorListedSupportedSourceModes) and the physical size (WmiMonitorBasicDisplayParams).
+         The graphics adapters (Win32_VideoController) show whether a display driver is installed.
+      2. Works out a value per display with the manifest's rules (display.resolutionRules and
+         display.densityRules, the same rules the website shows), or the fixed value.
+      3. One display, or displays that all get the same value above 100%: sets it for the deployment user with
+         Windows' documented custom scaling (HKCU\\Control Panel\\Desktop: LogPixels = 96 x percent /
+         100, Win8DpiScaling = 1). It takes effect at the next sign-in (only while that user is signed in: a hive is never loaded); Settings &gt; Display then
+         offers "Turn off custom scaling and sign out" to return to Windows' per-display choice.
+         100% switches nothing on (Windows' standard). Displays that need different values keep Windows' own per-display recommendation
+         (custom scaling would force one value on all of them), and so does a display that does not
+         report its native resolution, or a computer still using the basic display driver.
+      4. Writes &lt;dataRoot&gt;\\reports\\display-scaling.json and returns the summary for the report.
+
+    The resolution is never changed. Nothing is undocumented: no per-monitor DpiValue keys.
+    Every access to Windows goes through Get-WdscDisplays, Get-WdscVideoControllers and
+    Invoke-WdscUserRegistry, so the tests replace exactly those; with WDB_NO_SYSTEM_CHANGES set they
+    refuse to touch the real computer.
+#&gt;
+Set-StrictMode -Version 2.0
+
+$script:WdscVersion = '1.0.0'
+$script:WdscSteps = @(100, 125, 150, 175, 200, 225, 250, 300)
+$script:WdscDefaultResolutionRules = @(
+    @{ maxShortSide = 800; percent = 100 }, @{ maxShortSide = 1200; percent = 125 }, @{ maxShortSide = 1600; percent = 125 },
+    @{ maxShortSide = 2160; percent = 150 }, @{ maxShortSide = $null; percent = 200 })
+$script:WdscDefaultDensityRules = @{ lowDensityBelowPpi = 105; small1080pFromPpi = 160; small1440pFromPpi = 180; small4kFromPpi = 200 }
+
+# ------------------------------------------------------------------------------------------------
+# Adapters (the ONLY places that touch the computer; replaced by the tests)
+# ------------------------------------------------------------------------------------------------
+
+&lt;# Active displays: @( @{ id; name; width; height; widthCm; heightCm } ). Native = the EDID preferred mode. #&gt;
+function Get-WdscDisplays {
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Reading the displays refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    $basic = @(Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction Stop)
+    $modes = @(Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorListedSupportedSourceModes -ErrorAction SilentlyContinue)
+    $ids = @(Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue)
+    $list = @()
+    foreach ($b in $basic) {
+        if (-not $b.Active) { continue }
+        $inst = [string] $b.InstanceName
+        $m = @($modes | Where-Object { [string] $_.InstanceName -eq $inst } | Select-Object -First 1)
+        $w = 0; $h = 0
+        if ($m.Count -and $m[0].MonitorSourceModes) {
+            $all = @($m[0].MonitorSourceModes)
+            $i = [int] $m[0].PreferredMonitorSourceModeIndex
+            if ($i -ge 0 -and $i -lt $all.Count) { $w = [int] $all[$i].HorizontalActivePixels; $h = [int] $all[$i].VerticalActivePixels }
+        }
+        $id = @($ids | Where-Object { [string] $_.InstanceName -eq $inst } | Select-Object -First 1)
+        $name = ''
+        if ($id.Count -and $id[0].UserFriendlyName) { $name = (-join (@($id[0].UserFriendlyName) | Where-Object { $_ -gt 0 } | ForEach-Object { [char] $_ })).Trim() }
+        $list += , @{ id = $inst; name = $name; width = $w; height = $h; widthCm = [int] $b.MaxHorizontalImageSize; heightCm = [int] $b.MaxVerticalImageSize }
+    }
+    return , $list
+}
+
+&lt;# Graphics adapters: @( @{ name; pnpId; basic } ). basic = the Microsoft Basic Display Adapter (no vendor driver). #&gt;
+function Get-WdscVideoControllers {
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Reading the graphics adapters refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    $list = @()
+    foreach ($v in @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop)) {
+        $pnp = [string] $v.PNPDeviceID
+        $list += , @{ name = [string] $v.Name; pnpId = $pnp; basic = ($pnp -like 'ROOT\\BASICDISPLAY*' -or [string] $v.Name -eq 'Microsoft Basic Display Adapter') }
+    }
+    return , $list
+}
+
+&lt;#
+    The deployment user's HKCU\\Control Panel\\Desktop, only while that user is signed in (their hive is
+    loaded at HKEY_USERS\\&lt;SID&gt;). Get returns @{ LogPixels; Win8DpiScaling } ($null when absent); Set
+    writes both DWORDs. Review fix: a hive that is not loaded is never loaded from NTUSER.DAT (a
+    loaded copy could stay locked and give the user a temporary profile at the next sign-in, or race
+    the automatic sign-in); the caller reports that the value could not be set.
+#&gt;
+function Invoke-WdscUserRegistry {
+    param([ValidateSet('Get', 'Set')] [string] $Operation, [string] $Sid, [int] $LogPixels = 0)
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw "User registry $Operation refused: WDB_NO_SYSTEM_CHANGES is set (test run)." }
+    if ($Sid -notmatch '^S-1-5-21-[0-9-]+$') { throw 'Not a local user account.' }
+    $key = "Registry::HKEY_USERS\\$Sid\\Control Panel\\Desktop"
+    if (-not (Test-Path -LiteralPath "Registry::HKEY_USERS\\$Sid")) { throw 'NotSignedIn' }
+    if ($Operation -eq 'Get') {
+        # Get-ItemProperty keeps no key handle open.
+        $p = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+        $names = @($p.PSObject.Properties | ForEach-Object { $_.Name })
+        return @{ LogPixels = $(if ($names -contains 'LogPixels') { $p.LogPixels } else { $null }); Win8DpiScaling = $(if ($names -contains 'Win8DpiScaling') { $p.Win8DpiScaling } else { $null }) }
+    }
+    Set-ItemProperty -LiteralPath $key -Name 'LogPixels' -Value $LogPixels -Type DWord -ErrorAction Stop
+    Set-ItemProperty -LiteralPath $key -Name 'Win8DpiScaling' -Value 1 -Type DWord -ErrorAction Stop
+    return @{ LogPixels = $LogPixels; Win8DpiScaling = 1 }
+}
+
+# ------------------------------------------------------------------------------------------------
+# Rules (pure; the same rules as src/engine/display/index.ts)
+# ------------------------------------------------------------------------------------------------
+
+function Get-WdscRuleSet {
+    param([hashtable] $Manifest)
+    $d = $(if ($Manifest -and $Manifest.ContainsKey('display') -and $Manifest.display -is [hashtable]) { $Manifest.display } else { @{} })
+    $res = $(if ($d.ContainsKey('resolutionRules') -and @($d.resolutionRules).Count) { @($d.resolutionRules) } else { $script:WdscDefaultResolutionRules })
+    $den = $script:WdscDefaultDensityRules.Clone()
+    if ($d.ContainsKey('densityRules') -and $d.densityRules -is [hashtable]) { foreach ($k in @($d.densityRules.Keys)) { $den[$k] = [double] $d.densityRules[$k] } }
+    $rule = $(if ($d.ContainsKey('rule') -and $d.rule) { [string] $d.rule } else { 'recommended' })
+    $fixed = $(if ($d.ContainsKey('fixedPercent') -and $null -ne $d.fixedPercent) { [int] $d.fixedPercent } else { 125 })
+    return @{ resolution = $res; density = $den; rule = $rule; fixed = $fixed }
+}
+
+&lt;# One display: @{ percent ($null = unknown); basis; ppi; diagonalInches; reason }. #&gt;
+function Get-WdscScale {
+    param([hashtable] $Display, [hashtable] $Rules)
+    $w = [int] $Display.width; $h = [int] $Display.height
+    if ($w -le 0 -or $h -le 0) { return @{ percent = $null; basis = 'unknown'; ppi = $null; diagonalInches = $null; reason = 'The native resolution is not reported (no EDID); Windows keeps its own choice.' } }
+    $wc = [double] $Display.widthCm; $hc = [double] $Display.heightCm
+    $diagCm = $(if ($wc -gt 0 -and $hc -gt 0) { [Math]::Sqrt($wc * $wc + $hc * $hc) } else { 0 })
+    $diag = $(if ($diagCm) { [Math]::Round($diagCm / 2.54, 1) } else { $null })
+    $ppi = $(if ($diagCm) { [int] [Math]::Round([Math]::Sqrt([double] $w * $w + [double] $h * $h) / ($diagCm / 2.54)) } else { $null })
+    if ($Rules.rule -eq 'fixed') { return @{ percent = [int] $Rules.fixed; basis = 'fixed'; ppi = $ppi; diagonalInches = $diag; reason = "Fixed value chosen in the deployment profile ($($Rules.fixed)%)." } }
+    $short = [Math]::Min($w, $h)
+    $base = 200
+    foreach ($r in $Rules.resolution) { if ($null -eq $r.maxShortSide -or $short -le [int] $r.maxShortSide) { $base = [int] $r.percent; break } }
+    if ($null -eq $ppi) { return @{ percent = $base; basis = 'resolution'; ppi = $null; diagonalInches = $null; reason = "$w x $($h): $base% by resolution (the display does not report its size)." } }
+    $d = $Rules.density
+    $pct = $base; $why = 'by resolution'
+    if ($ppi -lt $d.lowDensityBelowPpi -and $base -gt 100) { $pct = 100; $why = "a large display ($ppi pixels per inch)" }
+    elseif ($short -le 1200 -and $short -gt 800 -and $ppi -ge $d.small1080pFromPpi) { $pct = 150; $why = "a small high-density display ($ppi pixels per inch)" }
+    elseif ($short -gt 1200 -and $short -le 1600 -and $ppi -ge $d.small1440pFromPpi) { $pct = 150; $why = "a small high-density display ($ppi pixels per inch)" }
+    elseif ($short -gt 1600 -and $short -le 2160 -and $ppi -ge $d.small4kFromPpi) { $pct = 200; $why = "a small 4K display ($ppi pixels per inch)" }
+    return @{ percent = $pct; basis = 'resolutionAndSize'; ppi = $ppi; diagonalInches = $diag; reason = "$w x $h, $($diag)\`": $pct% ($why)." }
+}
+
+# ------------------------------------------------------------------------------------------------
+# The step
+# ------------------------------------------------------------------------------------------------
+
+&lt;# The deployment user's SID from the deployment state (the account that started it), or ''. #&gt;
+function Get-WdscUserSid {
+    param([hashtable] $State)
+    $name = $(if ($State -and $State.ContainsKey('initializedBy')) { [string] $State['initializedBy'] } else { '' })
+    if (-not $name -or $name -match '^(NT AUTHORITY\\\\)?SYSTEM$') { return '' }
+    try { return ([Security.Principal.NTAccount] $name).Translate([Security.Principal.SecurityIdentifier]).Value } catch { return '' }
+}
+
+&lt;#
+    Sets display scaling as described above. Never throws; returns the summary (also written to
+    reports\\display-scaling.json):
+      status  Applied | AlreadySet | KeptWindowsRecommendation | ManualFollowUp | Failed | Skipped
+#&gt;
+function Invoke-WddDisplayScaling {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State)
+    $now = $(if (Get-Command Get-WddNow -ErrorAction SilentlyContinue) { (Get-WddNow).ToString('o') } else { (Get-Date).ToUniversalTime().ToString('o') })
+    $r = [ordered]@{ engineVersion = $script:WdscVersion; checkedUtc = $now; status = ''; percent = $null; logPixels = $null; rule = ''; user = ''; displays = @(); adapters = @(); message = ''; detail = ''; followUp = ''; takesEffect = 'next sign-in' }
+    $rules = Get-WdscRuleSet $Manifest
+    $r.rule = $rules.rule
+    try {
+        # The adapters return their list with the comma operator: assign first, then make sure it is an array.
+        $adapters = Get-WdscVideoControllers; $adapters = @($adapters | Where-Object { $_ -is [hashtable] })
+        $r.adapters = @($adapters | ForEach-Object { [ordered]@{ name = [string] $_.name; basicDriver = [bool] $_.basic } })
+        $displays = Get-WdscDisplays; $displays = @($displays | Where-Object { $_ -is [hashtable] })
+    } catch {
+        $r.status = 'ManualFollowUp'; $r.message = 'The displays could not be read.'; $r.detail = [string] $_.Exception.Message
+        $r.followUp = 'Check the scaling in Settings &gt; System &gt; Display.'
+        return (Save-WdscResult $r $Paths $State)
+    }
+    foreach ($d in $displays) {
+        $s = Get-WdscScale $d $rules
+        $r.displays += , ([ordered]@{ name = [string] $d.name; width = [int] $d.width; height = [int] $d.height; diagonalInches = $s.diagonalInches; ppi = $s.ppi; percent = $s.percent; basis = $s.basis; reason = $s.reason })
+    }
+    $values = @($r.displays | ForEach-Object { $_.percent } | Select-Object -Unique)
+    if ($adapters.Count -and @($adapters | Where-Object { -not $_.basic }).Count -eq 0) {
+        $r.status = 'ManualFollowUp'; $r.message = 'The graphics driver is not installed yet (Microsoft Basic Display Adapter); scaling is left to Windows.'
+        $r.followUp = 'Install the graphics driver, then check Settings &gt; System &gt; Display &gt; Scale.'
+    } elseif (-not $displays.Count) {
+        $r.status = 'ManualFollowUp'; $r.message = 'No active display was found; scaling is left to Windows.'
+        $r.followUp = 'Check Settings &gt; System &gt; Display &gt; Scale with the display connected.'
+    } elseif (@($r.displays | Where-Object { $null -eq $_.percent }).Count) {
+        $r.status = 'ManualFollowUp'; $r.message = 'A display does not report its native resolution; scaling is left to Windows.'
+        $r.followUp = 'Check Settings &gt; System &gt; Display &gt; Scale.'
+    } elseif ($values.Count -gt 1) {
+        $r.status = 'KeptWindowsRecommendation'
+        $r.message = "The displays need different values ($(@($r.displays | ForEach-Object { "$($_.percent)%" }) -join ', ')); each keeps Windows' own per-display recommendation."
+        $r.followUp = 'Adjust a display in Settings &gt; System &gt; Display &gt; Scale if needed.'
+    } elseif ([int] $values[0] -eq 100) {
+        # 100% is Windows' standard: custom scaling is not switched on for it.
+        $r.status = 'KeptWindowsRecommendation'; $r.percent = 100
+        $r.message = "100% expected for $(if ($displays.Count -gt 1) { 'these displays' } else { 'this display' }); Windows' own choice is kept, so no custom scaling is set."
+        $r.followUp = 'Adjust Settings &gt; System &gt; Display &gt; Scale if text looks too small or too large.'
+    } else {
+        $pct = [int] $values[0]
+        if ($script:WdscSteps -notcontains $pct) { $pct = 125 }
+        $r.percent = $pct; $r.logPixels = [int] [Math]::Round(96 * $pct / 100)
+        $sid = Get-WdscUserSid $State
+        $r.user = $(if ($State -and $State.ContainsKey('initializedBy')) { [string] $State['initializedBy'] } else { '' })
+        if (-not $sid) {
+            $r.status = 'Skipped'; $r.message = "No deployment user is known; $pct% was not applied."
+            $r.followUp = "Set Settings &gt; System &gt; Display &gt; Scale to $pct% if needed."
+        } else {
+            try {
+                $cur = Invoke-WdscUserRegistry -Operation Get -Sid $sid
+                if ($null -ne $cur.LogPixels -and [int] $cur.LogPixels -eq $r.logPixels -and [int] $cur.Win8DpiScaling -eq 1) {
+                    $r.status = 'AlreadySet'; $r.message = "Scaling is already $pct%."
+                } else {
+                    $null = Invoke-WdscUserRegistry -Operation Set -Sid $sid -LogPixels $r.logPixels
+                    $after = Invoke-WdscUserRegistry -Operation Get -Sid $sid
+                    if ($null -ne $after.LogPixels -and [int] $after.LogPixels -eq $r.logPixels) {
+                        $r.status = 'Applied'; $r.message = "Scaling set to $pct% for the deployment account (takes effect at the next sign-in)."
+                    } else {
+                        $r.status = 'Failed'; $r.message = "Scaling $pct% was written but does not read back."; $r.followUp = "Set Settings &gt; System &gt; Display &gt; Scale to $pct%."
+                    }
+                }
+                if ($r.status -in 'Applied', 'AlreadySet') { $r.followUp = "Windows shows this as custom scaling; Settings &gt; System &gt; Display offers ""Turn off custom scaling and sign out"" to return to Windows' per-display choice." }
+            } catch {
+                # Review fix: the exception text (which can contain a profile path) stays in the local
+                # detail; message and followUp can reach the LAN monitor's remaining tasks.
+                $r.detail = [string] $_.Exception.Message
+                if ($r.detail -eq 'NotSignedIn') { $r.status = 'Skipped'; $r.message = "The deployment user was not signed in at the end of the deployment; $pct% was not applied." }
+                else { $r.status = 'Failed'; $r.message = "Scaling $pct% could not be set." }
+                $r.followUp = "Set Settings &gt; System &gt; Display &gt; Scale to $pct%."
+            }
+        }
+    }
+    if ($r.status -in 'Applied', 'AlreadySet', 'Failed', 'Skipped' -and (Get-Command Test-WddRestartOutstanding -ErrorAction SilentlyContinue)) {
+        try { if (Test-WddRestartOutstanding $State) { $r.message = "$($r.message) Windows still needs a restart." } } catch { }
+    }
+    return (Save-WdscResult $r $Paths $State)
+}
+
+function Save-WdscResult {
+    param($Result, [hashtable] $Paths, [hashtable] $State)
+    if ($Paths -and $Paths.ContainsKey('Root')) {
+        try {
+            $file = Join-Path $Paths.Root 'reports\\display-scaling.json'
+            if (Get-Command Write-WddJson -ErrorAction SilentlyContinue) { Write-WddJson $file $Result }
+        } catch { }
+    }
+    if ($State) { $State['display'] = [ordered]@{ status = $Result.status; percent = $Result.percent; message = $Result.message; checkedUtc = $Result.checkedUtc } }
+    if (Get-Command Write-WddLog -ErrorAction SilentlyContinue) { Write-WddLog "Display scaling: $($Result.status). $($Result.message)" $(if ($Result.status -in 'Applied', 'AlreadySet', 'KeptWindowsRecommendation') { 'INFO' } else { 'WARN' }) }
+    return $Result
 }
 		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\scripts\\monitor\\DeploymentStatusServer.ps1">
@@ -14698,6 +15087,7 @@ function Get-WddMonitorStatus {
     $now = (Get-WddNow).ToString('o')
     $m = [ordered]@{ format = $script:MonitorFormat; version = 1; serverTimeUtc = $now; refreshSeconds = $Settings.refreshSeconds
                      computerName = Protect-WddText $env:COMPUTERNAME 64; deploymentId = [string] $Manifest.packageId; status = 'waiting'; statusText = ''
+                     deviceType = $(if ($Manifest.ContainsKey('windows') -and $Manifest.windows -is [hashtable] -and $Manifest.windows.ContainsKey('deviceType')) { Protect-WddText ([string] $Manifest.windows.deviceType) 20 } else { '' })
                      overall = ''; startedUtc = $null; completedUtc = $null; lastActivityUtc = $null; restartPending = $false
                      windowsUpdate = $null; applications = $null; drivers = $null; attention = @(); activity = @(); final = $null }
     $read = Read-WddDeploymentState $Paths
@@ -14738,7 +15128,13 @@ function Get-WddMonitorStatus {
         $selected = Get-WddNumber $s.counts 'selected'
         $installed = Get-WddNumber $s.counts 'installed'
         $failed = Get-WddNumber $s.counts 'failed'
-        if ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['counts'] -is [hashtable]) {
+        if ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['breakdown'] -is [hashtable]) {
+            # Engine 1.7.0 result: the same groups as during the run.
+            $src = $s.result['breakdown']
+            $bd = [ordered]@{}
+            foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
+        } elseif ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['counts'] -is [hashtable]) {
+            # Older engines: derived from the result counts.
             $c = $s.result['counts']
             $selected = [int] $c['total'] - [int] $c['skippedByUser']; $installed = [int] $c['succeeded'] + [int] $c['alreadyInstalled']; $failed = [int] $c['failed'] + [int] $c['unavailable']
             $a.needsPerson = [int] $c['requiresInteraction']
@@ -14746,6 +15142,24 @@ function Get-WddMonitorStatus {
         $a.selected = $selected; $a.installed = $installed; $a.failed = $failed
         $a.remaining = $(if ($null -ne $s.total -and $null -ne $s.done -and $s.state -ne 'Final') { [Math]::Max(0, [int] $s.total - [int] $s.done) } elseif ($s.state -eq 'Final') { 0 } else { $null })
         $a.current = Protect-WddText $(if ([string] $s.status -eq 'Installing') { $s.current } else { '' })
+        # Application engine 1.7.0: every application in one group (the groups add up to the total),
+        # when the running installer started, and the engine's last heartbeat. Numbers and times only.
+        $bd = $null
+        if ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['counts'] -is [hashtable]) {
+            $c = $s.result['counts']
+            $n = { param($k) [int] $(if ($c.ContainsKey($k) -and $null -ne $c[$k]) { $c[$k] } else { 0 }) }
+            $bd = [ordered]@{ total = (&amp; $n 'total'); installed = (&amp; $n 'succeeded') + (&amp; $n 'alreadyInstalled'); installing = 0; pending = (&amp; $n 'pending'); waitingDependency = 0
+                              pendingRestart = (&amp; $n 'requiresRestart'); unverified = (&amp; $n 'verificationPending') + (&amp; $n 'verificationFailed'); skipped = (&amp; $n 'skipped') + (&amp; $n 'skippedByUser')
+                              failed = (&amp; $n 'failed') + (&amp; $n 'unavailable'); needsPerson = (&amp; $n 'requiresInteraction') }
+        } elseif ($s.counts.Contains('breakdown') -and $s.counts['breakdown'] -is [hashtable]) {
+            $src = $s.counts['breakdown']
+            $bd = [ordered]@{}
+            foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
+        }
+        $a.breakdown = $bd
+        $a.currentStartedUtc = $(if ($a.current -and $s.counts.Contains('currentStartedUtc')) { [string] $s.counts['currentStartedUtc'] } else { $null })
+        $a.currentTimeoutUtc = $(if ($a.current -and $s.counts.Contains('currentTimeoutUtc')) { [string] $s.counts['currentTimeoutUtc'] } else { $null })
+        $a.heartbeatUtc = $(if ($s.counts.Contains('heartbeatUtc')) { [string] $s.counts['heartbeatUtc'] } else { $null })
         # WinGet does not report download progress to a redirected process: shown as unavailable.
         $a.progress = 'unavailable'; $a.percent = $null; $a.bytesPerSecond = $null
         $m.applications = $a
@@ -14986,6 +15400,7 @@ $script:DashboardHtml = @'
     &lt;div class="row"&gt;&lt;span id="badge" class="badge"&gt;Connecting&lt;/span&gt;&lt;span id="statusText"&gt;Connecting to the deployment monitor...&lt;/span&gt;&lt;/div&gt;
     &lt;dl class="facts"&gt;
       &lt;dt&gt;Computer&lt;/dt&gt;&lt;dd id="computer"&gt;-&lt;/dd&gt;
+      &lt;dt&gt;Device type&lt;/dt&gt;&lt;dd id="deviceType"&gt;-&lt;/dd&gt;
       &lt;dt&gt;Deployment&lt;/dt&gt;&lt;dd id="deployment"&gt;-&lt;/dd&gt;
       &lt;dt&gt;Last activity&lt;/dt&gt;&lt;dd id="lastActivity"&gt;-&lt;/dd&gt;
       &lt;dt&gt;Last contact with the monitor&lt;/dt&gt;&lt;dd id="lastContact"&gt;-&lt;/dd&gt;
@@ -15067,6 +15482,7 @@ $script:DashboardJs = @'
     document.title = (LABEL[s.status] || s.status) + ' - ' + (s.computerName || 'Deployment');
     badge(s.status, s.statusText || '');
     $('computer').textContent = s.computerName || '-';
+    $('deviceType').textContent = ({ desktop: 'Desktop', laptop: 'Laptop', tablet: 'Tablet / 2-in-1' })[s.deviceType] || '-';
     $('deployment').textContent = s.deploymentId || '-';
     $('lastActivity').textContent = when(s.lastActivityUtc);
     var at = $('attention'); clear(at); (s.attention || []).forEach(function (a) { at.appendChild(el('li', null, a)); });
@@ -15086,9 +15502,16 @@ $script:DashboardJs = @'
     var ap = $('apps'); clear(ap);
     if (s.applications) {
       var a = s.applications;
-      if (a.current) { text(ap, 'Installing ' + a.current + ' - progress unavailable'); }
+      if (a.current) { text(ap, 'Installing ' + a.current + (a.currentStartedUtc ? ' since ' + when(a.currentStartedUtc) : '') + ' - progress unavailable'); }
       text(ap, a.activity);
-      kv(ap, [['Selected', a.selected], ['Installed', a.installed], ['Remaining', a.remaining], ['Failed', a.failed], ['Need a person', a.needsPerson]]);
+      var b = a.breakdown;
+      if (b) {
+        kv(ap, [['Selected', a.selected], ['Installed (verified)', b.installed], ['Installing', b.installing], ['Pending', b.pending], ['Waiting for another stage', b.waitingDependency],
+                ['After a restart', b.pendingRestart], ['Installed, not verified yet', b.unverified], ['Skipped', b.skipped], ['Failed', b.failed], ['Need a person', b.needsPerson],
+                ['Engine last checked in', a.heartbeatUtc ? when(a.heartbeatUtc) : '']]);
+      } else {
+        kv(ap, [['Selected', a.selected], ['Installed', a.installed], ['Remaining', a.remaining], ['Failed', a.failed], ['Need a person', a.needsPerson]]);
+      }
       if (a.lastError) { text(ap, a.lastError, 'error'); }
     } else { text(ap, 'Not part of this deployment.'); }
 
@@ -18100,6 +18523,22 @@ function Test-WdhDrivers {
         $tools = @(@(ConvertTo-WdhList $report['optionalApplications']) | ForEach-Object { [string] $_['name'] } | Where-Object { $_ })
         if ($tools.Count) { Add-WdhFinding $C 'drivers.vendorReview' 'drivers' 'Vendor driver review' 'Info' 'Informational' 'Optional' "Vendor driver review recommended: $($tools -join ', '). These tools have not scanned this computer; the deployment never runs them." 'drivers.json optionalApplications' 'reports\\drivers.json' 'Optionally run the vendor tool with the customer. A working driver does not need replacing.' -Required $false | Out-Null }
     }
+    # Schema 13: display scaling after the graphics drivers (what the deployment measured and set; read-only).
+    if ($cfg -is [hashtable] -and $cfg.ContainsKey('displayScaling') -and $cfg['displayScaling']) { Test-WdhDisplayScaling $C }
+}
+
+function Test-WdhDisplayScaling {
+    param($C)
+    $r = Read-WdhSource $C 'display' 'reports\\display-scaling.json'
+    $d = $r.Data
+    if ($r.Source.state -ne 'ok' -or -not $d) {
+        Add-WdhFinding $C 'drivers.displayScaling' 'drivers' 'Display scaling' 'Info' 'Informational' 'Scaling set after the graphics drivers' $(if ($r.Source.state -eq 'corrupt') { 'display-scaling.json is damaged' } else { 'Not recorded (the deployment has not reached its end yet)' }) 'reports\\display-scaling.json' 'reports\\display-scaling.json' 'Check Settings &gt; System &gt; Display &gt; Scale.' -Required $false | Out-Null
+        return
+    }
+    $screens = @(ConvertTo-WdhList $d['displays'] | Where-Object { $_ } | ForEach-Object { "$($_['width'])x$($_['height'])$(if ($_['diagonalInches']) { " $($_['diagonalInches']) in" }) -&gt; $(if ($null -ne $_['percent']) { "$($_['percent'])%" } else { 'unknown' })" })
+    $observed = "$([string] $d['status']): $([string] $d['message'])$(if ($screens.Count) { " Displays: $($screens -join '; ')." })"
+    $status = switch ([string] $d['status']) { 'Applied' { 'Pass' } 'AlreadySet' { 'Pass' } 'KeptWindowsRecommendation' { 'Info' } default { 'Warning' } }
+    Add-WdhFinding $C 'drivers.displayScaling' 'drivers' 'Display scaling' $status $(if ($status -eq 'Warning') { 'Warning' } else { 'Informational' }) $(if ($d['percent']) { "$($d['percent'])% (custom scaling, next sign-in)" } else { 'Scaling suited to each display' }) $observed 'WMI root\\wmi (EDID) and the deployment user''s LogPixels, recorded at the end of the deployment' 'reports\\display-scaling.json' $(if ($status -eq 'Warning') { [string] $d['followUp'] } else { '' }) -Required $false -TechnicianRequired ($status -eq 'Warning') | Out-Null
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -19244,7 +19683,8 @@ if ($script:WdhMain) {
   "drivers": {
     "enabled": true,
     "useWindowsUpdate": true,
-    "reportUnresolved": true
+    "reportUnresolved": true,
+    "displayScaling": true
   },
   "security": {
     "uac": {
@@ -19743,13 +20183,13 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "0CE88C2738704CCD",
+  "packageId": "634EDE7D0D06196F",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
     "orchestrator": "1.3.0",
     "windowsUpdateEngine": "2.1.0",
-    "applicationEngine": "1.6.0",
+    "applicationEngine": "1.7.0",
     "driverEngine": "1.0.0",
     "healthEngine": "1.2.0"
   },
@@ -19782,6 +20222,8 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     "edition": "Windows 11 Pro",
     "editionMode": "genericKey",
     "computerName": "Alex-Desktop",
+    "deviceType": "desktop",
+    "touchscreen": "no",
     "architectures": [
       "amd64",
       "arm64"
@@ -20025,6 +20467,44 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     "removedFromProfiles": [],
     "additionalSoftware": []
   },
+  "display": {
+    "engineVersion": "1.0.0",
+    "script": "scripts/common/DisplayScaling.ps1",
+    "rule": "recommended",
+    "fixedPercent": null,
+    "resolutionRules": [
+      {
+        "maxShortSide": 800,
+        "percent": 100
+      },
+      {
+        "maxShortSide": 1200,
+        "percent": 125
+      },
+      {
+        "maxShortSide": 1600,
+        "percent": 125
+      },
+      {
+        "maxShortSide": 2160,
+        "percent": 150
+      },
+      {
+        "maxShortSide": null,
+        "percent": 200
+      }
+    ],
+    "densityRules": {
+      "lowDensityBelowPpi": 105,
+      "small1080pFromPpi": 160,
+      "small1440pFromPpi": 180,
+      "small4kFromPpi": 200
+    },
+    "when": "Finalization, after Windows Update, the driver stage and their restarts",
+    "mechanism": "HKCU\\\\Control Panel\\\\Desktop LogPixels + Win8DpiScaling (Windows custom scaling) for the deployment user; only one display or identical values",
+    "report": "reports\\\\display-scaling.json",
+    "takesEffect": "next sign-in"
+  },
   "updatePolicy": {
     "mode": "notifyInstall",
     "applyAfter": "windowsUpdate",
@@ -20214,17 +20694,17 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/common/DeploymentCommon.ps1",
       "role": "orchestrator",
-      "size": 66440,
-      "sha256": "15D5A056AF414452915F203CB693FC402D2A9A09D57CB2E372EEDD0FDBD085CB",
-      "textSha256": "B6EB508D4939F0ABAFD167D1C4A0020B1D7238564FB97239A08742AD0ACE4868",
+      "size": 68179,
+      "sha256": "08B795094BB060D2118DE271147D073B0BE5ECCB68F187CA9CD1E5ABB15BA658",
+      "textSha256": "C5E89945A94022FA39AF47BB2ABD9C1FF540C80D8682D6ED65D15B391804F847",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentCommon.ps1"
     },
     {
       "path": "scripts/common/DeploymentPower.ps1",
       "role": "orchestrator",
-      "size": 40003,
-      "sha256": "00323A5307106A1C4B0155477DF4DDF60F00B7F09849F1648322DC3BC7A513BE",
-      "textSha256": "6761A1FF925193B1B17DBDF6D47EDF31C2F14070B9D5732CA330A2EC03497B5A",
+      "size": 41390,
+      "sha256": "0A988D937DA19C8AA08DB64C46AA4964C15CE1E71D1574FBCF33DFA94EFAA743",
+      "textSha256": "51A7DE054E4F0C1A52D3F79C6875709649BBD98D6B79F50FC40719CAF597AB37",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentPower.ps1"
     },
     {
@@ -20238,9 +20718,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/bootstrap/Initialize-Deployment.ps1",
       "role": "orchestrator",
-      "size": 27815,
-      "sha256": "A8A09A80FDDF614DFA4B58BEC7DBEE4492E5452F812AA5CC63A706A5283899BA",
-      "textSha256": "6E39E7981EA085E6FD9472A6A5A2B4682262C93C9C9E66BFA22DEA4E461AEF4D",
+      "size": 28217,
+      "sha256": "3ED2210BEC2A9FA4BE7E3B6CDF51F40A9BF083C86EB83D117C2A6C7B856C4B60",
+      "textSha256": "C68B4F96DDFCFE62A57C36574355EA6AC4B609172D73548D6B3015D5ECB7CA9E",
       "embedded": "Deployment\\\\scripts\\\\bootstrap\\\\Initialize-Deployment.ps1"
     },
     {
@@ -20254,9 +20734,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/orchestrator/Show-DeploymentStatus.ps1",
       "role": "orchestrator",
-      "size": 13871,
-      "sha256": "3C3A813B981EFBF2AB761631F3A7F95FEBCB23E882E6B6AE32C88C363D4D50DC",
-      "textSha256": "C25CEAA74D57B01AA325858E0D9361C143494FD801BF1A0757FFE994DCD2AF3D",
+      "size": 14668,
+      "sha256": "707BD29241CADB3654B2FBD6D9DECE2686709C829776A87A4AE6D5AE29DBC2D8",
+      "textSha256": "AF174AD619B66F6C6329A90F1C5C1424B3D60E608F48C7383E62F55E8109BD78",
       "embedded": "Deployment\\\\scripts\\\\orchestrator\\\\Show-DeploymentStatus.ps1"
     },
     {
@@ -20270,9 +20750,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 60196,
-      "sha256": "6700650998CAD76BE2D9EF55F8820285E3E4211C51A0EC26053881409CCADC91",
-      "textSha256": "8BD52FB5426C0496F8376203C3395A20B15AEF21317CB64CE8EF2B679CAB7560",
+      "size": 62170,
+      "sha256": "083E40E319016E5C24456AAB508EB5D3FD9CF544D992AD8925185A5D3B29594F",
+      "textSha256": "75D5BE7C2A9A37AEA1C1642432F8AD253CA75B079EBB9832A9FC94A376D71C1D",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -20284,11 +20764,19 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Set-UpdatePolicy.ps1"
     },
     {
+      "path": "scripts/common/DisplayScaling.ps1",
+      "role": "orchestrator",
+      "size": 18247,
+      "sha256": "64F21754B795C5DEC9AFA0AD4A9285E204180F20585992B51297DF5A0785840E",
+      "textSha256": "618E441D4E7650B561F89DD3754577517F7B097DA0FEDA5240BAE4E56FB76C67",
+      "embedded": "Deployment\\\\scripts\\\\common\\\\DisplayScaling.ps1"
+    },
+    {
       "path": "scripts/monitor/DeploymentStatusServer.ps1",
       "role": "orchestrator",
-      "size": 45766,
-      "sha256": "5E828AA8E73E75AD1BAEE23DEF494DCF9575F0D2DAFB4A83B28699F8A39570F8",
-      "textSha256": "645E0B0F9069001EE5A220580EFED8D327F1BB738C13B418EBFCCF2BF5EB0D02",
+      "size": 49270,
+      "sha256": "9AD357C9D0685F7B6B7FB502604BF4447DA0AE246D751FD5AFDD34BB0EBA0115",
+      "textSha256": "92EA617AEF8D5811482C09E1BB6EBAB557BAB0B2186D9E92F9F3955A0883E8A4",
       "embedded": "Deployment\\\\scripts\\\\monitor\\\\DeploymentStatusServer.ps1"
     },
     {
@@ -20358,17 +20846,17 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/health/DeploymentHealth.ps1",
       "role": "engine",
-      "size": 264926,
-      "sha256": "3B8BAEECBE794CD03E29E0A6B635986F67A0899A3978DFE636E9B0F4EC3AC702",
-      "textSha256": "D78FD438459902AF78DA8248B53BA9DA119178B03800DB6333338D6212EDC7F8",
+      "size": 266916,
+      "sha256": "030AB97799B5EABF711EEFD102ABB09B7947A0D1229F67DD61C19BD06B830E75",
+      "textSha256": "96BDF1FBFDB0EEF5BA5B88E30890C6DF7004E06744767C0083ACB06AAD8137F7",
       "embedded": "Deployment\\\\scripts\\\\health\\\\DeploymentHealth.ps1"
     },
     {
       "path": "scripts/health/health-config.json",
       "role": "configuration",
-      "size": 10777,
-      "sha256": "F166AFDB283F0CE39E9AF26ADD7814BB7E1D8C0C82EE7E81E601C90D675673B0",
-      "textSha256": "0B8FF37B1576330D2F810C01DDB3E24A93B4D545EEC4E3D264F50F72008E0408",
+      "size": 10806,
+      "sha256": "31742B318BAF275EBBEA638F91167399F353AC1E062F73FF7AE8A88FF547B5A7",
+      "textSha256": "C755EAEB9B4C3DD7B0CBE5BDD608E3AF05BF3E8645037B54AE7EEA2C49D481CE",
       "embedded": "Deployment\\\\scripts\\\\health\\\\health-config.json"
     },
     {
@@ -20382,9 +20870,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 209048,
-      "sha256": "6B6FCCCF4FED5918510E8C1D1E1B96BF2E240CBC851C9AEA14F93805C868FD06",
-      "textSha256": "45BEA5B2DF28B1D8F0A5E1214FAA8C7F06C12BAD8E5830343C940176716A0597",
+      "size": 213335,
+      "sha256": "8A779D77507ABD2C0866E0707230DB55CBF0427FD82D8E3BE1D8E392F4C665C4",
+      "textSha256": "9DCF696A1BEBE190E3A9D5DD7CA51969995E568A8A2F68E029289859C5BA6B76",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -20407,8 +20895,8 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
       "path": "scripts/applications/applications-config.json",
       "role": "configuration",
       "size": 5305,
-      "sha256": "0E089B9DEF52738D138A8353FA7E6099021D38321AA51A42F977D5B50AFC6594",
-      "textSha256": "CA81089B5B4EC343E7A8E9A1CC87B28FF9A9567C806EDB7716857860978E4972",
+      "sha256": "B7E7BF742E0556B0419CA077FA4533DE1042D355C8D011758C474FBC65FFB2FC",
+      "textSha256": "55D239F37D2691836428A053AC739E750E712E158FF296BD4600C3204EE4E3AA",
       "embedded": "Applications\\\\applications-config.json"
     },
     {

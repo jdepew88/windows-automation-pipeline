@@ -2114,6 +2114,54 @@ $tests['engine 1.6.0: stale download removal touches exact folder names only and
     Remove-Item -LiteralPath $tmp -Recurse -Force
 }
 
+$tests['engine 1.7.0: every application in exactly one group; the groups add up; settings operations are left out'] = {
+    $pk = @{}
+    $add = { param($k, $st, $v = '', $extra = @{}) $e = @{ key = $k; operationId = $k; status = $st; verification = $v; attempts = 1 }; foreach ($x in $extra.Keys) { $e[$x] = $extra[$x] }; $pk[$k] = $e }
+    & $add 'winget:a' 'Succeeded' 'Verified'
+    & $add 'winget:b' 'AlreadyInstalled' 'Verified'
+    & $add 'winget:c' 'Installing'
+    & $add 'winget:d' 'Pending'
+    & $add 'winget:e' 'Pending' '' @{ waitingFor = 'winget:c' }
+    & $add 'winget:f' 'RequiresRestart'
+    & $add 'winget:g' 'Succeeded' 'Pending'
+    & $add 'winget:h' 'Succeeded' 'Failed'
+    & $add 'winget:i' 'SkippedByUser'
+    & $add 'winget:j' 'Failed'
+    & $add 'winget:k' 'Unavailable'
+    & $add 'winget:l' 'RequiresInteraction'
+    & $add 'winget:m' 'Retrying'
+    & $add 'settings:x' 'Succeeded'
+    $b = Get-WdaBreakdown @{ packages = $pk }
+    Assert-Equal "$($b.total) $($b.installed) $($b.installing) $($b.pending) $($b.waitingDependency) $($b.pendingRestart) $($b.unverified) $($b.skipped) $($b.failed) $($b.needsPerson)" '13 2 1 2 1 1 2 1 2 1' 'groups'
+    $sum = 0; foreach ($k in @($b.Keys | Where-Object { $_ -ne 'total' })) { $sum += [int] $b[$k] }
+    Assert-Equal $sum $b.total 'the groups add up'
+}
+
+$tests['engine 1.7.0: the status names the running installer with its start and limit, and a heartbeat rewrites it while the installer runs'] = {
+    Reset-Sim @()
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("wda-test-status-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    $old = $script:StatusFile
+    try {
+        $script:StatusFile = Join-Path $dir 'status.json'
+        $state = @{ starts = 1; reboots = 0; packages = @{ 'winget:a' = @{ key = 'winget:a'; operationId = 'winget:a'; status = 'Installing' } } }
+        $script:WdaCurrent = @{ name = 'Big App'; startedUtc = '2026-10-19T14:00:00.0000000Z'; timeoutUtc = '2026-10-19T15:00:00.0000000Z' }
+        Set-WdaStatus 'Installing' 'Big App' $state
+        $s = Get-Content -LiteralPath $script:StatusFile -Raw | ConvertFrom-Json
+        Assert-Equal "$($s.current) $($s.currentStartedUtc) $($s.breakdown.installing) $($s.breakdown.total)" 'Big App 2026-10-19T14:00:00.0000000Z 1 1' 'status fields'
+        Assert-True ($s.workerPid -eq $PID -and $s.heartbeatUtc) 'worker and first heartbeat'
+        $script:Sim.Now = $script:Sim.Now.AddMinutes(7)
+        Update-WdaHeartbeat
+        $h = Get-Content -LiteralPath $script:StatusFile -Raw | ConvertFrom-Json
+        Assert-True ([datetime] $h.heartbeatUtc -gt [datetime] $s.heartbeatUtc) "heartbeat advanced ($($s.heartbeatUtc) -> $($h.heartbeatUtc))"
+        Assert-Equal $h.updatedUtc $s.updatedUtc 'updatedUtc is the last real step, not the heartbeat'
+        Set-WdaStatus 'Finishing' '' $state
+        $before = Get-Content -LiteralPath $script:StatusFile -Raw
+        Update-WdaHeartbeat
+        Assert-Equal (Get-Content -LiteralPath $script:StatusFile -Raw) $before 'no heartbeat once nothing installs'
+    } finally { $script:StatusFile = $old; $script:WdaCurrent = $null; $script:WdaLastStatus = $null; Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 foreach ($name in $tests.Keys) {
     try {
         & $tests[$name]
