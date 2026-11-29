@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 12,
+  "schemaVersion": 13,
   "profileName": "Owner default",
   "setup": {
     "languageMode": "unattended",
@@ -151,6 +151,11 @@
     "approvals": [],
     "hardware": null
   },
+  "display": {
+    "optimizeScaling": true,
+    "rule": "recommended",
+    "fixedPercent": 125
+  },
   "health": {
     "enabled": true,
     "technicianReport": true,
@@ -215,7 +220,8 @@
     "hideTaskView": false,
     "disableWidgets": true,
     "showAllTrayIcons": false,
-    "icons": "empty"
+    "icons": "empty",
+    "customLayoutXml": ""
   },
   "desktop": {
     "deleteEdgeShortcut": true,
@@ -272,7 +278,7 @@
     "Family": "untouched",
     "FeedbackHub": "remove",
     "GameAssist": "untouched",
-    "GetHelp": "keep",
+    "GetHelp": "remove",
     "GetStarted": "remove",
     "Handwriting": "untouched",
     "InternetExplorer": "untouched",

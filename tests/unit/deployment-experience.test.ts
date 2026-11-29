@@ -340,7 +340,7 @@ describe('saved profiles from schema 11', () => {
     expect(m.ok).toBe(true);
     if (!m.ok) return;
     const v = m.value as Loose;
-    expect(v.schemaVersion).toBe(12);
+    expect(v.schemaVersion).toBe(13);
     expect(v.accounts).toMatchObject({ deviceType: 'unspecified', touchscreen: 'unspecified', autoLogon: 'persistent' });
     expect(v.start).toMatchObject({ pinsMode: 'default', hideRecentFiles: false, hideRecommendations: false, hideRecentlyAddedApps: false });
     expect(v.explorer).toMatchObject({ hideRecentInHome: false, hideFrequentFolders: false });

@@ -223,6 +223,11 @@ export const ApplicationsResultSchema = z
         verificationFailed: count.optional(),
       })
       .strict(),
+    /** Engine 1.7.0: the groups the status showed while the stage ran (each application in one group). */
+    breakdown: z
+      .object({ total: count, installed: count, installing: count, pending: count, waitingDependency: count, pendingRestart: count, unverified: count, skipped: count, failed: count, needsPerson: count })
+      .strict()
+      .optional(),
     packages: z.array(PackageResult),
     additionalSoftware: z.array(AdditionalResult),
     followUp: z.array(z.string()),
@@ -318,6 +323,12 @@ export const RESULTS_JSON_SCHEMA = {
       additionalProperties: false,
       required: ['total', 'succeeded', 'alreadyInstalled', 'skipped', 'skippedByUser', 'requiresInteraction', 'requiresRestart', 'failed', 'unavailable', 'pending'],
       properties: { total: int, succeeded: int, alreadyInstalled: int, skipped: int, skippedByUser: int, requiresInteraction: int, requiresRestart: int, failed: int, unavailable: int, pending: int, verificationPending: int, verificationFailed: int },
+    },
+    breakdown: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson'],
+      properties: { total: int, installed: int, installing: int, pending: int, waitingDependency: int, pendingRestart: int, unverified: int, skipped: int, failed: int, needsPerson: int },
     },
     packages: {
       type: 'array',

@@ -375,3 +375,41 @@ test('an older-schema profile shows a migration report and replaces the configur
   await expect(wiz(page).getByTestId('wiz-computername')).toHaveValue('Legacy-Computer');
   await expect(wiz(page).getByTestId('wiz-no-network')).toBeVisible();
 });
+
+test('schema 13: display scaling and recent activity in the review; the Advanced setting changes the review and the package', async ({ page }) => {
+  await wiz(page).getByTestId('wiz-username').fill('Alex');
+  await toReview(page);
+  const pers = wiz(page).getByTestId('final-review').getByTestId('review-personalization');
+  await expect(pers).toContainText('Display scaling');
+  await expect(pers).toContainText('Automatic after the graphics drivers');
+  await expect(pers).toContainText('Recent activity');
+  await expect(pers).toContainText('Hidden:');
+  // Advanced: Hardware & Drivers › Display scaling, the fixed rule.
+  await advanced(page);
+  await adv(page, 'section-drivers');
+  await expect(checkbox(page, 'display.optimizeScaling')).toBeChecked();
+  // The rule is an expert setting: shown in the Advanced settings view.
+  await page.locator('button[data-view="advanced"]').click();
+  await radio(page, 'display.rule', 'fixed').check();
+  await page.locator('input[name="display.fixedPercent"]').fill('150');
+  await quick(page);
+  await step(page, 'identity').click();
+  await toReview(page);
+  await expect(wiz(page).getByTestId('review-personalization')).toContainText('150% for every display');
+  await ackAll(page);
+  const { manifest, entries } = await download(page);
+  expect(manifest.display).toMatchObject({ rule: 'fixed', fixedPercent: 150 });
+  expect(entries.some((e) => e.path === 'WindowsDeployment/scripts/common/DisplayScaling.ps1')).toBe(true);
+  // Off: no script in the package.
+  await advanced(page);
+  await adv(page, 'section-drivers');
+  await checkbox(page, 'display.optimizeScaling').uncheck();
+  await quick(page);
+  await step(page, 'identity').click();
+  await toReview(page);
+  await expect(wiz(page).getByTestId('review-personalization')).toContainText('Off: Windows chooses the scaling');
+  await ackAll(page);
+  const off = await download(page);
+  expect(off.manifest.display).toBeUndefined();
+  expect(off.entries.some((e) => e.path.endsWith('DisplayScaling.ps1'))).toBe(false);
+});

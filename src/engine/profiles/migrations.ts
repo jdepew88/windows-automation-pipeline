@@ -252,6 +252,20 @@ export const MIGRATIONS: Record<number, Migration> = {
     if (isObj(value.output)) value.output = { profileSecrets: 'omit', ...value.output };
     return { value, note: notes.length ? notes.join(' ') : undefined };
   },
+
+  // v13 (consolidated release): automatic display scaling after the graphics drivers, and a custom
+  // taskbar layout. An older profile keeps what it generated before: display scaling stays off
+  // (it changes how the installed computer looks) until it is turned on under Hardware & Drivers.
+  12: (input) => {
+    const value: Record<string, unknown> = { ...input };
+    let note: string | undefined;
+    if (!isObj(value.display)) {
+      value.display = { optimizeScaling: false, rule: 'recommended', fixedPercent: 125 };
+      note = 'Automatic display scaling (new) is off for this profile, so the installed computer keeps the scaling Windows chooses as before; turn it on under Hardware & Drivers › Display scaling.';
+    }
+    if (isObj(value.taskbar)) value.taskbar = { customLayoutXml: '', ...value.taskbar };
+    return { value, note };
+  },
 };
 
 /** Owner defaults before schema 12 for the values schema 12 changed (Owner-default (3)). */

@@ -173,6 +173,64 @@
         }
       }
     },
+    "breakdown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "installed",
+        "installing",
+        "pending",
+        "waitingDependency",
+        "pendingRestart",
+        "unverified",
+        "skipped",
+        "failed",
+        "needsPerson"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "installed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "installing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "waitingDependency": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pendingRestart": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unverified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "needsPerson": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "packages": {
       "type": "array",
       "items": {

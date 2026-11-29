@@ -976,7 +976,9 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
           section('Personalization', 'palette', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-start') }, [
             ['Start menu pins', s.personalization.startPins],
             ['Taskbar pins', s.personalization.taskbarPins],
+            ['Recent activity', s.personalization.recentActivity],
             ['Bloatware cleanup', s.personalization.bloatware],
+            ['Display scaling', s.personalization.displayScaling],
           ], [], 'review-personalization'),
           section('Deployment operations', 'sliders', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-system') }, [
             ['Prevent sleep', s.operations.preventSleep],

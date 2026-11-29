@@ -225,6 +225,11 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
       paths: ['drivers.includeOfflinePackages', 'drivers.bundle'],
     },
     { title: 'Verified packages & approvals', paths: ['drivers.verifiedPackages', 'drivers.approvals'] },
+    {
+      title: 'Display scaling (after the graphics drivers)',
+      description: 'Measured on the installed computer at the end of the deployment, after the drivers and their restarts. The native resolution is always kept.',
+      paths: ['display.optimizeScaling', 'display.rule', 'display.fixedPercent'],
+    },
   ],
   health: [
     {
@@ -256,7 +261,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
   ],
   taskbar: [
     { title: 'Layout', paths: ['taskbar.leftAlign', 'taskbar.search', 'taskbar.hideTaskView', 'taskbar.disableWidgets'] },
-    { title: 'Icons', paths: ['taskbar.showAllTrayIcons', 'taskbar.icons'] },
+    { title: 'Icons', paths: ['taskbar.showAllTrayIcons', 'taskbar.icons', 'taskbar.customLayoutXml'] },
   ],
   wifi: [
     { title: 'Connection during setup', paths: ['wifi.connection', 'wifi.mode'] },

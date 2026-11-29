@@ -69,6 +69,18 @@ export const TOUCH_PROFILE = 'touch';
 export type DeviceType = Profile['accounts']['deviceType'];
 export type Touchscreen = Profile['accounts']['touchscreen'];
 
+/** Schema 12/13: what the Start and File Explorer recent-item options do, in one line. */
+function recentActivityText(p: Profile): string {
+  const hidden = [
+    p.start.hideRecentFiles ? 'recent files (Start, Jump Lists, Explorer)' : '',
+    p.explorer.hideRecentInHome ? 'recent files in Explorer Home' : '',
+    p.explorer.hideFrequentFolders ? 'frequent folders' : '',
+    p.start.hideRecentlyAddedApps ? 'recently added apps' : '',
+    p.start.hideRecommendations ? 'recommendations' : '',
+  ].filter(Boolean);
+  return hidden.length ? `Hidden: ${hidden.join(', ')}` : 'Windows default (shown)';
+}
+
 /** The device profiles the answers recommend: Laptop for laptops, Touchscreen / 2-in-1 for tablets and touchscreens. */
 export function deviceRecommendations(device: DeviceType, touch: Touchscreen): string[] {
   const out: string[] = [];
@@ -433,7 +445,13 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
     },
     personalization: {
       startPins: p.start.pinsMode === 'empty' ? 'Empty (no standard or promotional pins)' : p.start.pinsMode === 'custom' ? 'Custom layout' : 'Windows default',
-      taskbarPins: p.taskbar.icons === 'empty' ? 'Empty' : 'Windows default',
+      taskbarPins: p.taskbar.icons === 'empty' ? 'Empty' : p.taskbar.icons === 'custom' ? 'Custom layout' : 'Windows default',
+      recentActivity: recentActivityText(p),
+      displayScaling: !p.display.optimizeScaling
+        ? 'Off: Windows chooses the scaling'
+        : p.display.rule === 'fixed'
+          ? `${p.display.fixedPercent}% for every display, after the graphics drivers (next sign-in)`
+          : 'Automatic after the graphics drivers: by resolution and display size (1080p and 1440p 125%, 4K 150%); different displays keep Windows’ own choice',
       bloatware: `${bloatRemoved} component${bloatRemoved === 1 ? '' : 's'} removed (where present on the image)`,
     },
     operations: {

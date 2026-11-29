@@ -35,6 +35,10 @@
     undone whatever the result (DeploymentPower.ps1): the original power plan is made active again
     and the deployment-only automatic sign-in is switched off. The report says how (power,
     autoLogon) and lists a technician action when something could not be undone.
+
+    Schema 13: when the manifest has a display block, display scaling is set after the drivers and
+    the last restart (DisplayScaling.ps1), before the report; the report's "display" section says
+    what was measured and set, and anything a person should check is a remaining task.
 #>
 [CmdletBinding()]
 param(
@@ -57,6 +61,9 @@ if (Test-Path -LiteralPath $script:HealthScript) { . $script:HealthScript -Mode 
 # Schema 12: the temporary deployment settings, undone when the deployment ends (functions only).
 $script:PowerScript = Join-Path $PSScriptRoot '..\common\DeploymentPower.ps1'
 if (Test-Path -LiteralPath $script:PowerScript) { . $script:PowerScript }
+# Schema 13: present when the deployment optimizes display scaling (functions only).
+$script:DisplayScript = Join-Path $PSScriptRoot '..\common\DisplayScaling.ps1'
+if (Test-Path -LiteralPath $script:DisplayScript) { . $script:DisplayScript }
 $script:HealthShortcut = "Windows Deployment $([char] 0x2014) Health Report"
 
 function Get-WddSystemInfo {
@@ -359,6 +366,9 @@ function New-WddReport {
     $overrides = Get-WddOverridesReport $Paths
     if ($overrides.power -and $overrides.power.technicianAction) { $remaining += "Power plan: $($overrides.power.message) $($overrides.power.technicianAction)" }
     if ($overrides.autoLogon -and [string] $overrides.autoLogon.status -ne 'Disabled' -and $overrides.autoLogon.technicianAction) { $remaining += "Automatic sign-in: $($overrides.autoLogon.message) $($overrides.autoLogon.technicianAction)" }
+    # Schema 13: display scaling (only when the deployment set it).
+    $display = $(if ($Snapshot -and $Snapshot.Contains('display') -and $Snapshot.display) { $Snapshot.display } else { $null })
+    if ($display -and [string] $display.status -in 'ManualFollowUp', 'Failed', 'Skipped') { $remaining += "Display scaling: $($display.message) $($display.followUp)".Trim() }
     $outcome = Get-WddDeploymentOutcome @{ status = 'Completed'; overall = $Overall; message = $Reason } $null
     $report = [ordered]@{
         format             = 'windows-deployment-builder/deployment-report'
@@ -398,6 +408,7 @@ function New-WddReport {
     if ($activationReport) { $report.activation = $activationReport; $report.logs['activation'] = $activationReport.log }
     if ($overrides.power) { $report.power = $overrides.power }
     if ($overrides.autoLogon) { $report.autoLogon = $overrides.autoLogon }
+    if ($display) { $report.display = $display }
     return $report
 }
 
@@ -556,6 +567,15 @@ function Format-WddReport {
         if ($al.technicianAction) { $l.Add("  ACTION  $($al.technicianAction)") }
         $l.Add('')
     }
+    # Schema 13: display scaling.
+    if ($Report.Contains('display') -and $Report.display) {
+        $ds = $Report.display
+        $l.Add('Display scaling (after the graphics drivers)')
+        $l.Add("  $($ds.status). $($ds.message)")
+        foreach ($d in @($ds.displays)) { $l.Add("  - $(if ($d.name) { $d.name } else { 'Display' }): $($d.width) x $($d.height)$(if ($d.diagonalInches) { ", $($d.diagonalInches) in" }) -> $(if ($null -ne $d.percent) { "$($d.percent)%" } else { 'unknown' })") }
+        if ($ds.followUp) { $l.Add("  $($ds.followUp)") }
+        $l.Add('')
+    }
     $l.Add('Incomplete stages')
     if (@($Report.incompleteStages).Count) { foreach ($x in $Report.incompleteStages) { $l.Add("  - $x") } } else { $l.Add('  None.') }
     $l.Add('')
@@ -629,6 +649,10 @@ function Complete-WddDeployment {
         [void] (Restore-WddTemporaryOverrides $Paths $(if ($DeadlineReached -and -not $Snapshot.allFinal) { 'deployment ended at its deadline' } else { "deployment finished ($overall)" }))
         $pv = Get-WddPowerView $Paths
         if ($pv) { $Snapshot.power = $pv }
+    }
+    # Schema 13: display scaling after the drivers and the last restart (never fails the deployment).
+    if ($Manifest.ContainsKey('display') -and $Manifest.display -and (Get-Command Invoke-WddDisplayScaling -ErrorAction SilentlyContinue)) {
+        try { $Snapshot.display = Invoke-WddDisplayScaling $Manifest $Paths $State } catch { Write-WddLog "Display scaling could not run: $($_.Exception.Message)" 'WARN' }
     }
     $report = New-WddReport $Manifest $Paths $State $Snapshot $overall $reason
     Write-WddReport $report $Paths

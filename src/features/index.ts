@@ -12,6 +12,7 @@ import * as office from './office';
 import * as additionalSoftware from './additional-software';
 import * as migration from './migration';
 import * as drivers from './drivers';
+import * as display from './display';
 import * as health from './health';
 import * as system from './system';
 import * as explorer from './explorer';
@@ -97,6 +98,7 @@ export const ALL_SETTINGS: SettingDef[] = [
   ...additionalSoftware.settings,
   ...migration.settings,
   ...drivers.settings,
+  ...display.settings,
   ...health.settings,
   ...system.settings,
   ...explorer.settings,
@@ -126,8 +128,10 @@ export const VALIDATORS: ((p: Profile, issues: Issue[]) => void)[] = [
   additionalSoftware.validate,
   migration.validate,
   drivers.validate,
+  display.validate,
   health.validate,
   desktop.validate,
+  taskbar.validate,
   start.validate,
   bloatware.validate,
   wifi.validate,
@@ -135,4 +139,4 @@ export const VALIDATORS: ((p: Profile, issues: Issue[]) => void)[] = [
   advancedXml.validate,
 ];
 
-export { setup, accounts, security, privacy, updates, windowsUpdate, applications, office, additionalSoftware, migration, drivers, health, system, explorer, taskbar, desktop, start, personalization, bloatware, virtualization, wifi, scripts, advancedXml, output };
+export { setup, accounts, security, privacy, updates, windowsUpdate, applications, office, additionalSoftware, migration, drivers, display, health, system, explorer, taskbar, desktop, start, personalization, bloatware, virtualization, wifi, scripts, advancedXml, output };

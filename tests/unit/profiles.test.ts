@@ -61,10 +61,10 @@ describe('owner-default profile', () => {
   it('sets the specified bloatware decisions', () => {
     // Schema 12 (Owner-default (3)): BingSearch, Camera, Clock, Copilot, Cortana, Office365, Outlook,
     // RdpClient, Recall, Solitaire, StickyNotes, ToDo, WindowsMediaPlayer and ZuneMusic removed too;
-    // MailCalendar untouched.
-    const remove = ['3DViewer', 'Clipchamp', 'FeedbackHub', 'Maps', 'News', 'Wallet', 'Teams', 'MixedReality', 'ZuneVideo', 'OneNote', 'People', 'QuickAssist', 'Skype', 'GetStarted', 'Weather', 'OneDrive',
+    // MailCalendar untouched. Schema 13: Get Help removed too.
+    const remove = ['3DViewer', 'Clipchamp', 'FeedbackHub', 'Maps', 'News', 'Wallet', 'Teams', 'MixedReality', 'ZuneVideo', 'OneNote', 'People', 'QuickAssist', 'Skype', 'GetHelp', 'GetStarted', 'Weather', 'OneDrive',
       'BingSearch', 'Camera', 'Clock', 'Copilot', 'Cortana', 'Office365', 'Outlook', 'RdpClient', 'Recall', 'Solitaire', 'StickyNotes', 'ToDo', 'WindowsMediaPlayer', 'ZuneMusic'];
-    const keep = ['Calculator', 'DevHome', 'GetHelp', 'Photos', 'Store', 'Paint3D', 'PowerAutomate', 'SnippingTool', 'VoiceRecorder', 'WindowsBackup', 'XboxApp', 'XboxGameBar', 'XboxIdentityProvider', 'YourPhone'];
+    const keep = ['Calculator', 'DevHome', 'Photos', 'Store', 'Paint3D', 'PowerAutomate', 'SnippingTool', 'VoiceRecorder', 'WindowsBackup', 'XboxApp', 'XboxGameBar', 'XboxIdentityProvider', 'YourPhone'];
     for (const id of remove) expect(p.bloatware[id], id).toBe('remove');
     for (const id of keep) expect(p.bloatware[id], id).toBe('keep');
     expect(p.bloatware.MailCalendar).toBe('untouched');

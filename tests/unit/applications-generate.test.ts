@@ -103,6 +103,8 @@ describe('earlier milestones are preserved', () => {
       p.monitoring.enabled = false;
       // Kept by the schema 12 migration: the earlier sign-in, layout and app removal, no device type.
       preSchema12Defaults(p);
+      // Kept by the schema 13 migration: no automatic display scaling.
+      p.display.optimizeScaling = false;
     })).xml);
   });
 
