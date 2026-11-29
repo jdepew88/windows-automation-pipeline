@@ -8,6 +8,13 @@
  */
 
 export const COMPUTER_SUFFIX = '-Computer';
+export type DeviceType = 'unspecified' | 'desktop' | 'laptop' | 'tablet';
+/** Schema 12: the suggested name follows the device type (Joe-Desktop, Joe-Laptop, Joe-Tablet); profiles without one keep -Computer. */
+export const DEVICE_SUFFIX: Record<DeviceType, string> = { unspecified: COMPUTER_SUFFIX, desktop: '-Desktop', laptop: '-Laptop', tablet: '-Tablet' };
+/** Short device codes for the per-computer (serial) name: Joe-LT-1A2B. */
+export const DEVICE_CODE: Record<DeviceType, string> = { unspecified: 'PC', desktop: 'DT', laptop: 'LT', tablet: 'TB' };
+/** Characters of the BIOS serial number at the end of a per-computer name. */
+export const SERIAL_CHARS = 4;
 export const MAX_COMPUTER_NAME = 15;
 export const MAX_USERNAME = 20;
 
@@ -50,15 +57,34 @@ export function deriveUsername(personName: string): string {
   return base;
 }
 
-export function deriveComputerName(personName: string): string {
-  const maxBase = MAX_COMPUTER_NAME - COMPUTER_SUFFIX.length; // 6
-  const base = toAsciiBase(personName)
+/** The name's letters, digits and hyphens, at most max characters (a predictable shortening). */
+function nameBase(personName: string, max: number): string {
+  return toAsciiBase(personName)
     .replace(/[^A-Za-z0-9-]/g, '')
     .replace(/-+/g, '-')
     .replace(/^-+/, '')
-    .slice(0, maxBase)
+    .slice(0, max)
     .replace(/-+$/, '');
-  return base ? `${base}${COMPUTER_SUFFIX}` : '';
+}
+
+/**
+ * The suggested computer name: the person's name (shortened to fit) plus the device suffix, within
+ * the 15-character NetBIOS limit. "Joe" + laptop = Joe-Laptop; "Alexandria" + desktop = Alexand-Desktop.
+ */
+export function deriveComputerName(personName: string, deviceType: DeviceType = 'unspecified'): string {
+  const suffix = DEVICE_SUFFIX[deviceType];
+  const base = nameBase(personName, MAX_COMPUTER_NAME - suffix.length);
+  return base ? `${base}${suffix}` : '';
+}
+
+/**
+ * The fixed part of a per-computer name (computerNameMode "serial"): Joe-LT- ; the deployment adds
+ * the last SERIAL_CHARS letters or digits of the BIOS serial number (Joe-LT-1A2B).
+ */
+export function serialNamePrefix(personName: string, deviceType: DeviceType = 'unspecified'): string {
+  const code = `-${DEVICE_CODE[deviceType]}-`;
+  const base = nameBase(personName, MAX_COMPUTER_NAME - code.length - SERIAL_CHARS);
+  return base ? `${base}${code}` : '';
 }
 
 /** Returns a problem description, or undefined when the username is acceptable. */
@@ -87,18 +113,24 @@ export interface Identity {
   username: string;
   /** Undefined when Windows should generate a random name. */
   computerName?: string;
+  /** computerNameMode "serial": the prefix the deployment completes with the BIOS serial number. computerName is then the fallback name. */
+  serialPrefix?: string;
 }
 
 export function resolveIdentity(a: {
   personName: string;
   usernameMode: 'derived' | 'custom';
   customUsername: string;
-  computerNameMode: 'derived' | 'custom' | 'random';
+  computerNameMode: 'derived' | 'custom' | 'random' | 'serial';
   customComputerName: string;
+  deviceType?: DeviceType;
 }): Identity {
   const displayName = deriveDisplayName(a.personName);
   const username = a.usernameMode === 'custom' ? a.customUsername : deriveUsername(a.personName);
+  const device = a.deviceType ?? 'unspecified';
   const computerName =
-    a.computerNameMode === 'random' ? undefined : a.computerNameMode === 'custom' ? a.customComputerName : deriveComputerName(a.personName);
-  return { displayName: displayName || username, username, computerName };
+    a.computerNameMode === 'random' ? undefined : a.computerNameMode === 'custom' ? a.customComputerName : deriveComputerName(a.personName, device);
+  const id: Identity = { displayName: displayName || username, username, computerName };
+  if (a.computerNameMode === 'serial') id.serialPrefix = serialNamePrefix(a.personName, device);
+  return id;
 }

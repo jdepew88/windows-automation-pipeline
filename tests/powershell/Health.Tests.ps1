@@ -254,7 +254,7 @@ Test-HealthScenario 'package: health engine, plan and template embedded and stag
     Assert-Equal $keys.Count 12 'twelve selected applications, not the catalog'
     Assert-True ($keys -notcontains 'catalog:rustdesk') 'the removed RustDesk is not expected'
     Assert-Equal (@($cfg.applications.items | Where-Object { -not $_.required }) | ForEach-Object { $_.key }) 'winget:videolan.vlc' 'VLC is optional'
-    Assert-Equal "$($cfg.account.username) $($cfg.identity.computerName) $($cfg.windows.expectedEditionIds -join ',')" 'owner owner-Computer Professional' 'account, name, edition'
+    Assert-Equal "$($cfg.account.username) $($cfg.identity.computerName) $($cfg.windows.expectedEditionIds -join ',')" 'owner owner-Desktop Professional' 'account, name, edition'
     Assert-Equal $cfg.windowsUpdate.drivers 'include' 'new deployments let Windows Update offer drivers'
     $drv = Read-WddJson (Join-Path $script:pkgRoot 'scripts\drivers\drivers-config.json')
     Assert-Equal $drv.windowsUpdate.drivers 'include' 'the driver stage receives the same driver policy'
@@ -281,7 +281,7 @@ Test-HealthScenario 'A. perfect deployment: every objective verified against Win
     Assert-Equal (@($r.applications) | Where-Object { $_.key -eq 'msstore:9np83lwlpz9k' }).independent 'Found' 'Store app found as a Store package'
     Assert-Equal (Get-Finding $r 'windows.edition').status 'Pass' 'edition'
     Assert-Equal (Get-Finding $r 'account.role').status 'Pass' 'owner is an administrator'
-    Assert-Equal (Get-Finding $r 'identity.computerName').observed 'owner-Computer (active)' 'computer name'
+    Assert-Equal (Get-Finding $r 'identity.computerName').observed 'owner-Desktop (active)' 'computer name'
     Assert-Equal (Get-Finding $r 'custom.explorer.showFileExtensions').status 'Pass' 'earlier customization verified in the owner''s hive'
     Assert-Equal @($r.findings | ForEach-Object { $_.id } | Select-Object -Unique).Count @($r.findings).Count 'finding ids are unique'
     foreach ($x in @($r.checklist)) { Assert-True ($x.state -in 'done', 'confirm', 'notApplicable') "checklist $($x.id) is $($x.state)" }
@@ -295,7 +295,7 @@ Test-HealthScenario 'A. perfect deployment: every objective verified against Win
     Assert-True ((Get-Content -Raw $script:Paths.ReportText) -match 'Deployment verification \(Phase 9, read-only\)') 'text report section'
     $h = Read-WddJson (Join-Path $script:Paths.Root 'reports\health\customer-handoff.json')
     Assert-Equal $h.headline 'Your computer is set up and ready to use.' 'customer headline'
-    Assert-Equal "$($h.computerName) $($h.windows) $($h.account)" 'owner-Computer Windows 11 Pro owner' 'customer basics'
+    Assert-Equal "$($h.computerName) $($h.windows) $($h.account)" 'owner-Desktop Windows 11 Pro owner' 'customer basics'
     Assert-Equal @($h.applications.installed).Count 12 'installed applications listed for the customer'
     Assert-True (@($h.actions | Where-Object { $_ -match 'Bitwarden' }).Count -eq 1) 'sign-in task for Bitwarden'
     Assert-Equal $h.notes 'Your files from the old computer are in Documents. Call us with any question.' 'technician notes'
@@ -675,7 +675,7 @@ Test-HealthScenario 'faults: wrong edition, disabled security, profile mismatch 
         @{ n = 'edition'; set = { $script:M.os.editionId = 'Core' }; undo = { $script:M.os.editionId = 'Professional' } }
         @{ n = 'defender'; set = { $script:M.defender.realTimeProtectionEnabled = $false }; undo = { $script:M.defender.realTimeProtectionEnabled = $true } }
         @{ n = 'account'; set = { $script:M.admins = @('S-1-5-21-1000-2000-3000-500') }; undo = { $script:M.admins = @($script:SimUserSid, 'S-1-5-21-1000-2000-3000-500') } }
-        @{ n = 'computer name'; set = { $script:M.names.active = 'DESKTOP-ABC123' }; undo = { $script:M.names.active = 'owner-Computer' } }
+        @{ n = 'computer name'; set = { $script:M.names.active = 'DESKTOP-ABC123' }; undo = { $script:M.names.active = 'owner-Desktop' } }
         @{ n = 'autologon left on'; set = { } ; undo = { } }
         @{ n = 'probe unavailable'; set = { $script:M.fail = @('firewall') }; undo = { $script:M.fail = @() } }
         @{ n = 'disk nearly full'; set = { $script:M.volume.free = 1GB }; undo = { $script:M.volume.free = 420GB } }

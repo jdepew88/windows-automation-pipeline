@@ -162,8 +162,9 @@ test.describe('Quick Deployment step 2: live profile selection', () => {
     expect(step2).not.toContain(GIT);
     expect(step2).not.toContain(MUSICBEE);
     // Forward, back and forward again: nothing stale comes back.
+    // Schema 12: Next from Customer type opens Office & applications (no separate network step).
     await wiz(page).locator('[data-wiz="top-next"]').click();
-    await goStep(page, 'apps');
+    await expect(wiz(page)).toHaveAttribute('data-step', 'apps');
     await wiz(page).locator('[data-wiz="top-back"]').click();
     await goStep(page, 'type');
     expect((await ticked(page)).sort()).toEqual(step2);

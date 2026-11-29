@@ -16,24 +16,28 @@ describe('owner-default profile', () => {
 
   it('records the owner decisions from the specification', () => {
     expect(p.setup).toMatchObject({ languageMode: 'unattended', imageLanguage: 'en-US', userLocale: 'en-US', keyboard: '00000409', geoLocation: '244', editionMode: 'genericKey', editionId: 'pro', diskMode: 'interactive' });
-    expect(p.accounts).toMatchObject({ accountMode: 'unattendedLocal', accountGroup: 'Administrators', password: '', autoLogon: 'persistent', computerNameMode: 'derived', usernameMode: 'derived', lockoutMode: 'default', passwordExpirationMode: 'default' });
+    // Schema 12 (Owner-default (3)): network requirement bypass on, sensitive setup files kept.
+    expect(p.setup).toMatchObject({ bypassNetworkCheck: true, keepSensitiveFiles: true, bypassTpmCheck: false, bypassCpuCheck: false, bypassSecureBootCheck: false });
+    expect(p.accounts).toMatchObject({ accountMode: 'unattendedLocal', hideOnlineAccountScreens: true, accountGroup: 'Administrators', password: '', autoLogon: 'deploymentOnly', computerNameMode: 'derived', usernameMode: 'derived', deviceType: 'desktop', touchscreen: 'no', lockoutMode: 'default', passwordExpirationMode: 'default' });
     expect(p.security).toMatchObject({ uacLevel: 'noDim', disableSmartScreen: false, disableSmartAppControl: false, systemRestore: 'enable', preventDeviceEncryption: false, enableRemoteDesktop: false, processAudit: 'disabled', disableInsiderBuilds: true, appLockerMode: 'none' });
     expect(p.privacy.expressSettings).toBe('disableAll');
     // Phase 9: Windows Update may supply compatible drivers to new deployments (the driver stage waits for it).
     expect(p.updates).toEqual({ mode: 'notifyInstall', excludeDrivers: false, preventAutomaticReboot: false });
-    expect(p.system).toMatchObject({ disableFastStartup: true, disableErrorReporting: true, powerShellExecutionPolicy: 'remoteSigned', hardenSystemDriveAcl: false, enableLongPaths: false, deleteJunctions: false, disableLastAccess: false, turnOffSystemSounds: false, deleteWindowsOld: false, disableAutomaticRestartSignOn: false, disableWpbt: false, preventDeviceApps: true, disablePointerPrecision: true, hideEdgeFirstRun: true, disableEdgeStartupBoost: true, makeEdgeUninstallable: false });
-    expect(p.explorer).toMatchObject({ showFileExtensions: true, hiddenFiles: 'hideAll', launchToThisPC: true, classicContextMenu: false, removeShortcutArrows: true });
-    expect(p.taskbar).toMatchObject({ leftAlign: true, search: 'icon', hideTaskView: false, disableWidgets: true });
+    expect(p.system).toMatchObject({ disableFastStartup: true, disableErrorReporting: true, powerShellExecutionPolicy: 'remoteSigned', hardenSystemDriveAcl: false, enableLongPaths: false, deleteJunctions: false, disableLastAccess: false, turnOffSystemSounds: false, deleteWindowsOld: true, disableAutomaticRestartSignOn: false, disableWpbt: false, preventDeviceApps: true, disablePointerPrecision: true, hideEdgeFirstRun: true, disableEdgeStartupBoost: true, makeEdgeUninstallable: false, preventSleepDuringDeployment: true });
+    expect(p.explorer).toMatchObject({ showFileExtensions: true, hiddenFiles: 'showHidden', launchToThisPC: true, classicContextMenu: false, removeShortcutArrows: true, showEndTask: true, hideRecentInHome: false, hideFrequentFolders: false });
+    expect(p.taskbar).toMatchObject({ leftAlign: true, search: 'icon', hideTaskView: false, disableWidgets: true, icons: 'empty' });
     expect(Object.entries(p.desktop.icons).filter(([, v]) => v).map(([k]) => k)).toEqual(['RecycleBin']);
     expect(p.desktop.deleteEdgeShortcut).toBe(true);
     expect(Object.entries(p.start.folders).filter(([, v]) => v).map(([k]) => k).sort()).toEqual(['Downloads', 'PersonalFolder', 'Pictures', 'Settings']);
-    expect(p.start.pinsMode).toBe('default');
+    expect(p.start).toMatchObject({ pinsMode: 'empty', hideRecommendations: true, hideRecentFiles: false, hideRecentlyAddedApps: false });
     expect(p.virtualization).toEqual({ disableCoreIsolation: false, vboxGuestAdditions: false, vmwareTools: false, virtioGuestTools: false, parallelsTools: false });
     expect(p.wifi.mode).toBe('interactive');
+    // Not answered: the review asks for Ethernet, Wi-Fi or no network (and warns until then).
+    expect(p.wifi.connection).toBe('unspecified');
     expect(p.wifi.password).toBe('');
     expect(p.scripts).toEqual({ system: [], defaultUser: [], firstLogon: [], userOnce: [], restartExplorer: false });
     expect(p.advancedXml.components).toEqual([]);
-    expect(p.output.answerFileName).toBe('autounattend.xml');
+    expect(p.output).toEqual({ answerFileName: 'autounattend.xml', profileSecrets: 'omit' });
     expect(p.deferred).toEqual({ installPowerShell7: true });
   });
 
@@ -55,11 +59,15 @@ describe('owner-default profile', () => {
   });
 
   it('sets the specified bloatware decisions', () => {
-    const remove = ['3DViewer', 'Clipchamp', 'FeedbackHub', 'Maps', 'News', 'Wallet', 'Teams', 'MixedReality', 'ZuneVideo', 'OneNote', 'People', 'QuickAssist', 'Skype', 'GetStarted', 'Weather', 'OneDrive'];
-    const keep = ['Clock', 'Calculator', 'Camera', 'DevHome', 'GetHelp', 'MailCalendar', 'ZuneMusic', 'Photos', 'Store', 'ToDo', 'Paint3D', 'PowerAutomate', 'SnippingTool', 'Solitaire', 'VoiceRecorder', 'StickyNotes', 'WindowsBackup', 'XboxApp', 'XboxGameBar', 'XboxIdentityProvider', 'YourPhone'];
+    // Schema 12 (Owner-default (3)): BingSearch, Camera, Clock, Copilot, Cortana, Office365, Outlook,
+    // RdpClient, Recall, Solitaire, StickyNotes, ToDo, WindowsMediaPlayer and ZuneMusic removed too;
+    // MailCalendar untouched.
+    const remove = ['3DViewer', 'Clipchamp', 'FeedbackHub', 'Maps', 'News', 'Wallet', 'Teams', 'MixedReality', 'ZuneVideo', 'OneNote', 'People', 'QuickAssist', 'Skype', 'GetStarted', 'Weather', 'OneDrive',
+      'BingSearch', 'Camera', 'Clock', 'Copilot', 'Cortana', 'Office365', 'Outlook', 'RdpClient', 'Recall', 'Solitaire', 'StickyNotes', 'ToDo', 'WindowsMediaPlayer', 'ZuneMusic'];
+    const keep = ['Calculator', 'DevHome', 'GetHelp', 'Photos', 'Store', 'Paint3D', 'PowerAutomate', 'SnippingTool', 'VoiceRecorder', 'WindowsBackup', 'XboxApp', 'XboxGameBar', 'XboxIdentityProvider', 'YourPhone'];
     for (const id of remove) expect(p.bloatware[id], id).toBe('remove');
     for (const id of keep) expect(p.bloatware[id], id).toBe('keep');
-    expect(p.bloatware.Cortana).toBe('untouched');
+    expect(p.bloatware.MailCalendar).toBe('untouched');
     expect(Object.values(p.bloatware).filter((v) => v === 'remove')).toHaveLength(remove.length);
   });
 
@@ -116,6 +124,7 @@ describe('import/export', () => {
     const r = importProfile(JSON.stringify({ schemaVersion: 1, accounts: { personName: 'Kim' }, bloatware: { Calculator: 'remove' } }));
     expect(r.errors).toEqual([]);
     expect(r.profile!.accounts.personName).toBe('Kim');
+    // A field an older file does not have keeps the default of its time (schema 12 migration), not the new one.
     expect(r.profile!.accounts.autoLogon).toBe('persistent');
     expect(r.profile!.bloatware.Calculator).toBe('remove');
     expect(r.profile!.bloatware.Clipchamp).toBe('remove');

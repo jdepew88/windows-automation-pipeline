@@ -16,7 +16,7 @@ const MS_DOCS = 'Microsoft Learn: Deploy Office LTSC 2021 / 2024; Activate volum
 export const settings: SettingDef[] = [
   {
     path: 'office.product',
-    section: 'applications',
+    section: 'office',
     label: 'Microsoft Office LTSC (volume licensed)',
     control: 'radio',
     choices: [
@@ -36,7 +36,7 @@ export const settings: SettingDef[] = [
   },
   {
     path: 'office.removeMsiOffice',
-    section: 'applications',
+    section: 'office',
     label: 'Remove Windows Installer (MSI) Office 2016 and earlier first',
     control: 'checkbox',
     description:
@@ -51,7 +51,7 @@ export const settings: SettingDef[] = [
   },
   {
     path: 'activation.windows',
-    section: 'applications',
+    section: 'office',
     label: 'Windows activation',
     control: 'radio',
     choices: [
@@ -68,7 +68,7 @@ export const settings: SettingDef[] = [
   },
   {
     path: 'activation.windowsMethod',
-    section: 'applications',
+    section: 'office',
     label: 'Windows: Microsoft activation method',
     control: 'radio',
     choices: [
@@ -86,7 +86,7 @@ export const settings: SettingDef[] = [
   },
   {
     path: 'activation.windowsKmsHost',
-    section: 'applications',
+    section: 'office',
     label: 'Windows: KMS host (optional)',
     control: 'text',
     placeholder: 'kms.example.org or kms.example.org:1688',
@@ -100,7 +100,7 @@ export const settings: SettingDef[] = [
   },
   {
     path: 'activation.office',
-    section: 'applications',
+    section: 'office',
     label: 'Office activation',
     control: 'radio',
     choices: [
@@ -118,7 +118,7 @@ export const settings: SettingDef[] = [
   },
   {
     path: 'activation.officeMethod',
-    section: 'applications',
+    section: 'office',
     label: 'Office: Microsoft activation method',
     control: 'radio',
     choices: [
@@ -136,7 +136,7 @@ export const settings: SettingDef[] = [
   },
   {
     path: 'activation.officeKmsHost',
-    section: 'applications',
+    section: 'office',
     label: 'Office: KMS host (optional)',
     control: 'text',
     placeholder: 'kms.example.org or kms.example.org:1688',

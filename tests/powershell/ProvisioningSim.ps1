@@ -61,7 +61,94 @@ function Reset-Sim {
     $script:SimAuFail = $false
     # Phase 9: a healthy simulated Windows for the health engine (HealthSim.ps1), when it is loaded.
     if (Get-Command Reset-HealthSim -ErrorAction SilentlyContinue) { Reset-HealthSim }
+    Reset-PowerSim
 }
+
+# ------------------------------------------------------------------------------------------------
+# Schema 12: simulated power plans (powercfg) and Winlogon values. DeploymentPower.ps1 reaches the
+# computer only through Invoke-WdpPowerCfg, Invoke-WdpWinlogon and Register-WdpGuardTask; these
+# replace them. As a second line of defence the real adapters refuse to run in this process.
+# ------------------------------------------------------------------------------------------------
+
+$env:WDB_NO_SYSTEM_CHANGES = '1'
+$script:SimBalanced = '381b4222-f694-41f0-9685-ff5bb260df2e'
+$script:SimHighPerformance = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+
+function New-SimScheme {
+    param([string] $Name, [int] $SleepAc = 1800, [int] $SleepDc = 900)
+    @{ name = $Name; values = @{ 'SUB_SLEEP/STANDBYIDLE' = @{ ac = $SleepAc; dc = $SleepDc }; 'SUB_SLEEP/HIBERNATEIDLE' = @{ ac = 10800; dc = 3600 }; 'SUB_VIDEO/VIDEOIDLE' = @{ ac = 600; dc = 300 }; 'SUB_BATTERY/BATACTIONCRIT' = @{ ac = 2; dc = 2 } } }
+}
+
+function Reset-PowerSim {
+    $schemes = @{}
+    $schemes[$script:SimBalanced] = New-SimScheme 'Balanced'
+    $schemes[$script:SimHighPerformance] = New-SimScheme 'High performance' 3600 1800
+    $script:SimPower = @{ Schemes = $schemes; Active = $script:SimBalanced; Calls = New-Object System.Collections.Generic.List[string]; FailOn = ''; ActivateIgnored = $false }
+    $script:SimWinlogon = @{ AutoAdminLogon = '1'; AutoLogonCount = 2; DefaultUserName = 'Alex'; DefaultPassword = 'sim-not-a-real-password' }
+    $script:SimWinlogonCalls = New-Object System.Collections.Generic.List[string]
+    $script:SimWinlogonFails = $false
+    $script:SimAlive = @()
+}
+
+function Invoke-WdpPowerCfg {
+    param([string[]] $Arguments)
+    $sp = $script:SimPower
+    $line = ($Arguments -join ' ')
+    $sp.Calls.Add($line)
+    $fail = @{ ExitCode = 1; Output = @("simulated powercfg failure: $line") }
+    if ($sp.FailOn -and $line -match $sp.FailOn) { return $fail }
+    $a = @($Arguments | ForEach-Object { ([string] $_) })
+    $g = $(if ($a.Count -gt 1) { $a[1].ToLowerInvariant() } else { '' })
+    switch ($a[0]) {
+        '/getactivescheme' { return @{ ExitCode = 0; Output = @("Power Scheme GUID: $($sp.Active)  ($($sp.Schemes[$sp.Active].name))") } }
+        '/list' {
+            $out = @('', 'Existing Power Schemes (* Active)', '-----------------------------------')
+            foreach ($k in $sp.Schemes.Keys) { $out += "Power Scheme GUID: $k  ($($sp.Schemes[$k].name))$(if ($k -eq $sp.Active) { ' *' })" }
+            return @{ ExitCode = 0; Output = $out }
+        }
+        '/query' {
+            if (-not $sp.Schemes.ContainsKey($g)) { return $fail }
+            $v = $sp.Schemes[$g].values["$($a[2])/$($a[3])"]
+            if (-not $v) { return $fail }
+            return @{ ExitCode = 0; Output = @("Power Scheme GUID: $g  ($($sp.Schemes[$g].name))", "  Subgroup GUID: x  ($($a[2]))", "    Power Setting GUID: y  ($($a[3]))", '      Minimum Possible Setting: 0x00000000', '      Maximum Possible Setting: 0xffffffff', '      Possible Settings increment: 0x00000001', '      Possible Settings units: Seconds', ('    Current AC Power Setting Index: 0x{0:x8}' -f [int] $v.ac), ('    Current DC Power Setting Index: 0x{0:x8}' -f [int] $v.dc)) }
+        }
+        '/duplicatescheme' {
+            if (-not $sp.Schemes.ContainsKey($g)) { return $fail }
+            $dest = $(if ($a.Count -gt 2) { $a[2].ToLowerInvariant() } else { [guid]::NewGuid().ToString() })
+            $src = $sp.Schemes[$g]
+            $vals = @{}
+            foreach ($k in $src.values.Keys) { $vals[$k] = @{ ac = $src.values[$k].ac; dc = $src.values[$k].dc } }
+            $sp.Schemes[$dest] = @{ name = $src.name; values = $vals }
+            return @{ ExitCode = 0; Output = @("Power Scheme GUID: $dest  ($($src.name))") }
+        }
+        '/changename' { if (-not $sp.Schemes.ContainsKey($g)) { return $fail }; $sp.Schemes[$g].name = $a[2]; return @{ ExitCode = 0; Output = @() } }
+        { $_ -in '/setacvalueindex', '/setdcvalueindex' } {
+            if (-not $sp.Schemes.ContainsKey($g)) { return $fail }
+            $k = "$($a[2])/$($a[3])"
+            if (-not $sp.Schemes[$g].values.ContainsKey($k)) { $sp.Schemes[$g].values[$k] = @{ ac = 0; dc = 0 } }
+            if ($a[0] -eq '/setacvalueindex') { $sp.Schemes[$g].values[$k].ac = [int] $a[4] } else { $sp.Schemes[$g].values[$k].dc = [int] $a[4] }
+            return @{ ExitCode = 0; Output = @() }
+        }
+        '/setactive' { if (-not $sp.Schemes.ContainsKey($g)) { return $fail }; if (-not $sp.ActivateIgnored) { $sp.Active = $g }; return @{ ExitCode = 0; Output = @() } }
+        '/delete' { if (-not $sp.Schemes.ContainsKey($g) -or $g -eq $sp.Active) { return $fail }; $sp.Schemes.Remove($g); return @{ ExitCode = 0; Output = @() } }
+    }
+    return $fail
+}
+
+function Invoke-WdpWinlogon {
+    param([string] $Operation, [string] $Name = '', [string] $Value = '')
+    $script:SimWinlogonCalls.Add("$Operation $Name".Trim())
+    if ($script:SimWinlogonFails -and $Operation -ne 'Get') { throw 'Access is denied (simulated)' }
+    $w = $script:SimWinlogon
+    switch ($Operation) {
+        'Get' { return @{ AutoAdminLogon = [string] $w['AutoAdminLogon']; AutoLogonCount = $(if ($w.ContainsKey('AutoLogonCount')) { [int] $w['AutoLogonCount'] } else { $null }); DefaultUserName = [string] $w['DefaultUserName']; PasswordStored = $w.ContainsKey('DefaultPassword') } }
+        'Set' { $w[$Name] = $Value }
+        'Remove' { [void] $w.Remove($Name) }
+    }
+}
+
+function Register-WdpGuardTask { param([hashtable] $Paths, [hashtable] $Manifest) $script:SimTasks['\WindowsDeploymentBuilder\PowerGuard'] = 'SYSTEM' }
+function Test-WdpProcessAlive { param([int] $ProcessId) $script:SimAlive -contains $ProcessId }
 
 function Get-WddNow { $script:SimNow }
 function Get-WddBootTime { $script:SimBoot }

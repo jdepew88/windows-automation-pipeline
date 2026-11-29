@@ -45,6 +45,9 @@
                                  installation evidence (ApplicationEngine.ps1 -Mode Verify, a
                                  separate process); installs nothing. Exit 0 all verified, 10 some
                                  pending (sign-in, restart, user profile), 20 some failed, 1 not possible
+      -Action RevokeMonitorAccess
+                                 The deployment monitor's access link stops working; the monitor issues
+                                 a new one within a minute (shown in the Deployment Progress window)
       -Action CheckAppUpdates    READ-ONLY: the health audit with a WinGet listing of available updates
                                  for the selected applications (DeploymentHealth.ps1 -CheckAppUpdates;
                                  run it as the deployment user: WinGet cannot list them as SYSTEM)
@@ -62,6 +65,11 @@
     manual catalog entries, unresolved identifiers and anything already installed are refused. No
     input is ever executed: operation ids must match a strict pattern and the permitted set.
 
+    Schema 12: RetryFailed, Retry and Resume reopen the deployment with its temporary power mode on
+    again (DeploymentPower.ps1); the monitor's end restores the original plan. RetryWindowsUpdate's
+    install modes hold the power mode while the tool runs and restore it afterwards when the
+    deployment has ended (the guard task does it if the computer restarts first).
+
     Exit codes: Status returns the outcome code (0 Succeeded, 10 CompletedWithWarnings,
     20 CompletedWithFailures, 25 Incomplete, 30/31/32 paused for network/reboot/user, 40 InProgress,
     50 FailedToInitialize, 60 Failed). Actions return 0 (done), 1 (refused or nothing to do),
@@ -71,7 +79,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Menu', 'Status', 'PendingActions', 'RetryFailed', 'Retry', 'Resume', 'RestoreSettings', 'AddDrivers', 'ExportDiagnostics', 'Verify', 'Activate', 'CheckActivation', 'RetryWindowsUpdate', 'ReverifyApplications', 'CheckAppUpdates')]
+    [ValidateSet('Menu', 'Status', 'PendingActions', 'RetryFailed', 'Retry', 'Resume', 'RestoreSettings', 'AddDrivers', 'ExportDiagnostics', 'Verify', 'Activate', 'CheckActivation', 'RetryWindowsUpdate', 'ReverifyApplications', 'CheckAppUpdates', 'RevokeMonitorAccess')]
     [string] $Action = 'Menu',
     [ValidateSet('Status', 'Scan', 'RetryUpdates', 'RetryDrivers', 'RetryAll', 'ExportDiagnostics', 'HealthAudit')]
     [string] $UpdateMode = 'Status',
@@ -441,6 +449,8 @@ function Invoke-WdrRecovery {
         $state.recoveries = @(@($state.recoveries) + @(@{ atUtc = (Get-WddNow).ToString('o'); by = $identity.Name; action = $Mode; accepted = @($accepted); refused = @($refused | ForEach-Object { $_.operationId }); retargetUser = [bool] $RetargetUser }))
         Save-WddState $Paths $state
         if ($reopen) {
+            # Schema 12: no automatic sleep again while the reopened stages run; the monitor's end restores it.
+            if (Get-Command Enable-WddTemporaryOverrides -ErrorAction SilentlyContinue) { [void] (Enable-WddTemporaryOverrides $Manifest $Paths "recovery ($Mode)") }
             Register-WddMonitorTask $Paths $Manifest
             try { Start-WddTask $script:MonitorTask.path $script:MonitorTask.name } catch { }
         }
@@ -677,7 +687,13 @@ function Invoke-WdrAction {
             # Engine 2.0.0: the standalone Retry Windows Update tool shipped with the update engine.
             $tool = Join-Path $Paths.Package 'scripts\windows-update\Invoke-WindowsUpdateRetry.ps1'
             if (-not (Test-Path -LiteralPath $tool)) { return @{ Text = 'Retry Windows Update is not part of this deployment package (Windows Update automation was off, or the package predates engine 2.0.0). Copy the Windows Update retry kit to this computer and run it from there.'; Exit = 1 } }
-            $out = Invoke-WdrUpdateRetryTool $tool $UpdateMode $Paths.Root $Json $OutputPath
+            # Schema 12: the install modes run for a long time in this window: no automatic sleep meanwhile
+            # (held by this process; the guard undoes it if the computer restarts), restored afterwards
+            # unless the deployment itself is running again (then its own end restores it).
+            $installs = $UpdateMode -in 'RetryUpdates', 'RetryDrivers', 'RetryAll'
+            if ($installs -and (Get-Command Enable-WddTemporaryOverrides -ErrorAction SilentlyContinue) -and (Get-WddIdentity).IsAdmin) { [void] (Enable-WddTemporaryOverrides $Manifest $Paths "recovery (RetryWindowsUpdate $UpdateMode)" -HoldForProcess) }
+            try { $out = Invoke-WdrUpdateRetryTool $tool $UpdateMode $Paths.Root $Json $OutputPath }
+            finally { if ($installs -and (Get-Command Restore-WddTemporaryOverrides -ErrorAction SilentlyContinue)) { [void] (Restore-WddTemporaryOverrides $Paths "recovery (RetryWindowsUpdate $UpdateMode) finished" -OnlyIfTerminal) } }
             return @{ Text = ($out.Text -join "`r`n"); Exit = $(if ($out.Exit -eq 0) { 0 } else { 1 }) }
         }
         { $_ -in 'Activate', 'CheckActivation' } {
@@ -699,6 +715,18 @@ function Invoke-WdrAction {
             }
             $text = (@($out.Text) + @('', "Reverify applications (read-only): $what")) -join "`r`n"
             return @{ Text = $text; Exit = $(if ($out.Exit -in 0, 10, 20) { [int] $out.Exit } else { 1 }) }
+        }
+        'RevokeMonitorAccess' {
+            # Schema 12: the current monitor link stops working; the monitor issues a new one within a
+            # minute and the Deployment Progress window shows it. Changes nothing else.
+            $info = Read-WddJson $Paths.MonitorInfo
+            if (-not ($info -is [hashtable]) -or -not $info['token']) { return @{ Text = 'The deployment monitor is not running on this computer: there is no access link to revoke.'; Exit = 0 } }
+            $info.token = ''
+            $info.tokenExpiresUtc = (Get-WddNow).ToString('o')
+            Write-WddJson $Paths.MonitorInfo $info
+            Write-WddLog 'Recovery: the deployment monitor access link was revoked; a new one is issued within a minute.'
+            try { Add-WddActivity $Paths 'The monitor access link was revoked by the technician; a new one is shown in the Deployment Progress window.' } catch { }
+            return @{ Text = 'The monitor access link was revoked. Within a minute the monitor issues a new one; the Deployment Progress window on this computer shows the new address. Devices that had the old link lose access.'; Exit = 0 }
         }
         'CheckAppUpdates' {
             # Read-only: the health audit with a WinGet update listing (never an installation).
@@ -806,6 +834,7 @@ function Show-WdrMenu {
         Write-Output '  9  Health audit: verify the computer now (writes only its report)'
         Write-Output '  V  Reverify applications: check every selected application again for its evidence'
         Write-Output '  C  Check for application updates (WinGet list; installs nothing)'
+        Write-Output '  L  Revoke the deployment monitor link (a new one is shown in the progress window)'
         Write-Output ' Installs or changes this computer:'
         Write-Output '  2  Retry failed operations   4  Retry one application     5  Resume interrupted provisioning'
         Write-Output '  7  Restore application settings from a backup folder'
@@ -831,6 +860,7 @@ function Show-WdrMenu {
             '9' { Invoke-WdrAction $Manifest $Paths 'Verify' }
             { $_ -ieq 'V' } { Invoke-WdrAction $Manifest $Paths 'ReverifyApplications' }
             { $_ -ieq 'C' } { Invoke-WdrAction $Manifest $Paths 'CheckAppUpdates' }
+            { $_ -ieq 'L' } { Invoke-WdrAction $Manifest $Paths 'RevokeMonitorAccess' }
             { $_ -ieq 'U' } {
                 Write-Output '  Read-only:  S Status, recovery history and hardware problems   C Check for updates (search only)'
                 Write-Output '              H Health audit   E Export diagnostics'

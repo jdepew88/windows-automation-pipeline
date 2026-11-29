@@ -18,6 +18,7 @@ export type SectionId =
   | 'privacy'
   | 'updates'
   | 'windowsUpdate'
+  | 'office'
   | 'applications'
   | 'additionalSoftware'
   | 'migration'

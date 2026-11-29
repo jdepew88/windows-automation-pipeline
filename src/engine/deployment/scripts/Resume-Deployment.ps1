@@ -78,6 +78,8 @@ function Invoke-WddResume {
             }
         }
         Save-WddState $Paths $state
+        # Schema 12: the reopened deployment runs without automatic sleep again; its end restores the plan.
+        if (Get-Command Enable-WddTemporaryOverrides -ErrorAction SilentlyContinue) { [void] (Enable-WddTemporaryOverrides $manifest $Paths 'resumed manually') }
         try { Register-WddMonitorTask $Paths $manifest }
         catch {
             $script:ResumeDetail = "The monitor task $($script:MonitorTask.path)$($script:MonitorTask.name) could not be registered: $($_.Exception.Message)"

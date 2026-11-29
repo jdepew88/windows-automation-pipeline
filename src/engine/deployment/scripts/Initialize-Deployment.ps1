@@ -44,6 +44,9 @@ $script:InitMain = $MyInvocation.InvocationName -ne '.'
 $script:InitArgs = @{ SourceMode = $SourceMode; SourceRoot = $SourceRoot; EmbeddedRoot = $EmbeddedRoot; NoConsole = [bool] $NoConsole }
 . (Join-Path $PSScriptRoot '..\common\DeploymentCommon.ps1')
 . (Join-Path $PSScriptRoot 'Stage-Deployment.ps1')
+# Schema 12: the temporary deployment settings (no automatic sleep, deployment-only automatic sign-in).
+$script:PowerScript = Join-Path $PSScriptRoot '..\common\DeploymentPower.ps1'
+if (Test-Path -LiteralPath $script:PowerScript) { . $script:PowerScript }
 
 $script:MonitorTask = @{ path = '\WindowsDeploymentBuilder\'; name = 'Deployment' }
 $script:ProgressTask = @{ path = '\WindowsDeploymentBuilder\'; name = 'Progress' }
@@ -271,16 +274,26 @@ function Invoke-WddInitialize {
     $mutex = Enter-WddMutex 120
     if (-not $mutex) { Write-WddLog 'Another deployment process is running; nothing to do.' 'WARN'; return 'Busy' }
     try {
+        # Schema 12: when this deployment cannot run, its deployment-only automatic sign-in (from the
+        # answer file) is switched off now; otherwise Windows' own sign-in count would keep it on.
+        $autoLogonOff = {
+            param([string] $Why)
+            if ((Get-Command Get-WddOverrideRequest -ErrorAction SilentlyContinue) -and (Get-WddOverrideRequest $Manifest).AutoLogon) {
+                try { [void] (Enable-WdpAutoLogonRecord $Paths (Get-WddOverrideRequest $Manifest).AutoLogon $Why); [void] (Disable-WdpDeploymentAutoLogon $Paths "the deployment could not start ($Why)") } catch { Write-WddLog "Automatic sign-in: $($_.Exception.Message)" 'WARN' }
+            }
+        }
         $read = Read-WddDeploymentState $Paths
         if ($read.Source -eq 'corrupt') {
             # Never start over on top of a damaged state: that would launch stages a second time.
             Write-WddLog "The deployment state is damaged ($($read.Problem)); refusing to start over. Run DeploymentRecovery.ps1 -Action Resume." 'ERROR'
+            & $autoLogonOff 'state damaged'
             return 'StateCorrupt'
         }
         $state = $read.State
         if ($state) {
             if ($state.packageId -ne $Manifest.packageId -and $state.status -notin 'Completed', 'StagingFailed') {
                 Write-WddLog "A different deployment ($($state.packageId)) is still in progress; refusing to start $($Manifest.packageId). Finish or reset it first (see recovery instructions)." 'ERROR'
+                & $autoLogonOff 'another deployment in progress'
                 return 'AnotherDeploymentInProgress'
             }
             if ($state.packageId -eq $Manifest.packageId -and $state.status -eq 'Completed') {
@@ -306,6 +319,9 @@ function Invoke-WddInitialize {
                 Set-WddSnapshotOutcome $snap $state
                 Write-WddJson $Paths.Status $snap
                 Write-WddEvent 3002 "Deployment not started: $($staged.Message) See $($Paths.Log)." 'Error'
+                # Schema 12: the deployment never starts, so the deployment-only automatic sign-in of the
+                # answer file is switched off now (otherwise Windows' own sign-in count would keep it on).
+                & $autoLogonOff 'staging failed'
                 return 'StagingFailed'
             }
             Set-WddAcl $Paths.Root
@@ -313,6 +329,11 @@ function Invoke-WddInitialize {
             $state.status = 'Launching'
             Save-WddState $Paths $state
         }
+
+        # Schema 12: no automatic sleep while the deployment runs (when the package asks for it), and
+        # the deployment-only automatic sign-in recorded so the end switches it off. Idempotent (a
+        # second run changes nothing); a failure is reported and never stops the deployment.
+        if (Get-Command Enable-WddTemporaryOverrides -ErrorAction SilentlyContinue) { [void] (Enable-WddTemporaryOverrides $Manifest $Paths 'deployment started') }
 
         # Launch each enabled engine stage once.
         $max = [int] $Manifest.failureHandling.orchestrator.launchAttempts

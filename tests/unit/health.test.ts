@@ -71,8 +71,11 @@ describe('verification plan (health-config.json)', () => {
   it('records the expected Windows identity: edition id, owner account, computer name, account rights', () => {
     const c = healthConfig(ownerDefaults());
     expect(c.windows).toMatchObject({ editionMode: 'genericKey', editionName: 'Windows 11 Pro', expectedEditionIds: ['Professional'], architectures: ['amd64'], minimumBuild: 22000 });
-    expect(c.account).toEqual({ mode: 'unattendedLocal', username: 'owner', expectedGroup: 'Administrators', autoLogon: 'persistent' });
-    expect(c.identity).toEqual({ computerNameMode: 'derived', computerName: 'owner-Computer' });
+    // Schema 12: automatic sign-in for the deployment only (expected off afterwards); a desktop name.
+    expect(c.account).toEqual({ mode: 'unattendedLocal', username: 'owner', expectedGroup: 'Administrators', autoLogon: 'deploymentOnly' });
+    expect(c.identity).toEqual({ computerNameMode: 'derived', computerName: 'owner-Desktop' });
+    // One package for several computers: only the prefix is known.
+    expect(healthConfig(profile((q) => (q.accounts.computerNameMode = 'serial'))).identity).toEqual({ computerNameMode: 'serial', computerName: null, computerNamePrefix: 'Alex-DT-' });
     expect(Object.keys(EDITION_IDS).sort()).toEqual(['education', 'education_n', 'enterprise', 'enterprise_n', 'home', 'home_n', 'home_single', 'pro', 'pro_education', 'pro_education_n', 'pro_n', 'pro_workstations', 'pro_workstations_n']);
     expect(healthConfig(profile((q) => (q.setup.editionMode = 'interactive'))).windows.expectedEditionIds).toEqual([]);
     expect(healthConfig(profile((q) => (q.accounts.computerNameMode = 'random'))).identity.computerName).toBeNull();

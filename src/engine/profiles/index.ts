@@ -99,6 +99,10 @@ export function importProfile(text: string): ImportResult {
       warnings,
     };
   }
+  const missing = missingRedactedSecrets(parsed.data);
+  if (missing.length) {
+    warnings.push(`Passwords were left out of this profile when it was saved: enter ${missing.map((x) => REDACTED_LABEL[x]).join(' and ')} again before generating a package (or choose "no password" or another connection on purpose).`);
+  }
   return { profile: parsed.data, errors: [], warnings };
 }
 
@@ -110,12 +114,47 @@ export interface ExportOptions {
 /** Paths that may hold secrets, blanked by {@link stripSecrets}. */
 export const SECRET_PATHS = ['accounts.password', 'wifi.password'] as const;
 
+export type RedactedSecret = NonNullable<Profile['redactedSecrets']>[number];
+
+export const REDACTED_LABEL: Record<RedactedSecret, string> = {
+  'accounts.password': 'the local account password',
+  'wifi.password': 'the Wi-Fi password',
+  'wifi.profileXml': 'the Wi-Fi profile XML (it contained the network key)',
+};
+
+/** The secrets this profile holds that an export without passwords leaves out. */
+export function secretsToRedact(profile: Profile): RedactedSecret[] {
+  const out: RedactedSecret[] = [];
+  if (profile.accounts.password !== '' && !profile.accounts.noInitialPassword) out.push('accounts.password');
+  if (profile.wifi.password !== '') out.push('wifi.password');
+  if (profile.wifi.profileXml && /keyMaterial/i.test(profile.wifi.profileXml)) out.push('wifi.profileXml');
+  return out;
+}
+
+/** The secrets an imported profile left out that are still empty (validation asks for them). */
+export function missingRedactedSecrets(profile: Profile): RedactedSecret[] {
+  return (profile.redactedSecrets ?? []).filter((x) =>
+    x === 'accounts.password'
+      ? profile.accounts.password === '' && !profile.accounts.noInitialPassword && profile.accounts.accountMode === 'unattendedLocal'
+      : x === 'wifi.password'
+        ? profile.wifi.password === '' && profile.wifi.mode === 'parameters' && profile.wifi.authentication !== 'open'
+        : profile.wifi.profileXml === '' && profile.wifi.mode === 'profileXml',
+  );
+}
+
+/**
+ * A copy without passwords. Schema 12: records what was left out (redactedSecrets), so importing it
+ * asks for those values again instead of producing an account without its password.
+ */
 export function stripSecrets(profile: Profile): Profile {
   const copy = structuredClone(profile);
+  const redacted = [...new Set([...missingRedactedSecrets(profile), ...secretsToRedact(profile)])];
   copy.accounts.password = '';
   copy.wifi.password = '';
   // A Wi-Fi XML profile can carry <keyMaterial>; drop it rather than parse-and-redact partially.
   if (copy.wifi.profileXml && /keyMaterial/i.test(copy.wifi.profileXml)) copy.wifi.profileXml = '';
+  if (redacted.length) copy.redactedSecrets = redacted;
+  else delete copy.redactedSecrets;
   return copy;
 }
 
@@ -124,6 +163,12 @@ export function hasSecrets(profile: Profile): boolean {
 }
 
 export function exportProfile(profile: Profile, options: ExportOptions = {}): string {
-  const out = options.includeSecrets ? profile : stripSecrets(profile);
+  const out: Profile = options.includeSecrets ? structuredClone(profile) : stripSecrets(profile);
+  // With the secrets included nothing is missing, unless the source itself still waits for one.
+  if (options.includeSecrets) {
+    const still = missingRedactedSecrets(profile);
+    if (still.length) out.redactedSecrets = still;
+    else delete out.redactedSecrets;
+  }
   return JSON.stringify({ ...out, schemaVersion: SCHEMA_VERSION }, null, 2) + '\n';
 }

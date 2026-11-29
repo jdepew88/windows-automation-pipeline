@@ -49,11 +49,13 @@ test.beforeEach(async ({ page }) => {
 test('opens in Quick Deployment with Windows 11 Pro, x64 and the owner update preference; Advanced stays one click away', async ({ page }) => {
   await expect(wiz(page)).toBeVisible();
   await expect(page.locator('.mode-switch [data-mode="quick"]')).toHaveAttribute('aria-pressed', 'true');
-  await expect(wiz(page).getByTestId('wizard-count')).toHaveText('Step 1 of 5 · 4 remaining');
+  // Schema 12: four steps; the network question is at the bottom of step 1.
+  await expect(wiz(page).getByTestId('wizard-count')).toHaveText('Step 1 of 4 · 3 remaining');
   await expect(wiz(page).getByText('Local account username', { exact: true })).toBeVisible();
   // Phase 5: new deployments start with the local username "owner"; the computer name follows until edited.
   await expect(wiz(page).getByTestId('wiz-username')).toHaveValue('owner');
-  await expect(wiz(page).getByTestId('wiz-computername')).toHaveValue('owner-Computer');
+  // Schema 12: the owner default device is a desktop.
+  await expect(wiz(page).getByTestId('wiz-computername')).toHaveValue('owner-Desktop');
   await wiz(page).locator('[data-testid="wiz-windows"] summary').click();
   await expect(wiz(page).getByTestId('wiz-edition')).toHaveValue('pro');
   await expect(wiz(page).getByTestId('wiz-arch')).toHaveText(/^x64/);
@@ -79,17 +81,17 @@ test('top and bottom Next share one validation; the Applications shortcut cannot
   }
   await expect(wiz(page).getByTestId('wiz-username-issues')).toContainText('Enter a name for the local account');
   await wiz(page).getByTestId('wiz-username').fill('Alex');
-  await expect(wiz(page).getByTestId('wiz-computername')).toHaveValue('Alex-Computer');
+  await expect(wiz(page).getByTestId('wiz-computername')).toHaveValue('Alex-Desktop');
   await expect(step(page, 'identity')).toHaveAttribute('data-status', 'complete');
   await next(page, 'bottom');
   await expect(wiz(page)).toHaveAttribute('data-step', 'type');
-  await expect(wiz(page).getByTestId('wizard-count')).toHaveText('Step 2 of 5 · 3 remaining');
+  await expect(wiz(page).getByTestId('wizard-count')).toHaveText('Step 2 of 4 · 2 remaining');
   await wiz(page).locator('[data-wiz="top-back"]').click();
   await expect(wiz(page)).toHaveAttribute('data-step', 'identity');
   await wiz(page).locator('[data-wiz="go-apps"]').click();
   await expect(wiz(page)).toHaveAttribute('data-step', 'apps');
   await expect(step(page, 'type')).toHaveAttribute('data-status', 'defaults');
-  await expect(step(page, 'network')).toHaveAttribute('data-status', 'defaults');
+  await expect(step(page, 'network')).toHaveCount(0);
   // An invalid computer name blocks too, and is reported at the exact field.
   await step(page, 'identity').locator('button').click();
   await wiz(page).getByTestId('wiz-computername').fill('12345');
@@ -98,33 +100,39 @@ test('top and bottom Next share one validation; the Applications shortcut cannot
   await expect(wiz(page)).toHaveAttribute('data-step', 'identity');
   await expect(wiz(page).getByTestId('wiz-computername-issues')).toContainText('digits only');
   await wiz(page).locator('[data-action="wiz-computer-default"]').click();
-  await expect(wiz(page).getByTestId('wiz-computername')).toHaveValue('Alex-Computer');
+  await expect(wiz(page).getByTestId('wiz-computername')).toHaveValue('Alex-Desktop');
 });
 
 test('Journey A: ordinary home user, defaults throughout, exact ZIP', async ({ page }) => {
   await wiz(page).getByTestId('wiz-username').fill('Alex');
+  // Schema 12: no connection is chosen by default, so step 1 warns about the missing network.
+  for (const c of ['ethernet', 'wifi', 'offline']) await expect(wiz(page).getByTestId(`wiz-connection-${c}`)).not.toBeChecked();
+  await expect(wiz(page).getByTestId('wiz-no-network')).toBeVisible();
   await next(page);
-  await next(page);
-  await expect(wiz(page).getByTestId('wiz-wifi-interactive')).toBeChecked();
   await next(page);
   await expect(tile(page, 'chrome')).toBeChecked();
   await next(page);
   const review = wiz(page).getByTestId('final-review');
-  await expect(review.getByTestId('review-computer')).toContainText('Alex-Computer');
+  await expect(review.getByTestId('review-computer')).toContainText('Alex-Desktop');
   await expect(review.getByTestId('review-computer')).toContainText('Windows 11 Pro');
   await expect(review.getByTestId('review-network')).toContainText('Not configured');
+  await expect(review.getByTestId('review-connectivity')).toHaveAttribute('data-readiness', 'offline');
   await expect(review.getByTestId('review-updates')).toContainText('ask before installing');
   // Phase 10: RustDesk is a Core Essentials recommendation, not a default.
   await expect(review.getByTestId('review-apps')).not.toContainText('RustDesk');
   await expect(review.locator('[data-consideration="generic-key"]')).toContainText('does not license or activate');
   await expect(review.locator('[data-consideration="wifi-secret"]')).toHaveCount(0);
-  // The empty-password administrator needs one confirmation.
+  // The empty-password administrator and the missing network each need one confirmation.
+  await expect(review.locator('[data-ack]')).toHaveCount(2);
   await expect(review.locator('[data-action="wiz-generate"]')).toBeDisabled();
   await expect(step(page, 'review')).toHaveAttribute('data-status', 'incomplete');
   await review.locator('[data-ack="autologon-admin"]').check();
+  await expect(step(page, 'review')).toHaveAttribute('data-status', 'incomplete');
+  await expect(review.locator('[data-action="wiz-generate"]')).toBeDisabled();
+  await review.locator('[data-ack="no-network"]').check();
   await expect(step(page, 'review')).toHaveAttribute('data-status', 'complete');
   const zip = await readPackage(page);
-  expect(zip.xml).toContain('<ComputerName>Alex-Computer</ComputerName>');
+  expect(zip.xml).toContain('<ComputerName>Alex-Desktop</ComputerName>');
   expect(zip.xml).toContain('VK7JG-NPHTM-C97JM-9MPGT-3V66T'); // Windows 11 Pro generic key
   expect(zip.manifest.windows.architectures).toEqual(['amd64']);
   expect(zip.manifest.updatePolicy.values).toEqual({ NoAutoUpdate: 0, AUOptions: 3 });
@@ -136,6 +144,7 @@ test('Journey A: ordinary home user, defaults throughout, exact ZIP', async ({ p
   await wiz(page).locator('[data-wiz="top-back"]').click();
   await next(page);
   await expect(wiz(page).locator('[data-ack="autologon-admin"]')).toBeChecked();
+  await expect(wiz(page).locator('[data-ack="no-network"]')).toBeChecked();
 });
 
 test('Journey B: gaming customer; untick Epic, add Playnite, survive a trip to Advanced', async ({ page }) => {
@@ -143,7 +152,6 @@ test('Journey B: gaming customer; untick Epic, add Playnite, survive a trip to A
   await next(page);
   await wiz(page).locator('[data-type="gaming"] input').check();
   await expect(step(page, 'type')).toHaveAttribute('data-status', 'customized');
-  await next(page);
   await next(page);
   await expect(tile(page, 'steam')).toBeChecked();
   await expect(tile(page, 'epic')).toBeChecked();
@@ -167,7 +175,9 @@ test('Journey B: gaming customer; untick Epic, add Playnite, survive a trip to A
   await next(page);
   await ackAll(page);
   const zip = await readPackage(page);
-  expect(ids(zip.config.packages)).toEqual(expect.arrayContaining(['Valve.Steam', 'Discord.Discord', 'Playnite.Playnite', 'Blizzard.BattleNet']));
+  expect(ids(zip.config.packages)).toEqual(expect.arrayContaining(['Valve.Steam', 'Discord.Discord', 'Playnite.Playnite']));
+  // Battle.net has no silent installer (catalog audit 2026-11-27): a manual follow-up, never queued.
+  expect(zip.config.manual.map((m: { displayName: string }) => m.displayName)).toContain('Battle.net');
   expect(ids(zip.config.packages)).not.toContain('EpicGames.EpicGamesLauncher');
   expect(ids(zip.config.deselected)).toEqual(['EpicGames.EpicGamesLauncher']);
 });
@@ -176,7 +186,6 @@ test('Journey C: technician workstation; logo grid, detailed list, search, overr
   await wiz(page).getByTestId('wiz-username').fill('Joe');
   await next(page);
   await wiz(page).locator('[data-type="network-engineer"] input').check();
-  await next(page);
   await next(page);
   await wiz(page).locator('[data-view-mode="logos"]').click();
   await expect(wiz(page).locator('.app-items.view-logos').first()).toBeVisible();
@@ -201,7 +210,6 @@ test('Journey C: technician workstation; logo grid, detailed list, search, overr
   const saved = wiz(page).locator('.type-card', { hasText: 'Tech Bench' });
   await saved.locator('input').check();
   await next(page);
-  await next(page);
   const after = (await wiz(page).locator('[data-testid="app-order"] li[data-package]').evaluateAll((els) => els.map((e) => e.getAttribute('data-package') ?? ''))).sort();
   expect(after).toEqual(before);
   await next(page);
@@ -214,18 +222,16 @@ test('Journey C: technician workstation; logo grid, detailed list, search, overr
 
 test('Journey D: laptop with Android phone and iPad, location allowed, Wi-Fi configured with consent', async ({ page }) => {
   await wiz(page).getByTestId('wiz-username').fill('Riley');
-  await next(page);
-  await wiz(page).locator('[data-type="laptop"] input').check();
-  await wiz(page).locator('[data-device="phone-android"]').check();
-  await wiz(page).locator('[data-device="ipad"]').check();
-  await expect(wiz(page).getByTestId('wiz-device-note')).toContainText('iPhone / iPad');
-  await expect(wiz(page).getByTestId('wiz-device-note')).toContainText('Android');
+  // Schema 12: the device type, the laptop location toggle and the connection are all in step 1.
+  await expect(wiz(page).getByTestId('wiz-location-toggle')).toHaveCount(0);
+  await wiz(page).getByTestId('wiz-device-laptop').check();
+  await expect(wiz(page).getByTestId('wiz-computername')).toHaveValue('Riley-Laptop');
   await wiz(page).getByTestId('wiz-location-toggle').check();
-  await next(page);
-  await wiz(page).getByTestId('wiz-wifi-parameters').check();
+  await wiz(page).getByTestId('wiz-connection-wifi').check();
+  await expect(wiz(page).getByTestId('wiz-no-network')).toBeHidden();
   await next(page);
   // Missing SSID and password are reported and block the next step.
-  await expect(wiz(page)).toHaveAttribute('data-step', 'network');
+  await expect(wiz(page)).toHaveAttribute('data-step', 'identity');
   await expect(wiz(page).getByTestId('wiz-ssid-issues')).toContainText('SSID');
   await expect(wiz(page).getByTestId('wiz-wifi-password-issues')).toContainText('password');
   const ssid = 'Café "Guest" & <5G>';
@@ -239,15 +245,27 @@ test('Journey D: laptop with Android phone and iPad, location allowed, Wi-Fi con
   await wiz(page).locator('.wifi-more summary').click();
   await wiz(page).getByTestId('wiz-wifi-hidden').check();
   await next(page);
+  await expect(wiz(page)).toHaveAttribute('data-step', 'type');
+  // The Laptop profile is ticked by the device answer, not by a customer-type card.
+  await expect(wiz(page).locator('[data-type="laptop"]')).toHaveCount(0);
+  await expect(wiz(page).getByTestId('wiz-location')).toContainText('Laptop');
+  await wiz(page).locator('[data-device="phone-android"]').check();
+  await wiz(page).locator('[data-device="ipad"]').check();
+  await expect(wiz(page).getByTestId('wiz-device-note')).toContainText('iPhone / iPad');
+  await expect(wiz(page).getByTestId('wiz-device-note')).toContainText('Android');
+  await next(page);
   await expect(tile(page, 'apple-devices')).toBeChecked();
   await expect(tile(page, 'batteryinfoview')).toBeChecked();
   await next(page);
   const review = wiz(page).getByTestId('final-review');
+  await expect(review.getByTestId('review-connectivity')).toHaveAttribute('data-readiness', 'wifi');
   await expect(review.getByTestId('review-network')).toContainText(ssid);
   await expect(review.getByTestId('review-network')).toContainText('Password entered (not shown)');
   await expect(review.getByTestId('review-network')).not.toContainText('p@ss');
   await expect(review.getByTestId('review-privacy')).toContainText('Allowed');
+  await expect(review.getByTestId('review-computer')).toContainText('Laptop');
   await expect(review.locator('[data-consideration="wifi-secret"]')).toContainText('plain text');
+  await expect(review.locator('[data-consideration="no-network"]')).toHaveCount(0);
   await review.locator('[data-ack="autologon-admin"]').check();
   await expect(review.locator('[data-action="wiz-generate"]')).toBeDisabled();
   await review.locator('[data-ack="wifi-secret"]').check();
@@ -256,6 +274,8 @@ test('Journey D: laptop with Android phone and iPad, location allowed, Wi-Fi con
   expect(zip.xml).toContain('&lt;nonBroadcast&gt;true&lt;/nonBroadcast&gt;');
   expect(zip.xml).not.toContain('DisableLocation');
   expect(ids(zip.config.packages)).toEqual(expect.arrayContaining(['9NP83LWLPZ9K', 'NirSoft.BatteryInfoView']));
+  // The reusable profile at the ZIP root leaves the password out (output.profileSecrets = omit).
+  expect(zip.text('Windows-Deployment-Builder.json')).not.toContain('p@ss');
   // The password is in the answer file only: not in the exported settings, not in browser storage.
   expect(zip.text('WindowsDeployment/profiles/windows-settings.json')).not.toContain('p@ss');
   expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).not.toContain('p@ss');
@@ -337,7 +357,7 @@ test('catalog: logos load from bundled files and fall back to an initials tile; 
   await expect(tile(page, 'git')).toBeChecked();
   await expect(wiz(page).locator('[data-app="git"]')).toHaveClass(/\bon\b/);
   await expect(wiz(page).getByTestId('app-selected')).toContainText('selected');
-  await expect(wiz(page).getByTestId('app-catalog-size')).toContainText('289');
+  await expect(wiz(page).getByTestId('app-catalog-size')).toContainText('287'); // catalog audit 2026-11-27
   await expect(wiz(page).getByTestId('app-manual-count')).toContainText('0');
 });
 
@@ -345,18 +365,33 @@ test('region pages and laptop location map onto the Advanced settings', async ({
   await wiz(page).getByTestId('wiz-username').fill('Alex');
   await wiz(page).locator('[data-testid="wiz-windows"] summary').click();
   await wiz(page).getByTestId('wiz-region').uncheck();
-  await next(page);
-  await expect(wiz(page).getByTestId('wiz-location')).toBeEmpty();
-  await wiz(page).locator('[data-type="laptop"] input').check();
-  await expect(wiz(page).getByTestId('wiz-location-toggle')).not.toBeChecked();
+  // Schema 12: the location toggle is in step 1 and only offered for a laptop.
+  await expect(wiz(page).getByTestId('wiz-location-toggle')).toHaveCount(0);
+  await wiz(page).getByTestId('wiz-device-laptop').check();
+  // Choosing a laptop allows location services (it travels); the toggle turns it off again.
+  await expect(wiz(page).getByTestId('wiz-location-toggle')).toBeChecked();
+  await wiz(page).getByTestId('wiz-location-toggle').uncheck();
+  await page.locator('.mode-switch [data-mode="advanced"]').click();
+  await adv(page, 'section-privacy');
+  await expect(page.locator('input[type=checkbox][name="privacy.disableLocation"]')).toBeChecked();
+  await page.locator('.mode-switch [data-mode="quick"]').click();
   await wiz(page).getByTestId('wiz-location-toggle').check();
-  await wiz(page).locator('[data-type="laptop"] input').uncheck();
-  await expect(wiz(page).getByTestId('wiz-location')).toContainText('Customized in Advanced Settings');
   await page.locator('.mode-switch [data-mode="advanced"]').click();
   await adv(page, 'section-setup');
   await expect(page.locator('input[type=radio][name="setup.languageMode"][value="interactive"]')).toBeChecked();
   await adv(page, 'section-privacy');
   await expect(page.locator('input[type=checkbox][name="privacy.disableLocation"]')).not.toBeChecked();
+  // Leaving "laptop" keeps the location setting (it may be an explicit choice); Quick shows it as customized.
+  await page.locator('.mode-switch [data-mode="quick"]').click();
+  await wiz(page).getByTestId('wiz-device-desktop').check();
+  await expect(wiz(page).getByTestId('wiz-location-toggle')).toHaveCount(0);
+  await page.locator('.mode-switch [data-mode="advanced"]').click();
+  await adv(page, 'section-privacy');
+  await expect(page.locator('input[type=checkbox][name="privacy.disableLocation"]')).not.toBeChecked();
+  // Location allowed in Advanced on a desktop is shown in Quick as customized.
+  await page.locator('input[type=checkbox][name="privacy.disableLocation"]').uncheck();
+  await page.locator('.mode-switch [data-mode="quick"]').click();
+  await expect(wiz(page).getByTestId('wiz-device')).toContainText('Customized in Advanced Settings');
 });
 
 test('Wi-Fi in Advanced: SSID and password on the same page, masked, consent before the package', async ({ page }) => {
@@ -370,7 +405,9 @@ test('Wi-Fi in Advanced: SSID and password on the same page, masked, consent bef
   await page.locator('input[name="wifi.ssid"]').fill('Office');
   await page.locator('input[name="wifi.password"]').fill('advanced-secret-1');
   await page.locator('.mode-switch [data-mode="quick"]').click();
-  await wiz(page).locator('[data-wiz-step], .wiz-step[data-step="network"] button').first().click();
+  // Schema 12: the Wi-Fi details are at the bottom of step 1.
+  await step(page, 'identity').locator('button').click();
+  await expect(wiz(page).getByTestId('wiz-wifi-form')).toBeVisible();
   await expect(wiz(page).getByTestId('wiz-ssid')).toHaveValue('Office');
   await expect(wiz(page).getByTestId('wiz-wifi-password')).toHaveValue('advanced-secret-1');
   await page.locator('.mode-switch [data-mode="advanced"]').click();
@@ -396,7 +433,7 @@ test('Wi-Fi in Advanced: SSID and password on the same page, masked, consent bef
 
 test('no horizontal scroll on any wizard step', async ({ page }) => {
   await wiz(page).getByTestId('wiz-username').fill('Alexandria-Long');
-  for (const s of ['identity', 'type', 'network', 'apps', 'review']) {
+  for (const s of ['identity', 'type', 'apps', 'review']) {
     await step(page, s).locator('button').click();
     await expect(wiz(page)).toHaveAttribute('data-step', s);
     await noHorizontalScroll(page);

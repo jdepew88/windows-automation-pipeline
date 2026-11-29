@@ -45,6 +45,7 @@ export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: 'Application Provisioning',
     items: [
+      page('office', 'Microsoft Office Deployment', 'fileCode'),
       page('applications', 'WinGet applications', 'package'),
       { target: 'app-profiles', page: 'applications', label: 'Application profiles', icon: 'layers' },
       { target: 'app-devices', page: 'applications', label: 'Mobile devices', icon: 'laptop' },
@@ -89,12 +90,19 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
       title: 'Language, region & time',
       paths: ['setup.languageMode', 'setup.imageLanguage', 'setup.userLocale', 'setup.keyboard', 'setup.geoLocation', 'setup.timeZoneMode', 'setup.timeZone'],
     },
-    { title: 'Disk & hardware', paths: ['setup.diskMode', 'setup.bypassNetworkCheck', 'setup.processorArchitectures'] },
+    { title: 'Out-of-box experience (OOBE)', description: 'The local account (Account & computer name) does not depend on the network; this lets setup continue without one.', paths: ['setup.bypassNetworkCheck'] },
+    { title: 'Disk & hardware', paths: ['setup.diskMode', 'setup.processorArchitectures'] },
     { title: 'Setup behaviour', paths: ['setup.useConfigurationSet', 'setup.useNarrator', 'setup.hidePowerShellWindows', 'setup.keepSensitiveFiles'] },
   ],
   accounts: [
     {
+      title: 'Device',
+      description: 'The device type and touchscreen suggest the computer name and the device recommendations. They are separate: a laptop can have a touchscreen.',
+      paths: ['accounts.deviceType', 'accounts.touchscreen'],
+    },
+    {
       title: 'Local account',
+      description: 'The standard deployment creates a local Windows account: no Microsoft account, and no Internet connection needed for the account.',
       paths: [
         'accounts.accountMode',
         'accounts.personName',
@@ -157,16 +165,6 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     { title: 'Provisioning', paths: ['applications.enabled'] },
     { title: '', paths: ['applications.selection'] },
     {
-      title: 'Microsoft Office LTSC',
-      description: 'Optional, volume licensed. Installed after the applications and verified; it is never part of an application profile.',
-      paths: ['office.product', 'office.removeMsiOffice'],
-    },
-    {
-      title: 'Activation',
-      description: 'Optional, at the very end of the deployment. Windows and Office are independent; nothing is activated unless chosen here.',
-      paths: ['activation.windows', 'activation.windowsMethod', 'activation.windowsKmsHost', 'activation.office', 'activation.officeMethod', 'activation.officeKmsHost'],
-    },
-    {
       title: 'Coordination & restarts',
       description: 'Applications install after Windows Update has finished, one at a time, as the signed-in user.',
       paths: ['applications.coordination', 'applications.waitForUpdatesHours', 'applications.restartPolicy', 'applications.maxReboots', 'applications.rebootWarningSeconds'],
@@ -185,6 +183,18 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     {
       title: 'Limits',
       paths: ['applications.packageTimeoutMinutes', 'applications.networkWaitMinutes', 'applications.maxRuntimeHours'],
+    },
+  ],
+  office: [
+    {
+      title: 'Microsoft Office',
+      description: 'Optional, volume licensed. Installed after the applications and verified; it is never part of an application profile.',
+      paths: ['office.product', 'office.removeMsiOffice'],
+    },
+    {
+      title: 'Activation',
+      description: 'Separate from choosing the product, at the very end of the deployment. Windows and Office are independent; nothing is activated unless chosen here.',
+      paths: ['activation.windows', 'activation.windowsMethod', 'activation.windowsKmsHost', 'activation.office', 'activation.officeMethod', 'activation.officeKmsHost'],
     },
   ],
   migration: [
@@ -231,6 +241,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     },
   ],
   system: [
+    { title: 'During the deployment', paths: ['system.preventSleepDuringDeployment'] },
     { title: 'Startup & sign-in', paths: ['system.disableFastStartup', 'system.disableAutomaticRestartSignOn', 'system.deleteWindowsOld'] },
     { title: 'PowerShell', paths: ['system.powerShellExecutionPolicy'] },
     { title: 'File system', paths: ['system.hardenSystemDriveAcl', 'system.enableLongPaths', 'system.deleteJunctions', 'system.disableLastAccess'] },
@@ -241,13 +252,14 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
   explorer: [
     { title: 'Files & folders', paths: ['explorer.showFileExtensions', 'explorer.hiddenFiles', 'explorer.launchToThisPC'] },
     { title: 'Menus & overlays', paths: ['explorer.classicContextMenu', 'explorer.hideInfoTip', 'explorer.removeShortcutArrows', 'explorer.showEndTask'] },
+    { title: 'Recent items', paths: ['explorer.hideRecentInHome', 'explorer.hideFrequentFolders'] },
   ],
   taskbar: [
     { title: 'Layout', paths: ['taskbar.leftAlign', 'taskbar.search', 'taskbar.hideTaskView', 'taskbar.disableWidgets'] },
     { title: 'Icons', paths: ['taskbar.showAllTrayIcons', 'taskbar.icons'] },
   ],
   wifi: [
-    { title: 'Connection during setup', paths: ['wifi.mode'] },
+    { title: 'Connection during setup', paths: ['wifi.connection', 'wifi.mode'] },
     { title: 'Network details', paths: ['wifi.ssid', 'wifi.authentication', 'wifi.password', 'wifi.nonBroadcast', 'wifi.connectAutomatically', 'wifi.profileXml'] },
   ],
   scripts: [

@@ -30,6 +30,11 @@
       - Windows Update counts for optional updates and drivers, and the updates needing a person;
       - the restart history (planned or unexpected) and every recovery.
     The progress window task is removed; the LAN monitor ends itself (see its script).
+
+    Schema 12: before the report (and the health check) the temporary deployment settings are
+    undone whatever the result (DeploymentPower.ps1): the original power plan is made active again
+    and the deployment-only automatic sign-in is switched off. The report says how (power,
+    autoLogon) and lists a technician action when something could not be undone.
 #>
 [CmdletBinding()]
 param(
@@ -49,6 +54,9 @@ if (Test-Path -LiteralPath $script:ActivationScript) { . $script:ActivationScrip
 # Phase 9: present when the deployment verifies itself (functions only).
 $script:HealthScript = Join-Path $PSScriptRoot '..\health\DeploymentHealth.ps1'
 if (Test-Path -LiteralPath $script:HealthScript) { . $script:HealthScript -Mode Library }
+# Schema 12: the temporary deployment settings, undone when the deployment ends (functions only).
+$script:PowerScript = Join-Path $PSScriptRoot '..\common\DeploymentPower.ps1'
+if (Test-Path -LiteralPath $script:PowerScript) { . $script:PowerScript }
 $script:HealthShortcut = "Windows Deployment $([char] 0x2014) Health Report"
 
 function Get-WddSystemInfo {
@@ -347,6 +355,10 @@ function New-WddReport {
             if ([string] $e['status'] -in 'AwaitingTechnician', 'Failed', 'Deferred', 'Blocked', 'Unavailable') { $remaining += "Activation ($k): $($e['status']). $note" }
         }
     }
+    # Schema 12: the temporary power mode and the deployment-only automatic sign-in, and how they were undone.
+    $overrides = Get-WddOverridesReport $Paths
+    if ($overrides.power -and $overrides.power.technicianAction) { $remaining += "Power plan: $($overrides.power.message) $($overrides.power.technicianAction)" }
+    if ($overrides.autoLogon -and [string] $overrides.autoLogon.status -ne 'Disabled' -and $overrides.autoLogon.technicianAction) { $remaining += "Automatic sign-in: $($overrides.autoLogon.message) $($overrides.autoLogon.technicianAction)" }
     $outcome = Get-WddDeploymentOutcome @{ status = 'Completed'; overall = $Overall; message = $Reason } $null
     $report = [ordered]@{
         format             = 'windows-deployment-builder/deployment-report'
@@ -384,6 +396,8 @@ function New-WddReport {
     }
     if ($officeReport) { $report.office = $officeReport; $report.logs['office'] = (Join-Path $Paths.Root 'Office\logs\engine.log') }
     if ($activationReport) { $report.activation = $activationReport; $report.logs['activation'] = $activationReport.log }
+    if ($overrides.power) { $report.power = $overrides.power }
+    if ($overrides.autoLogon) { $report.autoLogon = $overrides.autoLogon }
     return $report
 }
 
@@ -523,6 +537,25 @@ function Format-WddReport {
         foreach ($x in @($Report.recoveries)) { $l.Add("  $($x.atUtc)  $($x.action) by $($x.by)$(if ($x.Contains('stage')) { ": $($x.stage)" })$(if ($x.Contains('reason') -and $x.reason) { " ($($x.reason))" })$(if ([string] $x.action -like 'Automatic*' -and @($x.refused).Count) { ' - FAILED' })") }
         $l.Add('')
     }
+    # Schema 12: temporary deployment settings.
+    if ($Report.Contains('power') -and $Report.power) {
+        $pw = $Report.power
+        $l.Add('Power plan during the deployment (no automatic sleep)')
+        $l.Add("  Original plan : $(if ($pw.originalScheme) { "$($pw.originalScheme['name']) ($($pw.originalScheme['guid']))" } else { 'not recorded' })")
+        $l.Add("  Temporary plan: $(if ($pw.temporaryScheme) { "$($pw.temporaryScheme['name']) ($($pw.temporaryScheme['guid']))" } else { 'not created' }); turned on $(if ($pw.activatedUtc) { $pw.activatedUtc } else { 'never' })")
+        $rs = $pw.restoration
+        $l.Add("  Restoration   : $(if (-not $rs.attempted) { 'not attempted yet' } elseif ($rs.succeeded) { $(if ($rs.exact) { 'succeeded (verified)' } else { 'succeeded with a fallback' }) } else { 'FAILED' }) - $($pw.status). $($pw.message)")
+        if ($pw.detail -and $pw.detail -ne $pw.message) { $l.Add("                  $($pw.detail)") }
+        if ($pw.technicianAction) { $l.Add("  ACTION  $($pw.technicianAction)") }
+        $l.Add('')
+    }
+    if ($Report.Contains('autoLogon') -and $Report.autoLogon) {
+        $al = $Report.autoLogon
+        $l.Add('Automatic sign-in (only for the deployment)')
+        $l.Add("  $($al.status)$(if ($al.user) { " (account $($al.user))" }). $($al.message)")
+        if ($al.technicianAction) { $l.Add("  ACTION  $($al.technicianAction)") }
+        $l.Add('')
+    }
     $l.Add('Incomplete stages')
     if (@($Report.incompleteStages).Count) { foreach ($x in $Report.incompleteStages) { $l.Add("  - $x") } } else { $l.Add('  None.') }
     $l.Add('')
@@ -590,6 +623,13 @@ function Complete-WddDeployment {
     if ($overall -eq 'Succeeded' -and (Get-Command Test-WddActivationAttention -ErrorAction SilentlyContinue) -and (Test-WddActivationAttention $State)) { $overall = 'CompletedWithFollowUp' }
     if ($overall -eq 'Succeeded' -and $Manifest.ContainsKey('activation') -and $Manifest.activation -and $State['activation'] -isnot [hashtable]) { $overall = 'CompletedWithFollowUp' }
     $reason = if ($DeadlineReached -and -not $Snapshot.allFinal) { "The deployment deadline ($($State.deadlineUtc)) passed before every stage finished." } elseif (@($Snapshot.stages).Count -eq 0) { 'No post-installation stage was enabled.' } else { 'Every enabled stage has a final result.' }
+    # Schema 12: the deployment has ended (whatever its result): the original power plan comes back and
+    # the deployment-only automatic sign-in is switched off, before the report and the health check.
+    if (Get-Command Restore-WddTemporaryOverrides -ErrorAction SilentlyContinue) {
+        [void] (Restore-WddTemporaryOverrides $Paths $(if ($DeadlineReached -and -not $Snapshot.allFinal) { 'deployment ended at its deadline' } else { "deployment finished ($overall)" }))
+        $pv = Get-WddPowerView $Paths
+        if ($pv) { $Snapshot.power = $pv }
+    }
     $report = New-WddReport $Manifest $Paths $State $Snapshot $overall $reason
     Write-WddReport $report $Paths
     $now = (Get-WddNow).ToString('o')

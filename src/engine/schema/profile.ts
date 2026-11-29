@@ -11,7 +11,7 @@ import { HealthSchema } from './health';
  *
  * Bump {@link SCHEMA_VERSION} and add a migration in `migrations.ts` for any breaking change.
  */
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 export const ScriptTypeSchema = z.enum(['ps1', 'cmd', 'reg', 'vbs']);
 export type ScriptType = z.infer<typeof ScriptTypeSchema>;
@@ -76,6 +76,12 @@ export const ProfileSchema = z
   .object({
     schemaVersion: z.literal(SCHEMA_VERSION),
     profileName: z.string().max(100),
+    /**
+     * Schema 12: secrets a profile export left out (the reusable profile in the ZIP, or an export
+     * without passwords). The importer lists them, and validation asks for them again, so an
+     * imported profile never silently becomes an account without its password.
+     */
+    redactedSecrets: z.array(z.enum(['accounts.password', 'wifi.password', 'wifi.profileXml'])).max(3).optional(),
 
     setup: z
       .object({
@@ -114,11 +120,21 @@ export const ProfileSchema = z
         password: z.string().max(127),
         /** Create the account without a password: no Password value, and no persistent automatic sign-in. */
         noInitialPassword: bool,
-        autoLogon: z.enum(['persistent', 'firstLogonOnly', 'none']),
+        /**
+         * Schema 12: deploymentOnly (the factory default) signs in automatically while the deployment
+         * runs (Windows Setup's counted AutoLogon) and is switched off when the deployment finishes or
+         * is abandoned.
+         */
+        autoLogon: z.enum(['deploymentOnly', 'persistent', 'firstLogonOnly', 'none']),
         obscurePasswords: bool,
         hideOnlineAccountScreens: bool,
-        computerNameMode: z.enum(['derived', 'custom', 'random']),
+        /** Schema 12: serial = the suggested name, shortened, plus the end of the BIOS serial number (one package, many computers). */
+        computerNameMode: z.enum(['derived', 'custom', 'random', 'serial']),
         customComputerName: z.string().max(64),
+        /** Schema 12: the kind of computer; it suggests the computer name and the device recommendations. unspecified = profiles from before schema 12. */
+        deviceType: z.enum(['unspecified', 'desktop', 'laptop', 'tablet']),
+        /** Schema 12: separate from the device type (a laptop or a desktop monitor can be a touchscreen). */
+        touchscreen: z.enum(['unspecified', 'yes', 'no']),
         lockoutMode: z.enum(['default', 'disabled', 'custom']),
         lockoutThreshold: z.number().int(),
         lockoutDuration: z.number().int(),
@@ -263,6 +279,8 @@ export const ProfileSchema = z
         hideEdgeFirstRun: bool,
         disableEdgeStartupBoost: bool,
         makeEdgeUninstallable: bool,
+        /** Schema 12: no automatic sleep while the deployment runs (a temporary power scheme); the original scheme is restored at the end. */
+        preventSleepDuringDeployment: bool,
       })
       .strict(),
 
@@ -275,6 +293,9 @@ export const ProfileSchema = z
         hideInfoTip: bool,
         removeShortcutArrows: bool,
         showEndTask: bool,
+        /** Schema 12: File Explorer Home without recent files / frequent folders. false = Windows default. */
+        hideRecentInHome: bool,
+        hideFrequentFolders: bool,
       })
       .strict(),
 
@@ -303,6 +324,12 @@ export const ProfileSchema = z
         pinsJson: z.string().max(100_000),
         foldersMode: z.enum(['default', 'custom']),
         folders: z.record(z.string(), bool),
+        /** Schema 12: recently opened files in Start, Jump Lists and File Explorer (Start_TrackDocs). false = Windows default. */
+        hideRecentFiles: bool,
+        /** Schema 12: recommendations, tips and promoted apps in Start (Start_IrisRecommendations). */
+        hideRecommendations: bool,
+        /** Schema 12: the "Recently added" list in Start (policy HideRecentlyAddedApps). */
+        hideRecentlyAddedApps: bool,
       })
       .strict(),
 
@@ -327,6 +354,8 @@ export const ProfileSchema = z
 
     wifi: z
       .object({
+        /** Schema 12: how the computer connects during installation; unspecified = not answered (profiles from before schema 12). */
+        connection: z.enum(['unspecified', 'ethernet', 'wifi', 'offline']),
         mode: z.enum(['interactive', 'skip', 'parameters', 'profileXml']),
         ssid: z.string().max(64),
         password: z.string().max(64),
@@ -356,6 +385,8 @@ export const ProfileSchema = z
     output: z
       .object({
         answerFileName: z.enum(['autounattend.xml', 'notautounattend.xml']),
+        /** Schema 12: passwords in Windows-Deployment-Builder.json (the reusable profile in the ZIP): omitted unless chosen. */
+        profileSecrets: z.enum(['omit', 'include']),
       })
       .strict(),
 

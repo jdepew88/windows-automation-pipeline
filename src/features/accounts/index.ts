@@ -7,6 +7,16 @@ import { NS, append, child, el, leaf, remove, setAttr, type XElement } from '../
 
 const unattended = (p: Profile) => p.accounts.accountMode === 'unattendedLocal';
 
+/**
+ * Schema 12: automatic sign-ins Windows Setup allows for a deploymentOnly account (its counted
+ * AutoLogon). Enough for every restart of a long deployment; the deployment switches automatic
+ * sign-in off when it finishes or is abandoned, whatever is left of the count.
+ */
+export const DEPLOYMENT_LOGON_COUNT = 30;
+
+/** Schema 12, computerNameMode "serial": the name chosen in specialize, read again at the first sign-in. */
+export const SERIAL_NAME_FILE = 'C:\\Windows\\Setup\\Scripts\\ComputerName.txt';
+
 export const AUTOLOGON_WARNING =
   'An Administrator account with an empty password that signs in automatically gives anyone with physical access a full administrator session. BitLocker/device encryption does not prevent this, because Windows unlocks the drive and signs in without asking for anything.';
 
@@ -22,11 +32,11 @@ export const settings: SettingDef[] = [
       { value: 'interactiveMicrosoft', label: 'Sign in with a Microsoft account interactively during OOBE' },
     ],
     description:
-      'With an answer-file account, OOBE skips account creation, so network availability does not change which account is created. Verify this on your target build; Microsoft changes OOBE frequently.',
+      'The standard WDB deployment creates a local Windows account from the answer file: no Microsoft account is needed. With an answer-file account, OOBE skips account creation, so network availability does not change which account is created. Verify this on your target build; Microsoft changes OOBE frequently.',
     applicability: 'Windows 11 Pro (verify per build)',
     stages: ['oobeSystem'],
     mapping: 'oobeSystem › Microsoft-Windows-Shell-Setup › UserAccounts/LocalAccounts/LocalAccount (wcm:action="add")',
-    advanced: true,
+    advanced: false,
     verification: 'upstream-tested',
   },
   {
@@ -35,7 +45,7 @@ export const settings: SettingDef[] = [
     label: "Person's name",
     control: 'text',
     placeholder: 'e.g. Alex',
-    description: 'Used as the account display name. The local username and the "<Name>-Computer" computer name are derived from it.',
+    description: 'Used as the account display name. The local username and the suggested computer name (<Name>-Desktop, -Laptop or -Tablet, from the device type) are derived from it.',
     applicability: 'All',
     stages: ['oobeSystem', 'specialize'],
     mapping: 'LocalAccount/DisplayName; derived LocalAccount/Name, AutoLogon/Username; derived specialize › Shell-Setup › ComputerName',
@@ -125,18 +135,19 @@ export const settings: SettingDef[] = [
     label: 'Automatic sign-in',
     control: 'radio',
     choices: [
-      { value: 'persistent', label: 'Sign in automatically at every start (owner default)' },
+      { value: 'deploymentOnly', label: 'Sign in automatically while the deployment runs, then turn it off (owner default)' },
+      { value: 'persistent', label: 'Sign in automatically at every start, also after the deployment' },
       { value: 'firstLogonOnly', label: 'Sign in automatically once, for first-logon setup only' },
       { value: 'none', label: 'Do not sign in automatically' },
     ],
     description:
-      'This is the initial desktop auto-login. It is separate from "Disable automatic sign-on of last user after a restart" (Windows Update restart sign-on) under System.',
-    applicability: 'Windows 10/11. Persistent mode requires an empty password in M1.',
+      'The deployment installs applications in a signed-in session, so it signs in automatically across its restarts. "While the deployment runs" uses Windows Setup\'s counted automatic sign-in (no password is written to the registry by WDB) and switches it off when the deployment finishes, fails or is abandoned. This is separate from "Disable automatic sign-on of last user after a restart" (Windows Update restart sign-on) under System.',
+    applicability: 'Windows 10/11. "At every start" requires an empty password.',
     // Phase 4.3: the full explanation (AUTOLOGON_WARNING) is shown in Final Review & Considerations.
     risk: 'With an Administrator account and no password, anyone with physical access gets an administrator session. See Final Review & Considerations.',
     stages: ['oobeSystem', 'firstLogon'],
     mapping:
-      'oobeSystem › Shell-Setup › AutoLogon (Username, Enabled, LogonCount=1, Password). FirstLogon.ps1: firstLogonOnly sets Winlogon\\AutoLogonCount=0; persistent removes AutoLogonCount and sets AutoAdminLogon=1, DefaultUserName and an empty DefaultPassword.',
+      'oobeSystem › Shell-Setup › AutoLogon (Username, Enabled, LogonCount, Password). deploymentOnly: LogonCount=30, switched off by the deployment at its end (Winlogon AutoAdminLogon=0, AutoLogonCount and DefaultPassword removed). FirstLogon.ps1: firstLogonOnly sets Winlogon\\AutoLogonCount=0; persistent removes AutoLogonCount and sets AutoAdminLogon=1, DefaultUserName and an empty DefaultPassword.',
     advanced: false,
     visibleWhen: unattended,
     verification: 'unverified',
@@ -157,14 +168,14 @@ export const settings: SettingDef[] = [
   {
     path: 'accounts.hideOnlineAccountScreens',
     section: 'accounts',
-    label: 'Hide Microsoft account sign-in screens in OOBE',
+    label: 'Bypass the Microsoft account requirement (hide the online account screens)',
     control: 'checkbox',
     description:
-      'Belt-and-braces with an answer-file local account: tells OOBE not to show online account pages even when connected to the Internet.',
-    applicability: 'Windows 10/11 (OOBE behaviour varies by build)',
+      'Together with the answer-file local account: tells OOBE not to show the Microsoft account pages, also when the computer is connected to the Internet. Independent of the network: Ethernet or Wi-Fi during setup does not switch Windows to a Microsoft account.',
+    applicability: 'Windows 10/11 (OOBE behaviour varies by build; verify on the target build)',
     stages: ['oobeSystem'],
     mapping: 'oobeSystem › Shell-Setup › OOBE/HideOnlineAccountScreens',
-    advanced: true,
+    advanced: false,
     visibleWhen: unattended,
     verification: 'documented',
   },
@@ -174,11 +185,13 @@ export const settings: SettingDef[] = [
     label: 'Computer name',
     control: 'radio',
     choices: [
-      { value: 'derived', label: 'Derive "<Name>-Computer" from the person\'s name' },
+      { value: 'derived', label: 'Suggest from the person\'s name and the device type (Joe-Desktop, Joe-Laptop, Joe-Tablet)' },
       { value: 'custom', label: 'Enter a computer name' },
+      { value: 'serial', label: 'One package for several computers: the name plus the end of each computer\'s serial number (Joe-LT-1A2B)' },
       { value: 'random', label: 'Let Windows generate a random name' },
     ],
-    description: 'Derived names keep "-Computer" and shorten the name part so the total is at most 15 characters (NetBIOS limit).',
+    description:
+      'Suggested names keep the device suffix and shorten the name part so the total is at most 15 characters (NetBIOS limit); profiles without a device type keep "<Name>-Computer". A fixed name gives every computer installed with this package the same name: for several computers, choose the serial-number name (needs a BIOS serial number; otherwise 4 random characters) or a random name.',
     applicability: 'All',
     stages: ['specialize'],
     mapping: 'specialize › Microsoft-Windows-Shell-Setup › ComputerName',
@@ -197,6 +210,42 @@ export const settings: SettingDef[] = [
     advanced: true,
     visibleWhen: (p) => p.accounts.computerNameMode === 'custom',
     verification: 'upstream-tested',
+  },
+  {
+    path: 'accounts.deviceType',
+    section: 'accounts',
+    label: 'What type of computer are you installing Windows on?',
+    control: 'radio',
+    choices: [
+      { value: 'desktop', label: 'Desktop' },
+      { value: 'laptop', label: 'Laptop' },
+      { value: 'tablet', label: 'Tablet / 2-in-1' },
+      { value: 'unspecified', label: 'Not specified' },
+    ],
+    description:
+      'Suggests the computer name (Joe-Desktop, Joe-Laptop, Joe-Tablet) and the device recommendations: a laptop suggests the Laptop application profile and keeps location available; a tablet or a touchscreen suggests the Touchscreen / 2-in-1 profile. Applications you chose yourself are never removed when this changes.',
+    applicability: 'All',
+    stages: ['none'],
+    mapping: 'No answer-file element: the suggested ComputerName and the application recommendations',
+    advanced: false,
+    verification: 'documented',
+  },
+  {
+    path: 'accounts.touchscreen',
+    section: 'accounts',
+    label: 'Does this device have a touchscreen?',
+    control: 'radio',
+    choices: [
+      { value: 'yes', label: 'Yes' },
+      { value: 'no', label: 'No' },
+      { value: 'unspecified', label: 'Not specified' },
+    ],
+    description: 'Separate from the device type: a laptop can have a touchscreen, and a desktop can use a touchscreen monitor. "Yes" suggests the Touchscreen / 2-in-1 application profile.',
+    applicability: 'All',
+    stages: ['none'],
+    mapping: 'No answer-file element: the application recommendations',
+    advanced: false,
+    verification: 'documented',
   },
   {
     path: 'accounts.lockoutMode',
@@ -291,6 +340,9 @@ export function validate(p: Profile, issues: Issue[]): void {
   const id = resolveIdentity(a);
   const err = (path: string, message: string) => issues.push({ severity: 'error', path, message });
 
+  if ((p.redactedSecrets ?? []).includes('accounts.password') && a.accountMode === 'unattendedLocal' && a.password === '' && !a.noInitialPassword) {
+    err('accounts.password', 'This profile was saved without its account password. Enter the password again, or tick "Create the account without an initial password" if the account should have none.');
+  }
   if (a.accountMode === 'unattendedLocal') {
     if (a.personName.trim() === '' && a.usernameMode === 'derived') {
       err('accounts.personName', "Enter a name for the local account (the person's name). The username and computer name are derived from it.");
@@ -308,6 +360,9 @@ export function validate(p: Profile, issues: Issue[]): void {
         'accounts.autoLogon',
         'Persistent automatic sign-in with a password would require storing the password in plain text in the registry. Use "once" or an empty password.',
       );
+    }
+    if (a.computerNameMode === 'serial' && !id.serialPrefix) {
+      err('accounts.personName', 'A per-computer name needs a person\'s name with letters or digits.');
     }
     if (id.computerName && id.username && id.computerName.toLowerCase() === id.username.toLowerCase()) {
       err('accounts.customComputerName', 'The computer name must differ from the account name.');
@@ -364,10 +419,33 @@ export function modifyComputerName(ctx: GenContext): void {
   if (ctx.identity.computerName !== undefined) {
     ctx.setValue('specialize', 'Microsoft-Windows-Shell-Setup', 'ComputerName', ctx.identity.computerName);
   }
+  const prefix = ctx.identity.serialPrefix;
+  if (prefix) {
+    // Schema 12, one package for several computers. ComputerName above is the fallback (the suggested
+    // name); specialize writes <prefix><last 4 of the BIOS serial> (4 random hex characters when the
+    // firmware has no usable serial) and the first sign-in renames the computer if specialize did not
+    // take effect (applied at the next restart, which the deployment performs).
+    const q = prefix.replace(/'/g, "''");
+    ctx.seq.specialize.append(`$wdbSerial = try { [string] (Get-CimInstance -ClassName 'Win32_BIOS' -ErrorAction 'Stop').SerialNumber } catch { '' };
+$wdbSerial = ($wdbSerial -replace '[^A-Za-z0-9]', '').ToUpperInvariant();
+if ($wdbSerial.Length -lt 4 -or $wdbSerial -match '^(0+|DEFAULTSTRING|TOBEFILLEDBYOEM|SYSTEMSERIALNUMBER|NONE|NA|INVALID)$') { $wdbSerial = -join (1..4 | ForEach-Object { '0123456789ABCDEF'[(Get-Random -Maximum 16)] }); }
+$wdbName = '${q}' + $wdbSerial.Substring($wdbSerial.Length - 4);
+Set-Content -LiteralPath '${SERIAL_NAME_FILE}' -Value $wdbName -Encoding 'Ascii' -Force;
+Set-ItemProperty -LiteralPath 'Registry::HKLM\\SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName' -Name 'ComputerName' -Value $wdbName -Force;
+Set-ItemProperty -LiteralPath 'Registry::HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters' -Name 'NV Hostname' -Value $wdbName -Force;`);
+    ctx.seq.firstLogon.append(`$wdbName = Get-Content -LiteralPath '${SERIAL_NAME_FILE}' -ErrorAction 'SilentlyContinue' | Select-Object -First 1;
+if ($wdbName -and $env:COMPUTERNAME -ne $wdbName) { Rename-Computer -NewName $wdbName -Force -ErrorAction 'SilentlyContinue'; }`);
+  }
 }
 
-export function modify(ctx: GenContext): void {
+/**
+ * deploymentRuns: whether this package runs the deployment (which switches deployment-only sign-in
+ * off at its end). Without one, deploymentOnly behaves exactly like firstLogonOnly, so automatic
+ * sign-in never outlives the setup.
+ */
+export function modify(ctx: GenContext, deploymentRuns = true): void {
   const a = ctx.profile.accounts;
+  const mode = a.autoLogon === 'deploymentOnly' && !deploymentRuns ? 'firstLogonOnly' : a.autoLogon;
   const shell = ctx.component('oobeSystem', 'Microsoft-Windows-Shell-Setup');
   const autoLogon = child(shell, 'AutoLogon')!;
   const userAccounts = child(shell, 'UserAccounts')!;
@@ -384,10 +462,14 @@ export function modify(ctx: GenContext): void {
   const { username, displayName } = ctx.identity;
 
   if (a.autoLogon !== 'none') {
-    autoLogon.children.push(leaf('Username', username), leaf('Enabled', 'true'), leaf('LogonCount', '1'));
+    const count = mode === 'deploymentOnly' ? DEPLOYMENT_LOGON_COUNT : 1;
+    autoLogon.children.push(leaf('Username', username), leaf('Enabled', 'true'), leaf('LogonCount', String(count)));
     passwordElement(autoLogon, 'Password', a.password, a.obscurePasswords, a.noInitialPassword);
     const winlogon = "'Registry::HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'";
-    if (a.autoLogon === 'firstLogonOnly') {
+    if (mode === 'deploymentOnly') {
+      // Schema 12: Windows Setup's counted sign-in carries the deployment across its restarts; the
+      // deployment switches it off at its end (Complete-Deployment, or the recovery and guard tasks).
+    } else if (mode === 'firstLogonOnly') {
       ctx.seq.firstLogon.append(`Set-ItemProperty -LiteralPath ${winlogon} -Name 'AutoLogonCount' -Type 'DWord' -Force -Value 0;`);
     } else {
       // Persistent: Windows decrements AutoLogonCount and disables auto-logon at zero. Removing the

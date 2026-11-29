@@ -107,7 +107,7 @@ function build(profile: Profile): GenContext {
 
   f.accounts.modifyComputerName(ctx);
   f.setup.modify(ctx);
-  f.accounts.modify(ctx);
+  f.accounts.modify(ctx, deployment.deploymentActive(ctx.profile));
   f.bloatware.modify(ctx);
   f.privacy.modifyExpressSettings(ctx);
   f.wifi.modify(ctx);
@@ -127,6 +127,7 @@ function build(profile: Profile): GenContext {
   f.personalization.modifyEffects(ctx);
   f.desktop.modifyIcons(ctx);
   f.start.modifyFolders(ctx);
+  f.start.modifyRecent(ctx);
   f.personalization.modifyStickyKeys(ctx);
   f.virtualization.modifyCoreIsolation(ctx);
 

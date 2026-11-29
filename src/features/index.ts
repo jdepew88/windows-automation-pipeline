@@ -38,6 +38,12 @@ export const SECTIONS: SectionDef[] = [
     intro: 'Installs all applicable updates after setup, restarting and resuming until none remain. Uses only built-in Windows components.',
   },
   {
+    id: 'office',
+    title: 'Microsoft Office Deployment',
+    intro:
+      'Microsoft Office LTSC (volume licensed), installed with the Office Deployment Tool after the applications and verified. Nothing is installed unless a product is chosen here; activation is a separate choice.',
+  },
+  {
     id: 'applications',
     title: 'Application provisioning',
     intro: 'Choose applications to install with WinGet after Windows Update has finished. Core Essentials is selected for every new deployment; add profiles, device recommendations and individual apps. Each package is installed once.',

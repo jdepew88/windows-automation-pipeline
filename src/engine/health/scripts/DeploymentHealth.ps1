@@ -782,6 +782,12 @@ function Test-WdhAccounts {
     $names = Invoke-WdhProbe $C 'computerName' { Get-WdhComputerNames }
     $want = [string] $id['computerName']
     if (-not $names) { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' 'Unverifiable' 'Error' $(if ($want) { $want } else { 'Chosen by Windows' }) 'Could not be read' 'ComputerName registry keys' 'Registry' | Out-Null }
+    elseif ($id['computerNamePrefix']) {
+        # Schema 12, one package for several computers: <prefix><end of the serial number>.
+        $pre = [string] $id['computerNamePrefix']
+        if ($names.active -like "$pre*" -or $names.pending -like "$pre*") { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' $(if ($names.active -like "$pre*") { 'Pass' } else { 'Pending' }) 'Error' "${pre}<serial>" "$($names.active) (active)$(if ($names.pending -and $names.pending -ne $names.active) { ", pending: $($names.pending)" })" 'ActiveComputerName and the pending ComputerName' 'Registry' | Out-Null }
+        else { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' 'Fail' 'Error' "${pre}<serial>" $names.active 'ActiveComputerName vs ComputerName' 'Registry' 'The per-computer name was not applied; rename the computer in Settings > System > About if it is still wanted (nothing was changed by this check).' | Out-Null }
+    }
     elseif (-not $want) { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' 'Info' 'Informational' 'A name chosen by Windows' $names.active 'ActiveComputerName' 'Registry' -Required $false | Out-Null }
     elseif ($names.active -ieq $want -and (-not $names.pending -or $names.pending -ieq $want)) { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' 'Pass' 'Error' $want "$($names.active) (active)" 'ActiveComputerName and the pending ComputerName' 'Registry' | Out-Null }
     elseif ($names.pending -ieq $want) { Add-WdhFinding $C 'identity.computerName' 'accounts' 'Computer name' 'Pending' 'Error' $want "Renamed to $($names.pending), active after a restart (now $($names.active))" 'ActiveComputerName vs ComputerName' 'Registry' 'Restart the computer to apply the new name.' -AutomaticRecovery $true -TechnicianRequired $false | Out-Null }

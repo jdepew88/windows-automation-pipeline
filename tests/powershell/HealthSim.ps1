@@ -33,7 +33,10 @@ function Reset-HealthSim {
         users          = @(@{ name = $user; sid = $sid; enabled = $true }, @{ name = 'Administrator'; sid = 'S-1-5-21-1000-2000-3000-500'; enabled = $false }, @{ name = 'Guest'; sid = 'S-1-5-21-1000-2000-3000-501'; enabled = $false })
         admins         = @($sid, 'S-1-5-21-1000-2000-3000-500')
         profiles       = @('S-1-5-18', 'S-1-5-19', 'S-1-5-20', $sid)
-        autologon      = @{ autoAdminLogon = '1'; autoLogonCount = $null; userName = $user; passwordStored = $true }
+        # Schema 12: only a persistent automatic sign-in is still on after the deployment; deploymentOnly
+        # (the factory default) is switched off at its end (DeploymentPower.ps1, AutoLogonCount and
+        # DefaultPassword removed).
+        autologon      = $(if ($cfg -and [string] $cfg.account.autoLogon -ne 'persistent') { @{ autoAdminLogon = '0'; autoLogonCount = $null; userName = $user; passwordStored = $false } } else { @{ autoAdminLogon = '1'; autoLogonCount = $null; userName = $user; passwordStored = $true } })
         sids           = @{ ($user.ToLowerInvariant()) = $sid; 'technician' = 'S-1-5-21-1000-2000-3000-1002' }
         hives          = @($sid)
         services       = @{ wuauserv = @{ startMode = 'Manual'; state = 'Running' }; WinDefend = @{ startMode = 'Auto'; state = 'Running' }; mpssvc = @{ startMode = 'Auto'; state = 'Running' } }

@@ -45,7 +45,8 @@ test('loads the owner profile into the exact controls', async ({ page }) => {
   await expect(radio(page, 'updates.mode', 'notifyInstall')).toBeChecked();
   await expect(radio(page, 'taskbar.search', 'icon')).toBeChecked();
   await expect(radio(page, 'wifi.mode', 'interactive')).toBeChecked();
-  await expect(radio(page, 'accounts.autoLogon', 'persistent')).toBeChecked();
+  // Schema 12: automatic sign-in lasts only while the deployment runs.
+  await expect(radio(page, 'accounts.autoLogon', 'deploymentOnly')).toBeChecked();
   await expect(checkbox(page, 'explorer.showFileExtensions')).toBeChecked();
   await expect(checkbox(page, 'system.disableFastStartup')).toBeChecked();
   await expect(checkbox(page, 'taskbar.hideTaskView')).not.toBeChecked();
@@ -56,7 +57,7 @@ test('loads the owner profile into the exact controls', async ({ page }) => {
   await page.getByRole('button', { name: 'Advanced', exact: true }).click();
   await expect(radio(page, 'bloatware.Clipchamp', 'remove')).toBeChecked();
   await expect(radio(page, 'bloatware.Calculator', 'keep')).toBeChecked();
-  await expect(radio(page, 'bloatware.Cortana', 'untouched')).toBeChecked();
+  await expect(radio(page, 'bloatware.Cortana', 'remove')).toBeChecked(); // schema 12 removes more bloatware
   await expect(radio(page, 'bloatware.WindowsBackup', 'remove')).toBeDisabled();
   await go(page, 'accounts');
   // Phase 4.3: a one-line pointer on the account page; the full warning is in the considerations.
@@ -78,13 +79,15 @@ test('starts with "owner"; an emptied name is required again; username and compu
 
   await setName(page, 'Alex');
   await expect(page.getByTestId('identity')).toContainText('Username: Alex');
-  await expect(page.getByTestId('identity')).toContainText('Computer name: Alex-Computer');
+  // Schema 12: the owner default device is a desktop, so the derived name ends in -Desktop.
+  await expect(page.getByTestId('identity')).toContainText('Computer name: Alex-Desktop');
   await expect(page.getByTestId('status')).toContainText('Ready');
-  await expect(preview(page)).toContainText('<ComputerName>Alex-Computer</ComputerName>');
+  await expect(preview(page)).toContainText('<ComputerName>Alex-Desktop</ComputerName>');
   await expect(preview(page)).toContainText('<Name>Alex</Name>');
 
   await setName(page, 'Zoë Christopher');
-  await expect(page.getByTestId('identity')).toContainText('Computer name: ZoeChr-Computer');
+  // 15-character NetBIOS limit: 7 name characters + "-Desktop".
+  await expect(page.getByTestId('identity')).toContainText('Computer name: ZoeChri-Desktop');
   await expect(preview(page)).toContainText('<Username>ZoeChristopher</Username>');
   await expect(preview(page)).toContainText('<DisplayName>Zo&#xEB; Christopher</DisplayName>');
 });
@@ -319,7 +322,8 @@ test('quick start: Gaming, untick a launcher, add a PDF reader, download the USB
   expect(cfg.packages.map((p: { packageIdentifier: string }) => p.packageIdentifier)).toEqual(expect.arrayContaining(['Valve.Steam', 'Adobe.Acrobat.Reader.64-bit', 'Google.Chrome']));
   expect(cfg.packages.map((p: { packageIdentifier: string }) => p.packageIdentifier)).not.toContain('EpicGames.EpicGamesLauncher');
   expect(cfg.deselected.map((p: { packageIdentifier: string }) => p.packageIdentifier)).toEqual(['EpicGames.EpicGamesLauncher']);
-  expect(cfg.manual).toEqual([]);
+  // Battle.net (a Gamer default) has no silent installer since the 2026-11-27 catalog audit: an honest manual follow-up.
+  expect(cfg.manual.map((m: { displayName: string }) => m.displayName)).toEqual(['Battle.net']);
   expect(cfg.packages.map((p: { key: string }) => p.key)).toEqual(ids);
 });
 
@@ -593,7 +597,7 @@ test('sections are separate pages: current section highlighted, Previous/Next, v
   await expect(page.locator('#section-applications')).toBeVisible();
   await go(page, 'deployment-assets');
   await expect(page.locator('#section-review')).toBeVisible();
-  await expect(page.getByTestId('summary')).toContainText('Robin-Computer');
+  await expect(page.getByTestId('summary')).toContainText('Robin-Desktop');
 });
 
 test('appearance: dark by default, Light and System selectable and remembered', async ({ page }) => {
@@ -643,13 +647,17 @@ test('Windows 11 requirement bypass controls are present (Advanced), off by defa
   await setName(page, 'Alex');
   const bypasses = ['setup.bypassTpmCheck', 'setup.bypassCpuCheck', 'setup.bypassSecureBootCheck'];
   for (const b of bypasses) await expect(checkbox(page, b)).not.toBeChecked();
-  await expect(checkbox(page, 'setup.bypassNetworkCheck')).not.toBeChecked();
+  // Schema 12: the OOBE network requirement bypass (BypassNRO) is on by default; the hardware bypasses are not.
+  await expect(checkbox(page, 'setup.bypassNetworkCheck')).toBeChecked();
+  await expect(preview(page)).toContainText('BypassNRO');
   await expect(preview(page)).not.toContainText('LabConfig');
   await page.getByRole('button', { name: 'Advanced', exact: true }).click();
   await go(page, 'setup');
   for (const b of bypasses) await checkbox(page, b).check();
   for (const v of ['BypassTPMCheck', 'BypassCPUCheck', 'BypassSecureBootCheck']) await expect(preview(page)).toContainText(v);
   await expect(preview(page)).not.toContainText('BypassRAMCheck');
+  await checkbox(page, 'setup.bypassNetworkCheck').uncheck();
+  await expect(preview(page)).not.toContainText('BypassNRO');
   await checkbox(page, 'setup.bypassNetworkCheck').check();
   await expect(preview(page)).toContainText('BypassNRO');
   for (const b of bypasses) await checkbox(page, b).uncheck();

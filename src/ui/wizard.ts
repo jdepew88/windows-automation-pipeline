@@ -11,9 +11,14 @@ import { addPackage, adoptCurrentProfiles, pruneDetached, removePackage, usesEar
 import { CATALOG } from '../engine/applications/catalog';
 import { SETTINGS_BY_PATH } from '../features';
 import { BYPASSES, targetsWindows11 } from '../features/setup';
+import { NO_NETWORK_TITLE, NO_NETWORK_WARNING, networkReadiness, setConnection } from '../features/wifi';
+import { PROFILE_FILE_NAME } from '../engine/deployment';
 import {
-  LAPTOP_PROFILE,
+  DEVICE_LABEL,
   STEPS,
+  deviceRecommendations,
+  setDeviceType,
+  setTouchscreen,
   ackKey,
   blockingStep,
   computerNameInput,
@@ -57,6 +62,8 @@ export interface WizardContext {
   openAdvanced(target: string): void;
   /** Acknowledged risks (ackKey), shared with the Advanced download buttons. */
   acks: Set<string>;
+  /** Opens the profile import (the same file picker as the toolbar button). */
+  importProfile?(): void;
 }
 
 export interface WizardHandle {
@@ -133,7 +140,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
   const index = (s: StepId) => STEPS.findIndex((x) => x.id === s);
   const prevStep = () => STEPS[index(step) - 1]?.id;
   const nextStep = () => STEPS[index(step) + 1]?.id;
-  const advancedTargetFor = (s: StepId) => ({ identity: 'section-accounts', type: 'app-profiles', network: 'section-wifi', apps: 'section-applications', review: 'section-review' })[s];
+  const advancedTargetFor = (s: StepId) => ({ identity: 'section-accounts', type: 'app-profiles', apps: 'section-office', review: 'section-review' })[s];
 
   /** One navigation function for every button: forward moves validate every step before the target. */
   function go(target: StepId, focus = true): void {
@@ -167,19 +174,38 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
   const pcReset = h('button', { type: 'button', class: 'linkish', 'data-action': 'wiz-computer-default', onclick: () => mutate((p) => setComputerNameInput(p, '')) }, 'Use the default name');
   const winSummary = h('span', { class: 'win-summary', 'data-testid': 'wiz-windows-summary' });
   const winBox = h('div', { class: 'win-box' });
+  // Schema 12: device questions, the local-account / OOBE controls and the connection, all visible in Basic.
+  const deviceStepBox = h('div', { class: 'wiz-device', 'data-testid': 'wiz-device' });
+  const accountBox = h('div', { class: 'wiz-account', 'data-testid': 'wiz-account' });
+  const pwAccId = uid('wap');
+  const accPwInput = h('input', { type: 'password', id: pwAccId, class: 'big-input', autocomplete: 'new-password', spellcheck: 'false', 'data-testid': 'wiz-account-password', 'data-private': 'true', oninput: () => mutate((p) => (p.accounts.password = accPwInput.value), false) });
+  const accPwIssues = h('div', {});
+  const importBanner = h(
+    'div',
+    { class: 'callout import-banner', 'data-testid': 'wiz-import-banner' },
+    icon('importIcon'),
+    h('span', {}, h('strong', {}, 'Have an existing WDB profile? '), `Import it to continue editing your previous deployment: every ZIP contains one (${PROFILE_FILE_NAME}). `),
+    h('button', { type: 'button', class: 'btn sm', 'data-wiz': 'import-profile', onclick: () => ctx.importProfile?.() }, icon('importIcon'), 'Import profile…'),
+  );
 
   const identityPanel = h(
     'div',
     { class: 'wiz-panel', 'data-step': 'identity' },
+    importBanner,
+    h('h3', { class: 'wiz-sub' }, icon('monitor'), 'Device'),
+    deviceStepBox,
+    h('h3', { class: 'wiz-sub' }, icon('user'), 'Computer & local account'),
     h(
       'div',
       { class: 'form-2col' },
       h('div', { class: 'f-field' }, h('label', { for: userId, class: 'f-label' }, 'Local account username'), userInput, userDerived, userIssues),
       h('div', { class: 'f-help' }, h('strong', {}, 'The Windows sign-in account'), h('p', {}, `The local account this answer file creates and signs in to. It is also shown as the display name. Up to ${MAX_USERNAME} characters are used; letters, digits, period, hyphen and underscore are kept.`)),
       h('div', { class: 'f-field' }, h('label', { for: pcId, class: 'f-label' }, 'Computer name'), pcInput, pcDerived, pcReset, pcIssues),
-      h('div', { class: 'f-help' }, h('strong', {}, 'How the PC appears on the network'), h('p', {}, `At most ${MAX_COMPUTER_NAME} characters: letters, digits and hyphens, not only digits. By default it is derived from the account name (Name-Computer).`)),
+      h('div', { class: 'f-help' }, h('strong', {}, 'How the PC appears on the network'), h('p', {}, `At most ${MAX_COMPUTER_NAME} characters: letters, digits and hyphens, not only digits. Suggested from the account name and the device type (Joe-Desktop, Joe-Laptop, Joe-Tablet) until you type your own.`)),
+      h('div', { class: 'f-field' }, h('label', { for: pwAccId, class: 'f-label' }, 'Local account password'), accPwInput, accPwIssues),
+      h('div', { class: 'f-help' }, h('p', {}, 'Optional. Empty = no password (the owner default). Written into the answer file (Base64-obscured, not encrypted); never saved in this browser.')),
     ),
-    h('details', { class: 'win-defaults', 'data-testid': 'wiz-windows' }, h('summary', {}, icon('windows'), h('span', {}, h('strong', {}, 'Windows settings'), ' ', winSummary)), winBox),
+    accountBox,
   );
   panels.set('identity', identityPanel);
 
@@ -276,15 +302,115 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
     winSummary.textContent = `${s.computer.edition} · ${s.computer.architecture} · ${p.setup.languageMode === 'unattended' ? (s.computer.locale.split(' · ')[0] ?? '') : 'region chosen in Setup'} · updates: ${choice === 'notify' ? 'download, ask to install' : choice === 'recommended' ? 'Windows defaults' : 'custom'}`;
   }
 
+  function renderDeviceStep(p: Profile): void {
+    const focusKey = (document.activeElement as HTMLElement | null)?.dataset?.wizKey;
+    const a = p.accounts;
+    const radio = (group: string, value: string, label: string, checked: boolean, onchange: () => void) => {
+      const id = uid('wdv');
+      return h('label', { class: `device-choice${checked ? ' on' : ''}`, for: id }, h('input', { type: 'radio', id, name: group, value, 'data-testid': `${group}-${value}`, 'data-wiz-key': `${group}-${value}`, checked, onchange }), label);
+    };
+    const rec = deviceRecommendations(a.deviceType, a.touchscreen);
+    const recNames = rec.map((id) => BUILTIN_PROFILES.find((x) => x.id === id)?.name ?? id);
+    patchChildren(deviceStepBox, [
+      h(
+        'fieldset',
+        { class: 'device-group', 'data-key': 'device-type' },
+        h('legend', {}, 'What type of computer are you installing Windows on?'),
+        h('div', { class: 'device-row' }, (['desktop', 'laptop', 'tablet'] as const).map((v) => radio('wiz-device', v, DEVICE_LABEL[v], a.deviceType === v, () => mutate((q) => setDeviceType(q, v))))),
+      ),
+      h(
+        'fieldset',
+        { class: 'device-group', 'data-key': 'device-touch' },
+        h('legend', {}, 'Does this device have a touchscreen?'),
+        h('div', { class: 'device-row' }, radio('wiz-touch', 'yes', 'Yes', a.touchscreen === 'yes', () => mutate((q) => setTouchscreen(q, 'yes'))), radio('wiz-touch', 'no', 'No', a.touchscreen === 'no', () => mutate((q) => setTouchscreen(q, 'no')))),
+      ),
+      h(
+        'p',
+        { class: 'desc', 'data-testid': 'wiz-device-recommendations', 'data-key': 'device-rec' },
+        icon('info'),
+        a.deviceType === 'unspecified'
+          ? 'Choose the device type: it suggests the computer name and the device recommendations.'
+          : recNames.length
+            ? `Recommended for this device: ${recNames.join(' and ')} (ticked under Office & applications; untick it there if not needed). Applications you chose yourself are never removed when you change this.`
+            : 'No device-specific applications for this device. Applications you chose yourself are never removed when you change this.',
+      ),
+      a.deviceType === 'laptop'
+        ? h(
+            'label',
+            { class: 'check-row callout', 'data-key': 'device-location' },
+            h('input', { type: 'checkbox', 'data-testid': 'wiz-location-toggle', 'data-wiz-key': 'location', checked: locationAllowed(p), onchange: (e: Event) => mutate((q) => setLocationAllowed(q, (e.target as HTMLInputElement).checked)) }),
+            h('span', {}, h('strong', {}, 'Allow location services on this laptop'), h('span', { class: 'choice-desc' }, ' Useful when the laptop travels: Find my device, maps, weather and automatic time zone. This removes the "turn off location" policy only; the user turns location on in Settings › Privacy & security › Location.')),
+          )
+        : locationAllowed(p)
+          ? h('div', { 'data-key': 'device-location' }, customizedNote('Location services are allowed.', 'privacy.disableLocation', ctx))
+          : null,
+    ]);
+    if (focusKey) deviceStepBox.querySelector<HTMLElement>(`[data-wiz-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+  }
+
+  function renderAccountBox(p: Profile): void {
+    if (accountBox.contains(document.activeElement) && (document.activeElement as HTMLElement).tagName === 'SELECT') return;
+    const focusKey = (document.activeElement as HTMLElement | null)?.dataset?.wizKey;
+    const a = p.accounts;
+    const local = a.accountMode === 'unattendedLocal';
+    const check = (key: string, checked: boolean, label: string, desc: string, onchange: (on: boolean) => void, disabled = false) =>
+      h('label', { class: 'check-row' }, h('input', { type: 'checkbox', 'data-testid': `wiz-${key}`, 'data-wiz-key': key, checked, disabled, onchange: (e: Event) => onchange((e.target as HTMLInputElement).checked) }), h('span', {}, h('strong', {}, label), h('span', { class: 'choice-desc' }, ` ${desc}`)));
+    const alId = uid('wal');
+    const persistent = local && a.autoLogon === 'persistent';
+    patchChildren(accountBox, [
+      h(
+        'fieldset',
+        { class: 'wiz-oobe', 'data-testid': 'wiz-oobe', 'data-key': 'oobe' },
+        h('legend', { class: 'f-label' }, 'Windows Setup account'),
+        check('local-account', local, 'Create local Windows account', 'From this answer file: no Microsoft account is needed (the standard WDB deployment). Off: Windows asks for an account during setup.', (on) => mutate((q) => (q.accounts.accountMode = on ? 'unattendedLocal' : 'interactiveMicrosoft'))),
+        check('msa-bypass', local ? a.hideOnlineAccountScreens : a.accountMode === 'interactiveLocal', 'Bypass Microsoft account requirement', 'Hides the Microsoft account screens in OOBE, also when the computer is connected to the Internet.', (on) => mutate((q) => (q.accounts.hideOnlineAccountScreens = on)), !local),
+        check('network-bypass', p.setup.bypassNetworkCheck, 'Bypass OOBE network requirement', 'Lets setup continue without an Internet connection (BypassNRO where the Windows build supports it). The local account above does not depend on it.', (on) => mutate((q) => (q.setup.bypassNetworkCheck = on))),
+      ),
+      local
+        ? h(
+            'div',
+            { class: 'f-field', 'data-key': 'autologon' },
+            h('label', { for: alId, class: 'f-label' }, 'Automatic login during deployment'),
+            h(
+              'select',
+              { id: alId, 'data-testid': 'wiz-autologon', 'data-wiz-key': 'autologon', onchange: (e: Event) => mutate((q) => (q.accounts.autoLogon = (e.target as HTMLSelectElement).value as Profile['accounts']['autoLogon'])) },
+              ([
+                ['deploymentOnly', 'While the deployment runs, then off (recommended)'],
+                ['persistent', 'At every start, also after the deployment'],
+                ['firstLogonOnly', 'Once, at the first sign-in'],
+                ['none', 'Never (sign in by hand after each restart)'],
+              ] as const).map(([v, l]) => h('option', { value: v, selected: a.autoLogon === v }, l)),
+            ),
+            h('p', { class: persistent ? 'warning' : 'desc', 'data-testid': 'wiz-autologon-note' }, persistent ? 'Automatic sign-in stays on after the deployment: anyone who switches the computer on gets the desktop without a password. Only allowed with an empty password.' : 'The deployment installs applications in a signed-in session, so it signs in by itself across its restarts and switches automatic sign-in off when it finishes, fails or is abandoned.'),
+          )
+        : null,
+      a.computerNameMode !== 'random'
+        ? h(
+            'div',
+            { 'data-key': 'multi' },
+            check('multi-computer', a.computerNameMode === 'serial', 'Use this package for several computers', 'Each computer gets the suggested name plus the end of its serial number (for example Joe-LT-1A2B) instead of the same fixed name.', (on) => mutate((q) => (q.accounts.computerNameMode = on ? 'serial' : q.accounts.customComputerName.trim() ? 'custom' : 'derived'))),
+          )
+        : null,
+    ]);
+    if (focusKey) accountBox.querySelector<HTMLElement>(`[data-wiz-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+  }
+
   function updateIdentity(p: Profile): void {
     if (document.activeElement !== userInput) userInput.value = usernameInput(p);
     if (document.activeElement !== pcInput) pcInput.value = computerNameInput(p);
-    pcInput.disabled = p.accounts.computerNameMode === 'random';
+    pcInput.disabled = p.accounts.computerNameMode === 'random' || p.accounts.computerNameMode === 'serial';
+    renderDeviceStep(p);
+    renderAccountBox(p);
+    if (document.activeElement !== accPwInput) accPwInput.value = p.accounts.password;
+    accPwInput.closest<HTMLElement>('.f-field')!.hidden = p.accounts.accountMode !== 'unattendedLocal' || p.accounts.noInitialPassword;
+    clear(accPwIssues);
+    accPwIssues.append(issueList(issues.filter((i) => i.path === 'accounts.password' || i.path === 'accounts.autoLogon'), 'wiz-account-password-issues'));
+    updateNetwork(p);
     const id = resolveIdentity(p.accounts);
     userDerived.textContent = p.accounts.accountMode === 'unattendedLocal' ? `Username: ${id.username || '—'} · Display name: ${id.displayName || '—'}` : 'The account is created interactively during setup (Advanced › Account & computer name).';
-    pcDerived.textContent = p.accounts.computerNameMode === 'random' ? 'Random name chosen by Windows (Advanced › Account & computer name).' : p.accounts.computerNameMode === 'custom' ? 'Your own name.' : `Default: derived from the account name.`;
+    pcDerived.textContent = p.accounts.computerNameMode === 'random' ? 'Random name chosen by Windows (Advanced › Account & computer name).' : p.accounts.computerNameMode === 'serial' ? `Several computers: ${id.serialPrefix ?? ''}XXXX, the XXXX from each computer's serial number.` : p.accounts.computerNameMode === 'custom' ? 'Your own name.' : `Suggested from the account name and the device type (${DEVICE_LABEL[p.accounts.deviceType]}).`;
     pcReset.hidden = p.accounts.computerNameMode !== 'custom';
-    const uIss = issues.filter((i) => ['accounts.personName', 'accounts.customUsername', 'accounts.usernameMode'].includes(i.path));
+    const uIss = issues.filter((i) => ['accounts.personName', 'accounts.customUsername', 'accounts.usernameMode', 'accounts.accountMode'].includes(i.path));
     const cIss = issues.filter((i) => ['accounts.customComputerName', 'accounts.computerNameMode'].includes(i.path));
     clear(userIssues);
     userIssues.append(issueList(uIss, 'wiz-username-issues'));
@@ -390,21 +516,9 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
     // checkbox per application. Unticking keeps the profile; it is the same removal as in Applications.
     renderChecklist(p, r);
 
-    const laptop = isTypeSelected(p, LAPTOP_PROFILE);
-    const loc: HTMLElement[] = [];
-    if (laptop) {
-      loc.push(
-        h(
-          'label',
-          { class: 'check-row callout' },
-          h('input', { type: 'checkbox', 'data-testid': 'wiz-location-toggle', 'data-wiz-key': 'location', checked: locationAllowed(p), onchange: (e: Event) => mutate((q) => setLocationAllowed(q, (e.target as HTMLInputElement).checked)) }),
-          h('span', {}, h('strong', {}, 'Allow location services on this laptop'), h('span', { class: 'choice-desc' }, ' Useful when the laptop travels: Find my device, maps, weather and automatic time zone. This removes the "turn off location" policy only; the user turns location on in Settings › Privacy & security › Location, and Windows still asks before apps use it. The other privacy settings stay as they are.')),
-        ),
-      );
-    } else if (locationAllowed(p)) {
-      loc.push(customizedNote('Location services are allowed.', 'privacy.disableLocation', ctx));
-    }
-    patchChildren(locationBox, loc);
+    // The device questions (step 1) drive the Laptop and Touchscreen profiles; ticked ones are shown here.
+    const device = ['laptop', 'touch'].filter((x) => isTypeSelected(p, x)).map((x) => BUILTIN_PROFILES.find((b) => b.id === x)?.name ?? x);
+    patchChildren(locationBox, device.length ? [h('p', { class: 'desc', 'data-key': 'device-profiles' }, icon('laptop'), `Device recommendations from step 1: ${device.join(', ')}. `, h('button', { type: 'button', class: 'linkish', onclick: () => go('identity') }, 'Change the device'))] : []);
 
     const d = p.applications.selection.devices;
     const setDev = (fn: (x: Devices) => void) =>
@@ -582,33 +696,33 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
     ),
     wifiOptions,
   );
-  panels.set(
-    'network',
-    h(
-      'div',
-      { class: 'wiz-panel', 'data-step': 'network' },
-      h('p', { class: 'wiz-lead' }, 'Ethernet needs nothing here. Configure Wi-Fi only when the computer should join a wireless network by itself. Other network options are in Advanced › Wi-Fi.'),
-      netChoices,
-      wifiForm,
-    ),
+  const netWarning = h('div', { class: 'callout warning-callout', 'data-testid': 'wiz-no-network', role: 'status', hidden: true });
+  identityPanel.append(
+    h('h3', { class: 'wiz-sub', 'data-testid': 'wiz-network' }, icon('wifi'), 'How will this computer connect to the internet during installation?'),
+    netChoices,
+    wifiForm,
+    netWarning,
+    h('details', { class: 'win-defaults', 'data-testid': 'wiz-windows' }, h('summary', {}, icon('windows'), h('span', {}, h('strong', {}, 'Windows settings'), ' ', winSummary)), winBox),
   );
 
   function renderNetworkChoices(p: Profile): void {
     clear(netChoices);
-    const opt = (mode: Profile['wifi']['mode'], label: string, desc: string) => {
+    const opt = (connection: Profile['wifi']['connection'], label: string, desc: string) => {
       const id = uid('wn');
+      const on = p.wifi.connection === connection;
       return h(
         'label',
-        { class: `choice${p.wifi.mode === mode ? ' on' : ''}`, for: id },
-        h('input', { type: 'radio', id, name: 'wiz-wifi', value: mode, 'data-testid': `wiz-wifi-${mode}`, checked: p.wifi.mode === mode, onchange: () => mutate((q) => (q.wifi.mode = mode)) }),
+        { class: `choice${on ? ' on' : ''}`, for: id },
+        h('input', { type: 'radio', id, name: 'wiz-connection', value: connection, 'data-testid': `wiz-connection-${connection}`, checked: on, onchange: () => mutate((q) => setConnection(q, connection)) }),
         h('span', { class: 'choice-text' }, h('span', { class: 'choice-label' }, label), h('span', { class: 'choice-desc' }, desc)),
       );
     };
     netChoices.append(
-      opt('interactive', 'Skip Wi-Fi configuration (default)', 'Nothing is stored. If no network is connected, Windows shows its own Wi-Fi page during setup.'),
-      opt('parameters', 'Configure a Wi-Fi network', 'Enter the network name and password now; the computer joins it during setup when it has a Wi-Fi driver.'),
+      opt('ethernet', 'Ethernet', 'A working wired connection is expected during the deployment. No Wi-Fi details are needed.'),
+      opt('wifi', 'Wi-Fi', 'Enter the network name and password now; the computer joins it during setup when Windows has a driver for its Wi-Fi adapter.'),
+      opt('offline', 'No network / configure later', 'The package is made without Wi-Fi details. The local account is still created; online steps wait until a network is connected.'),
     );
-    if (p.wifi.mode === 'skip' || p.wifi.mode === 'profileXml') netChoices.append(opt(p.wifi.mode, p.wifi.mode === 'skip' ? 'Hide the Wi-Fi page during setup' : 'WLAN profile XML', 'Customized in Advanced Settings (Advanced › Wi-Fi).'));
+    if (p.wifi.connection === 'wifi' && p.wifi.mode === 'profileXml') netChoices.append(h('p', { class: 'desc' }, 'A WLAN profile XML is used (Advanced › Wi-Fi).'));
     wifiForm.hidden = p.wifi.mode !== 'parameters';
     if (!wifiForm.hidden && !wifiOptions.contains(document.activeElement)) {
       clear(wifiOptions);
@@ -633,6 +747,10 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
   function updateNetwork(p: Profile): void {
     if (!netChoices.contains(document.activeElement)) renderNetworkChoices(p);
     else wifiForm.hidden = p.wifi.mode !== 'parameters';
+    const offline = networkReadiness(p) === 'offline';
+    netWarning.hidden = !offline;
+    clear(netWarning);
+    if (offline) netWarning.append(icon('wifiOff'), h('span', {}, h('strong', {}, `${NO_NETWORK_TITLE}. `), NO_NETWORK_WARNING));
     if (document.activeElement !== ssidInput) ssidInput.value = p.wifi.ssid;
     if (document.activeElement !== pwInput) pwInput.value = p.wifi.password;
     pwInput.closest<HTMLElement>('.f-field')!.hidden = p.wifi.authentication === 'open';
@@ -654,12 +772,40 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
   editor.el.querySelector('.meta')?.remove();
   editor.el.querySelector(':scope > .field-label, :scope > legend')?.remove();
   for (const slot of editor.el.querySelectorAll('[data-issues-for]')) slot.removeAttribute('data-issues-for');
+  const officeBox = h('section', { class: 'card wiz-office', 'data-testid': 'wiz-office' });
   const appsHeader = h('div', { class: 'apps-context', 'data-testid': 'wiz-apps-context' });
   const appsOff = h('div', { class: 'callout', hidden: true });
   const appIssues = h('div', {});
-  panels.set('apps', h('div', { class: 'wiz-panel', 'data-step': 'apps' }, appsHeader, appsOff, appIssues, editor.el));
+  panels.set('apps', h('div', { class: 'wiz-panel', 'data-step': 'apps' }, officeBox, h('h3', { class: 'wiz-sub' }, icon('package'), 'Applications'), appsHeader, appsOff, appIssues, editor.el));
+
+  function renderOffice(p: Profile): void {
+    if (officeBox.contains(document.activeElement) && (document.activeElement as HTMLElement).tagName === 'SELECT') return;
+    const def = SETTINGS_BY_PATH.get('office.product')!;
+    const products = ((def.choices as { value: string; label: string }[] | undefined) ?? []).filter((c) => c.value !== 'none');
+    const on = p.office.product !== 'none';
+    const selId = uid('wof');
+    patchChildren(officeBox, [
+      h('div', { class: 'card-head', 'data-key': 'office-head' }, h('div', { class: 'card-title' }, icon('fileCode'), h('h3', {}, 'Microsoft Office Deployment'))),
+      h(
+        'label',
+        { class: 'check-row', 'data-key': 'office-toggle' },
+        h('input', { type: 'checkbox', 'data-testid': 'wiz-office-install', checked: on, onchange: (e: Event) => mutate((q) => (q.office.product = (e.target as HTMLInputElement).checked ? (products.find((x) => x.value === 'ltsc2024ProPlus')?.value ?? products[0]?.value ?? 'none') as Profile['office']['product'] : 'none')) }),
+        h('span', {}, h('strong', {}, 'Install Microsoft Office'), h('span', { class: 'choice-desc' }, ' Office LTSC (volume licensed) with the Office Deployment Tool, after the applications, verified at the end. Installed once, never by an application profile.')),
+      ),
+      on
+        ? h(
+            'div',
+            { class: 'f-field', 'data-key': 'office-product' },
+            h('label', { for: selId, class: 'f-label' }, 'Edition'),
+            h('select', { id: selId, 'data-testid': 'wiz-office-product', onchange: (e: Event) => mutate((q) => (q.office.product = (e.target as HTMLSelectElement).value as Profile['office']['product'])) }, products.map((c) => h('option', { value: c.value, selected: p.office.product === c.value }, c.label))),
+            h('p', { class: 'desc' }, 'Activation is separate from the product: ', h('button', { type: 'button', class: 'linkish', onclick: () => ctx.openAdvanced('section-office') }, 'Advanced › Microsoft Office Deployment'), '.'),
+          )
+        : null,
+    ]);
+  }
 
   function updateApps(p: Profile): void {
+    renderOffice(p);
     clear(appsHeader);
     const r = resolveSelection(p.applications.selection);
     const names = r.activeProfiles.map((id) => allProfiles(p.applications.selection).find((x) => x.id === id)?.name ?? id);
@@ -765,6 +911,8 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
       h('div', { class: 'review-cols' },
         h('div', { class: 'review-col' },
           section('Computer', 'monitor', { label: 'Edit', run: () => go('identity') }, [
+            ['Device type', c.deviceType],
+            ['Touchscreen', c.touchscreen],
             ['Computer name', c.computerName],
             ['Local account', c.username],
             ['Account type', c.accountType],
@@ -776,17 +924,27 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['Setup region pages', c.regionScreens],
             ['Computer type', c.computerTypes.join(', ')],
           ], [], 'review-computer'),
-          section('Networking', 'wifi', { label: 'Edit', run: () => go('network') }, [
+          section('Windows Setup', 'windows', { label: 'Edit', run: () => go('identity') }, [
+            ['Windows edition', c.edition],
+            ['Disk preparation', s.windowsSetup.disk],
+            ['Local account', s.windowsSetup.localAccount],
+            ['Microsoft account bypass', s.windowsSetup.microsoftAccountBypass],
+            ['Network requirement bypass', s.windowsSetup.networkBypass],
+          ], [], 'review-setup'),
+          section('Connectivity', 'wifi', { label: 'Edit', run: () => go('identity') }, [
+            ['Connection', h('span', { class: `net-state net-${s.connectivity.readiness}`, 'data-testid': 'review-connectivity', 'data-readiness': s.connectivity.readiness }, icon(s.connectivity.readiness === 'offline' ? 'wifiOff' : s.connectivity.readiness === 'wifi' ? 'wifi' : 'globe'), s.connectivity.label)],
             ['Ethernet', n.wired],
             ['Wi-Fi', n.wifi],
             ['Network (SSID)', n.ssid],
             ['Security', n.security ?? null],
             ['Hidden network', n.hidden === null ? null : n.hidden ? 'Yes' : 'No'],
             ['Wi-Fi password', n.password ? h('span', { class: n.password.includes('missing') ? 'err-text' : '' }, n.password) : null],
-          ], [], 'review-network'),
+          ], [s.connectivity.warning ? h('p', { class: 'warning', 'data-testid': 'review-no-network' }, icon('wifiOff'), h('span', {}, h('strong', {}, `${NO_NETWORK_TITLE}. `), s.connectivity.warning)) : null], 'review-network'),
           section('Windows Update', 'refresh', { label: 'Edit', run: () => { go('identity'); (identityPanel.querySelector('details.win-defaults') as HTMLDetailsElement).open = true; } }, [
             ['During deployment', s.updates.initial],
             ['Afterwards', s.updates.ongoing],
+            ['Optional drivers', s.updates.optionalDrivers],
+            ['Preview updates', s.updates.previews],
             ['When it applies', s.updates.timing],
           ], [], 'review-updates'),
           section('Hardware & drivers', 'chip', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-drivers') }, [
@@ -803,6 +961,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
         ),
         h('div', { class: 'review-col' },
           section('Applications', 'package', { label: 'Edit', run: () => go('apps') }, [
+            ['Microsoft Office', s.software.office],
             ['Provisioning', a.enabled ? 'On' : 'Off'],
             ['To install automatically', `${a.toInstall}`],
             ['Profiles', a.profiles.join(', ') || 'None'],
@@ -814,6 +973,17 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['If something fails', a.enabled ? a.recovery : null],
             ['Conflicts', a.conflicts.length ? h('span', { class: 'err-text' }, a.conflicts.join(' ')) : null],
           ], [selectedAppsSummary(p.applications.selection, p.applications.enabled, sel, p.additionalSoftware.items)], 'review-apps'),
+          section('Personalization', 'palette', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-start') }, [
+            ['Start menu pins', s.personalization.startPins],
+            ['Taskbar pins', s.personalization.taskbarPins],
+            ['Bloatware cleanup', s.personalization.bloatware],
+          ], [], 'review-personalization'),
+          section('Deployment operations', 'sliders', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-system') }, [
+            ['Prevent sleep', s.operations.preventSleep],
+            ['Monitoring', s.operations.monitoring],
+            ['Post-install recovery', s.operations.recovery],
+            ['Reusable profile', s.operations.reusableProfile],
+          ], [], 'review-operations'),
           section('Verification & handoff', 'shieldCheck', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-health') }, [
             ['Final verification', s.verification.final],
             ['Reports', s.verification.reports],
@@ -825,6 +995,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['After installation', s.package.starts ? 'Windows Update, then applications, then a deployment report' : 'Nothing runs after installation'],
             ['Contains passwords', s.package.secrets ? h('span', { class: 'warn-text' }, 'Yes: keep the ZIP and the USB drive private') : 'No'],
             ['Generated files', pkg ? `${files} files: ${pkg.fileName}` : 'Available once the configuration is valid'],
+            ['ZIP contents', h('ul', { class: 'zip-contents', 'data-testid': 'review-zip-contents' }, h('li', {}, h('code', {}, s.package.answerFile), ': the Windows answer file'), h('li', {}, h('code', {}, 'WindowsDeployment\\'), ': the deployment folder (scripts, configuration, recovery, monitoring)'), h('li', {}, h('code', {}, PROFILE_FILE_NAME), ': the reusable configuration profile'))],
             ['Validation', errors.length ? h('span', { class: 'err-text' }, `${errors.length} error(s)`) : 'Passed'],
           ], [], 'review-package'),
           h('section', { class: 'card review-sec' }, h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, icon('shield'), h('h3', {}, 'Security & licensing considerations'))), consList),
@@ -835,9 +1006,35 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
         { class: 'generate-box' },
         h('button', { type: 'button', class: 'btn primary hero', 'data-action': 'wiz-generate', disabled: !ready, onclick: () => generate() }, icon('archive'), h('span', { class: 'btn-stack' }, h('span', { class: 'btn-label' }, 'Generate Deployment ZIP'), h('span', { class: 'btn-sub' }, pkg ? `${pkg.fileName} · ${files} files` : 'Fix the problems above first'))),
         h('p', { class: 'desc' }, 'Built in this browser; nothing is uploaded. Extract it to the root of a Windows 11 installation USB drive. Downloading it does not install Windows or write to any drive.'),
+        s.connectivity.warning ? h('p', { class: 'warning', 'data-testid': 'generate-no-network' }, icon('wifiOff'), h('span', {}, h('strong', {}, `${NO_NETWORK_TITLE}: `), 'Windows Update, driver downloads, Office and online applications need an internet connection during the deployment.')) : null,
       ),
+      deploymentInstructions(s.package.answerFile),
     ]);
     generateBottom.disabled = !ready;
+  }
+
+  function deploymentInstructions(answerFile: string): HTMLElement {
+    return h(
+      'section',
+      { class: 'card review-sec instructions', 'data-testid': 'deployment-instructions' },
+      h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, icon('usb'), h('h3', {}, 'Deployment instructions'))),
+      h(
+        'ol',
+        { class: 'steps-list' },
+        h('li', {}, 'Create a Windows installation USB with Microsoft\'s official Media Creation Tool (or other official Microsoft installation media).'),
+        h('li', {}, 'Download this deployment package and extract the ZIP.'),
+        h('li', {}, `Copy ${answerFile}, the WindowsDeployment folder and ${PROFILE_FILE_NAME} to the root of the USB drive, next to the Windows Setup files.`),
+        h('li', {}, 'Boot the target computer from the USB drive.'),
+        h('li', {}, 'Let Windows Setup and the deployment run; the progress window and the deployment report show what happens.'),
+      ),
+      h('p', { class: 'desc' }, `Copy the files next to the existing ones: do not format the drive again, delete, rename or overwrite the Windows Setup files (setup.exe, sources, boot, efi). ${answerFile} is read by Windows Setup; ${PROFILE_FILE_NAME} is not an answer file: it is kept for later, so you can import it here, change a setting and generate the package again.`),
+      h('h4', {}, 'Before you start'),
+      h(
+        'ul',
+        { class: 'checklist', 'data-testid': 'deployment-checklist' },
+        ['The USB contains the right Windows image and edition', 'Disk preparation: the disk is chosen during Setup (all data on the chosen disk is replaced)', 'Local account name and password', 'Network: Ethernet plugged in, Wi-Fi details entered, or no network planned', 'Device type', 'Office and applications', 'Prevent sleep during deployment', 'Monitoring (this computer or the local network)', `Reusable profile (${PROFILE_FILE_NAME}) kept for the next deployment`].map((t) => h('li', {}, icon('check'), t)),
+      ),
+    );
   }
 
   function generate(): void {
@@ -904,9 +1101,6 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
         break;
       case 'type':
         renderType(p);
-        break;
-      case 'network':
-        updateNetwork(p);
         break;
       case 'apps':
         updateApps(p);

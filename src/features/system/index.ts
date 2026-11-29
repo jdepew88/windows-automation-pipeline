@@ -178,6 +178,20 @@ export const settings: SettingDef[] = [
     advanced: true,
     verification: 'upstream-tested',
   }),
+  {
+    path: 'system.preventSleepDuringDeployment',
+    section: 'system',
+    label: 'Prevent sleep during deployment',
+    control: 'checkbox',
+    description:
+      'Temporarily prevents Windows from entering automatic sleep while deployment tasks run. Original power settings are restored when deployment finishes or stops. A temporary copy of the active power plan without idle sleep is used, so the computer\'s own plan is never edited; display timeouts, critical-battery and thermal protection are unchanged.',
+    applicability: 'Windows 10/11, deployments that run the deployment engine',
+    risk: 'Off: a long deployment can be interrupted when Windows goes to sleep (Windows Update, drivers, Office and applications can take hours).',
+    stages: ['firstLogon'],
+    mapping: 'DeploymentPower.ps1: powercfg /duplicatescheme of the active plan, STANDBYIDLE and HIBERNATEIDLE 0 (AC and DC) in the copy, /setactive; restored (original plan active, copy deleted) by Complete-Deployment, the recovery tool and the PowerGuard task',
+    advanced: false,
+    verification: 'unverified',
+  },
 ];
 
 export function modify(ctx: GenContext): void {

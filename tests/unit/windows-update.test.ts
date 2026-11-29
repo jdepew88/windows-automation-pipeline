@@ -13,7 +13,7 @@ import {
 } from '../../src/engine/windows-update';
 import engineSource from '../../src/engine/windows-update/scripts/WindowsUpdateEngine.ps1?raw';
 import installerSource from '../../src/engine/windows-update/scripts/Install-UpdateEngine.ps1?raw';
-import { commandLines, embedded, errorsOf, generateOk, noApps, profile } from './helpers';
+import { commandLines, embedded, errorsOf, generateOk, noApps, profile, preSchema12Defaults } from './helpers';
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 /** Owner-default answer file for "Alex" as published with Milestone 1 (commit 24854a4). */
@@ -26,6 +26,7 @@ describe('Milestone 1 output is preserved', () => {
       noApps(p);
       // Milestone 1's owner default withheld drivers from quality updates; Phase 9 changed the default.
       p.updates.excludeDrivers = true;
+      preSchema12Defaults(p);
     }));
     expect(r.ok).toBe(true);
     expect(r.xml).toBe(M1_XML);
@@ -85,6 +86,8 @@ describe('engine enabled (owner default)', () => {
 
   it('works when it is the only embedded content', () => {
     const only = generateOk(profile((p) => {
+      preSchema12Defaults(p);
+      p.setup.keepSensitiveFiles = true;
       p.accounts.accountMode = 'interactiveMicrosoft';
       p.accounts.computerNameMode = 'random';
       p.setup.keepSensitiveFiles = true;

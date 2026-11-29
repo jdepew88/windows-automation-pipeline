@@ -15,6 +15,7 @@ import {
   encodeFile,
   packageFiles,
   textHash,
+  PROFILE_FILE_NAME,
 } from '../../src/engine/deployment';
 import { sha256 } from '../../src/engine/deployment/sha256';
 import { createZip, crc32, isSafeZipPath, readZip } from '../../src/engine/deployment/zip';
@@ -80,10 +81,12 @@ describe('deployment package (ZIP)', () => {
   const byPath = new Map(entries.map((e) => [e.path, e.data]));
   const manifest = JSON.parse(dec.decode(byPath.get(`${PACKAGE_DIR}/${MANIFEST_FILE}`)!));
 
-  it('has the answer file at the root and everything else under WindowsDeployment/', () => {
+  it('has the answer file and the reusable profile at the root and everything else under WindowsDeployment/', () => {
     expect(entries[0]!.path).toBe('autounattend.xml');
     expect(dec.decode(byPath.get('autounattend.xml')!)).toBe(r.xml);
-    for (const e of entries.slice(1)) expect(e.path.startsWith(`${PACKAGE_DIR}/`), e.path).toBe(true);
+    // Schema 12: three top-level items; the profile is the last entry.
+    expect(entries.at(-1)!.path).toBe(PROFILE_FILE_NAME);
+    for (const e of entries.slice(1, -1)) expect(e.path.startsWith(`${PACKAGE_DIR}/`), e.path).toBe(true);
     for (const required of ['setup.cmd', 'setup.ps1', 'README.txt', 'deployment-manifest.json', INITIALIZE_SCRIPT, 'scripts/finalization/Complete-Deployment.ps1', 'config/orchestration.json', 'profiles/windows-settings.json', 'profiles/applications.json', 'docs/INSTALLATION.txt']) {
       expect(byPath.has(`${PACKAGE_DIR}/${required}`), required).toBe(true);
     }
@@ -94,7 +97,8 @@ describe('deployment package (ZIP)', () => {
 
   it('manifest lists exactly the package files, with correct sizes and SHA-256 (checked with Node crypto)', () => {
     const listed = manifest.files.map((f: { path: string }) => `${PACKAGE_DIR}/${f.path}`).sort();
-    const inZip = entries.map((e) => e.path).filter((p) => p !== 'autounattend.xml' && p !== `${PACKAGE_DIR}/${MANIFEST_FILE}`).sort();
+    // The answer file, the manifest itself and the reusable profile (outside the package folder) are not listed.
+    const inZip = entries.map((e) => e.path).filter((p) => p !== 'autounattend.xml' && p !== `${PACKAGE_DIR}/${MANIFEST_FILE}` && p !== PROFILE_FILE_NAME).sort();
     expect(listed).toEqual(inZip);
     for (const f of manifest.files) {
       const data = byPath.get(`${PACKAGE_DIR}/${f.path}`)!;
@@ -165,8 +169,48 @@ describe('deployment package (ZIP)', () => {
     expect(manifest.failureHandling.windowsUpdate.maxAttemptsPerUpdate).toBe(d.windowsUpdate.maxAttemptsPerUpdate);
     expect(manifest.restartPolicy.windowsUpdate.maxReboots).toBe(d.windowsUpdate.maxReboots);
     expect(manifest.failureHandling.orchestrator.deadlineHours).toBe(d.windowsUpdate.maxRuntimeHours + d.applications.waitForUpdatesHours + d.applications.maxRuntimeHours + 24);
-    expect(manifest.windows.computerName).toBe('Alex-Computer');
+    expect(manifest.windows.computerName).toBe('Alex-Desktop');
     expect(manifest.windows.diskSelection).toBe('interactive');
+  });
+});
+
+describe('temporary deployment settings (schema 12)', () => {
+  const overrides = (mutate?: (p: Profile) => void) => buildManifest(withApps(mutate)).manifest.temporaryOverrides;
+
+  it('ships DeploymentPower.ps1 with the orchestrator, embedded in the answer file', () => {
+    const f = packageFiles(withApps()).find((x) => x.path === 'scripts/common/DeploymentPower.ps1');
+    expect(f?.embedded).toBe('Deployment\\scripts\\common\\DeploymentPower.ps1');
+    expect(f?.content).toMatch(/function Invoke-WdpPowerCfg/);
+  });
+
+  it('prevents sleep only while a deployment runs and the profile asks for it', () => {
+    expect(overrides((p) => (p.system.preventSleepDuringDeployment = true)).preventSleep).toBe(true);
+    expect(overrides((p) => (p.system.preventSleepDuringDeployment = false)).preventSleep).toBe(false);
+    const idle = profile((p) => {
+      noApps(p);
+      p.windowsUpdate.enabled = false;
+      p.system.preventSleepDuringDeployment = true;
+    });
+    expect(buildManifest(idle).manifest.temporaryOverrides.preventSleep).toBe(deploymentActive(idle));
+  });
+
+  it('switches automatic sign-in off at the end only for deploymentOnly with an unattended local account', () => {
+    const on = overrides((p) => {
+      p.accounts.accountMode = 'unattendedLocal';
+      p.accounts.autoLogon = 'deploymentOnly';
+    });
+    expect(on.autoLogon).toEqual({ deploymentOnly: true }); // no user name in the manifest
+    expect(on.guardTask).toBe('\\WindowsDeploymentBuilder\\PowerGuard');
+    for (const mode of ['persistent', 'firstLogonOnly', 'none'] as const) {
+      expect(overrides((p) => {
+        p.accounts.accountMode = 'unattendedLocal';
+        p.accounts.autoLogon = mode;
+      }).autoLogon, mode).toBeNull();
+    }
+    expect(overrides((p) => {
+      p.accounts.accountMode = 'interactiveLocal';
+      p.accounts.autoLogon = 'deploymentOnly';
+    }).autoLogon).toBeNull();
   });
 });
 

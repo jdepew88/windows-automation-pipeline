@@ -39,7 +39,7 @@ import { readZip } from '../../src/engine/deployment/zip';
 import type { ApplicationsSelection, Devices } from '../../src/engine/schema/applications';
 import { ProfileLibrary, LIBRARY_KEY, type Storage } from '../../src/ui/library';
 import engineSource from '../../src/engine/applications/scripts/ApplicationEngine.ps1?raw';
-import { commandLines, errorsOf, generateOk, noApps, profile } from './helpers';
+import { commandLines, errorsOf, generateOk, noApps, profile, preSchema12Defaults } from './helpers';
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const M1_XML = fixture('m1-owner-default-alex.xml');
@@ -676,6 +676,7 @@ describe('legacy profiles (Phase 4 / schema v3 exports)', () => {
       noApps(x);
       // Milestone 1's owner default withheld drivers from quality updates; Phase 9 changed the default.
       x.updates.excludeDrivers = true;
+      preSchema12Defaults(x);
     }));
     expect(r.xml).toBe(M1_XML);
   });

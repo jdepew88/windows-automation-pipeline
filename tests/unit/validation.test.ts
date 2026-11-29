@@ -12,7 +12,10 @@ describe('cross-field validation (field-level messages, no output)', () => {
   });
 
   it('rejects persistent auto-logon with a password', () => {
-    const errs = errorsOf(profile((p) => (p.accounts.password = 'x')));
+    const errs = errorsOf(profile((p) => {
+      p.accounts.password = 'x';
+      p.accounts.autoLogon = 'persistent';
+    }));
     expect(errs).toContainEqual(expect.objectContaining({ path: 'accounts.autoLogon', message: expect.stringMatching(/plain text/) }));
   });
 
@@ -21,7 +24,11 @@ describe('cross-field validation (field-level messages, no output)', () => {
   });
 
   it('rejects deleting sensitive files without a first logon', () => {
-    expect(paths(errorsOf(profile((p) => (p.accounts.autoLogon = 'none'))))).toContain('setup.keepSensitiveFiles');
+    // Schema 12: the owner default keeps the sensitive files; deleting them needs a first logon.
+    expect(paths(errorsOf(profile((p) => {
+      p.accounts.autoLogon = 'none';
+      p.setup.keepSensitiveFiles = false;
+    })))).toContain('setup.keepSensitiveFiles');
   });
 
   it('rejects computer name equal to username, and invalid custom names', () => {
@@ -117,8 +124,13 @@ describe('cross-field validation (field-level messages, no output)', () => {
 
   it('owner default with a name has no issues; a selected RustDesk is reported as a manual follow-up', () => {
     // Phase 10: RustDesk is optional in Core Essentials. When ticked it has no WinGet or Store package: reported, never hidden.
-    expect(validateProfile(profile()).issues).toEqual([]);
-    const withRustDesk = profile((p) => p.applications.selection.added.push(catalogRef(catalogEntryById('rustdesk')!)!));
+    // Schema 12: until the connection is answered, the only issue is the no-network warning.
+    expect(validateProfile(profile()).issues).toEqual([expect.objectContaining({ severity: 'warning', path: 'wifi.connection', message: expect.stringMatching(/^No internet connection configured: This deployment does not include Wi-Fi credentials/) })]);
+    expect(validateProfile(profile((p) => (p.wifi.connection = 'ethernet'))).issues).toEqual([]);
+    const withRustDesk = profile((p) => {
+      p.wifi.connection = 'ethernet';
+      p.applications.selection.added.push(catalogRef(catalogEntryById('rustdesk')!)!);
+    });
     expect(validateProfile(withRustDesk).issues).toEqual([expect.objectContaining({ severity: 'warning', path: 'applications.selection', message: expect.stringMatching(/^RustDesk: no unattended installation/) })]);
   });
 });
