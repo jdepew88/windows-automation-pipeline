@@ -179,6 +179,8 @@ export const PipelineSchema = z
     remainingDownloadBytes: n0.nullable(),
     online: n0,
     fromCache: n0,
+    /** Pending packages whose download has not started (failed or not-eligible downloads are not counted). */
+    notDownloadedYet: n0,
     downloadBlocked: z.string(),
   })
   .strict();
@@ -560,11 +562,11 @@ export const RESULTS_JSON_SCHEMA = {
       type: 'object',
       description: 'Engine 1.8.0: download and installation progress, counted separately. remainingDownloadBytes stays null (WinGet reports no sizes before a download).',
       additionalProperties: false,
-      required: ['selected', 'alreadyInstalled', 'downloaded', 'downloading', 'installing', 'verified', 'pendingRestart', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'interrupted', 'downloadedBytes', 'remainingDownloadBytes', 'online', 'fromCache', 'downloadBlocked'],
+      required: ['selected', 'alreadyInstalled', 'downloaded', 'downloading', 'installing', 'verified', 'pendingRestart', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'interrupted', 'downloadedBytes', 'remainingDownloadBytes', 'online', 'fromCache', 'notDownloadedYet', 'downloadBlocked'],
       properties: {
         selected: int, alreadyInstalled: int, downloaded: int, downloading: int, installing: int, verified: int, pendingRestart: int, skipped: int, failed: int, needsPerson: int, notAttempted: int, interrupted: int, downloadedBytes: int,
         remainingDownloadBytes: { type: ['integer', 'null'], minimum: 0 },
-        online: int, fromCache: int, downloadBlocked: str,
+        online: int, fromCache: int, notDownloadedYet: int, downloadBlocked: str,
       },
     },
   },

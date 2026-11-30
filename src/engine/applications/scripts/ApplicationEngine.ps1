@@ -2033,7 +2033,7 @@ function Complete-WdaDownloadJob {
     $dl = Get-WdaDownload $Entry
     $now = Get-WdaNow
     $dl.endUtc = $now.ToString('o')
-    $dl.seconds = [Math]::Round(($now - (ConvertTo-WdaDate $dl.startedUtc)).TotalSeconds, 1)
+    $dl.seconds = [Math]::Round([Math]::Max(0.0, ($now - (ConvertTo-WdaDate $dl.startedUtc)).TotalSeconds), 1)
     $fail = {
         param([string] $Why, [string] $Code = '')
         $dl.status = 'Failed'; $dl.plan = 'online'; $dl.planReason = 'the download did not complete'; $dl.message = $Why; $dl.exitCode = $Code
@@ -2303,21 +2303,23 @@ function Get-WdaTiming {
     $maxOf = { param($v) $x = @($v | Where-Object { $_ } | ForEach-Object { ConvertTo-WdaDate ([string] $_) } | Where-Object { $_ } | Sort-Object); if ($x.Count) { $x[-1].ToString('o') } else { $null } }
     $g = $(if ($State['gate'] -is [System.Collections.IDictionary]) { $State['gate'] } else { @{} })
     $rt = $(if ($State['runtime'] -is [System.Collections.IDictionary]) { Get-WdaRuntimeSummary $State } else { $null })
-    $start = ConvertTo-WdaDate ([string] $(if ($State['originalStartUtc']) { $State['originalStartUtc'] } else { $State['firstStartUtc'] }))
+    $s0 = [string] $(if ($State['originalStartUtc']) { $State['originalStartUtc'] } else { $State['firstStartUtc'] })
+    $start = $(if ($s0) { try { ConvertTo-WdaDate $s0 } catch { $null } } else { $null })
     $end = ConvertTo-WdaDate $NowUtc
     $hits = @($e | Where-Object { [string] $_['installMethod'] -eq 'cache' }).Count
     $downloaded = @($dl | Where-Object { [string] $_['verifiedUtc'] }).Count
     [ordered]@{
         stageStartedUtc          = $(if ($start) { $start.ToString('o') } else { $null })
         stageFinishedUtc         = $NowUtc
-        totalMinutes             = $(if ($start -and $end) { [Math]::Round(($end - $start).TotalMinutes, 1) } else { $null })
+        totalMinutes             = $(if ($start -and $end) { [Math]::Round([Math]::Max(0.0, ($end - $start).TotalMinutes), 1) } else { $null })
         downloadsStartedUtc      = (& $minOf @($dl | ForEach-Object { $_['startedUtc'] }))
         downloadsFinishedUtc     = (& $maxOf @($dl | ForEach-Object { $_['endUtc'] }))
         installationsStartedUtc  = (& $minOf @($e | ForEach-Object { $_['installStartedUtc'] }))
         installationsFinishedUtc = (& $maxOf @($e | ForEach-Object { $_['installEndedUtc'] }))
         waitForServicingStartedUtc = $g['firstWaitUtc']
         servicingDoneUtc         = $g['openedUtc']
-        waitForServicingMinutes  = [Math]::Round([double] $g['waitedSeconds'] / 60.0, 1)
+        # From the first wait until the gate opened (or until now): restarts by Windows Update included.
+        waitForServicingMinutes  = $(if ($g['firstWaitUtc']) { $a = ConvertTo-WdaDate ([string] $g['firstWaitUtc']); $b = $(if ($g['openedUtc']) { ConvertTo-WdaDate ([string] $g['openedUtc']) } else { $end }); if ($a -and $b) { [Math]::Round([Math]::Max(0.0, ($b - $a).TotalMinutes), 1) } else { 0 } } else { 0 })
         restartDowntimeMinutes   = $(if ($rt) { [double] $rt.phasesMinutes['restarting'] } else { 0 })
         activeMinutes            = $(if ($rt) { [double] $rt.usedMinutes } else { 0 })
         downloadedPackages       = $downloaded
@@ -2338,13 +2340,14 @@ function Get-WdaTiming {
 function Get-WdaPipeline {
     param([hashtable] $State)
     $p = [ordered]@{ selected = 0; alreadyInstalled = 0; downloaded = 0; downloading = 0; installing = 0; verified = 0; pendingRestart = 0; skipped = 0; failed = 0; needsPerson = 0
-                     notAttempted = 0; interrupted = 0; downloadedBytes = [int64] 0; remainingDownloadBytes = $null; online = 0; fromCache = 0; downloadBlocked = [string] $State['downloadBlocked'] }
+                     notAttempted = 0; interrupted = 0; downloadedBytes = [int64] 0; remainingDownloadBytes = $null; online = 0; fromCache = 0; notDownloadedYet = 0; downloadBlocked = [string] $State['downloadBlocked'] }
     foreach ($e in @($State.packages.Values)) {
         if ($e -isnot [System.Collections.IDictionary] -or [string] $e['status'] -eq 'SkippedByUser') { continue }
         $p.selected++
         $st = [string] $e['status']
         $dl = $(if ($e['download'] -is [System.Collections.IDictionary]) { $e['download'] } else { @{} })
         if ($dl['status'] -eq 'Downloading') { $p.downloading++ }
+        if ($st -eq 'Pending' -and -not [string] $dl['status']) { $p.notDownloadedYet++ }
         if ($dl['status'] -eq 'Verified' -and $st -in 'Pending', 'NotAttempted', 'Installing') { $p.downloaded++; $p.downloadedBytes += [int64] $dl['bytes'] }
         if ([string] $e['installMethod'] -eq 'cache') { $p.fromCache++ } elseif ([string] $e['installMethod'] -eq 'online') { $p.online++ }
         switch ($st) {
@@ -3963,7 +3966,7 @@ function Invoke-WdaRun {
             if (-not $State.gate['openedUtc']) { $State.gate.openedUtc = (Get-WdaNow).ToString('o'); Save-WdaState $State $Paths }
             break
         }
-        if ($State['gate'] -isnot [System.Collections.IDictionary]) { $State.gate = @{ firstWaitUtc = (Get-WdaNow).ToString('o'); waitedSeconds = 0; openedUtc = $null } }
+        if ($State['gate'] -isnot [System.Collections.IDictionary]) { $State.gate = @{ firstWaitUtc = (Get-WdaNow).ToString('o'); waitedSeconds = 0; openedUtc = $null }; Save-WdaState $State $Paths }
         if ($i -eq 0) { Write-WdaLog $gate.Reason }
         if ($i -ge $polls) {
             # Engine 1.8.0: downloads already running finish (bounded) before the stage stops to wait.

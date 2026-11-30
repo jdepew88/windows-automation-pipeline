@@ -1434,6 +1434,7 @@
         "remainingDownloadBytes",
         "online",
         "fromCache",
+        "notDownloadedYet",
         "downloadBlocked"
       ],
       "properties": {
@@ -1501,6 +1502,10 @@
           "minimum": 0
         },
         "fromCache": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notDownloadedYet": {
           "type": "integer",
           "minimum": 0
         },

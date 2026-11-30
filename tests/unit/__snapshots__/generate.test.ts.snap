@@ -1933,7 +1933,7 @@ function Complete-Wdu {
     if ($Plan -and $Plan.ContainsKey('Verification')) { $result.verification = $Plan.Verification }
     # Engine 2.2.0: the reconciled ledger; without a final search only what this engine itself knows.
     $result.ledger = $(if ($Plan -and $Plan.ContainsKey('Verification') -and $Plan.Verification['ledger']) { $Plan.Verification['ledger'] }
-                       else { $lg = Get-WduLedger $State @() $Config $null; $lg.source = 'No final search ran (the stage stopped early): only what this engine recorded. Superseded, excluded and remaining are not known.'; $lg.superseded = $null; $lg.alreadySatisfied = $null; $lg.reconciled = $false; $lg })
+                       else { $lg = Get-WduLedger $State @() $Config $null; $lg.source = 'No final search ran (the stage stopped early): only what this engine recorded. Superseded, excluded and remaining are not known.'; $lg.superseded = $null; $lg.alreadySatisfied = $null; $lg.excludedTotal = $null; $lg.excluded = $null; $lg.failed = $null; $lg.needsPerson = $null; $lg.remaining = $null; $lg.stillOffered = $null; $lg.reconciled = $false; $lg })
     if ($Plan -and $Plan.ContainsKey('Category')) { $result.category = $Plan.Category }
     if ($Plan -and $Plan.ContainsKey('TechnicianAction')) { $result.technicianAction = $Plan.TechnicianAction }
     # Engine 2.1.0: the final Settings refresh and the truthful update state with its counts.
@@ -2157,7 +2157,7 @@ function Get-WduVerification {
     [ordered]@{
         atUtc = (Get-WduNow).ToString('o')
         # Engine 2.2.0: every update ever offered, reconciled against this final search.
-        ledger = (Get-WduLedger $State $Updates $Config (Get-WduHistoryInstalledIds))
+        ledger = (Get-WduLedger $State $Updates $Config $history)
         remainingOffered = @($Updates).Count
         installedStillOffered = @($still)
         noLongerOffered = @($gone)
@@ -8825,7 +8825,7 @@ function Complete-WdaDownloadJob {
     $dl = Get-WdaDownload $Entry
     $now = Get-WdaNow
     $dl.endUtc = $now.ToString('o')
-    $dl.seconds = [Math]::Round(($now - (ConvertTo-WdaDate $dl.startedUtc)).TotalSeconds, 1)
+    $dl.seconds = [Math]::Round([Math]::Max(0.0, ($now - (ConvertTo-WdaDate $dl.startedUtc)).TotalSeconds), 1)
     $fail = {
         param([string] $Why, [string] $Code = '')
         $dl.status = 'Failed'; $dl.plan = 'online'; $dl.planReason = 'the download did not complete'; $dl.message = $Why; $dl.exitCode = $Code
@@ -9095,21 +9095,23 @@ function Get-WdaTiming {
     $maxOf = { param($v) $x = @($v | Where-Object { $_ } | ForEach-Object { ConvertTo-WdaDate ([string] $_) } | Where-Object { $_ } | Sort-Object); if ($x.Count) { $x[-1].ToString('o') } else { $null } }
     $g = $(if ($State['gate'] -is [System.Collections.IDictionary]) { $State['gate'] } else { @{} })
     $rt = $(if ($State['runtime'] -is [System.Collections.IDictionary]) { Get-WdaRuntimeSummary $State } else { $null })
-    $start = ConvertTo-WdaDate ([string] $(if ($State['originalStartUtc']) { $State['originalStartUtc'] } else { $State['firstStartUtc'] }))
+    $s0 = [string] $(if ($State['originalStartUtc']) { $State['originalStartUtc'] } else { $State['firstStartUtc'] })
+    $start = $(if ($s0) { try { ConvertTo-WdaDate $s0 } catch { $null } } else { $null })
     $end = ConvertTo-WdaDate $NowUtc
     $hits = @($e | Where-Object { [string] $_['installMethod'] -eq 'cache' }).Count
     $downloaded = @($dl | Where-Object { [string] $_['verifiedUtc'] }).Count
     [ordered]@{
         stageStartedUtc          = $(if ($start) { $start.ToString('o') } else { $null })
         stageFinishedUtc         = $NowUtc
-        totalMinutes             = $(if ($start -and $end) { [Math]::Round(($end - $start).TotalMinutes, 1) } else { $null })
+        totalMinutes             = $(if ($start -and $end) { [Math]::Round([Math]::Max(0.0, ($end - $start).TotalMinutes), 1) } else { $null })
         downloadsStartedUtc      = (&amp; $minOf @($dl | ForEach-Object { $_['startedUtc'] }))
         downloadsFinishedUtc     = (&amp; $maxOf @($dl | ForEach-Object { $_['endUtc'] }))
         installationsStartedUtc  = (&amp; $minOf @($e | ForEach-Object { $_['installStartedUtc'] }))
         installationsFinishedUtc = (&amp; $maxOf @($e | ForEach-Object { $_['installEndedUtc'] }))
         waitForServicingStartedUtc = $g['firstWaitUtc']
         servicingDoneUtc         = $g['openedUtc']
-        waitForServicingMinutes  = [Math]::Round([double] $g['waitedSeconds'] / 60.0, 1)
+        # From the first wait until the gate opened (or until now): restarts by Windows Update included.
+        waitForServicingMinutes  = $(if ($g['firstWaitUtc']) { $a = ConvertTo-WdaDate ([string] $g['firstWaitUtc']); $b = $(if ($g['openedUtc']) { ConvertTo-WdaDate ([string] $g['openedUtc']) } else { $end }); if ($a -and $b) { [Math]::Round([Math]::Max(0.0, ($b - $a).TotalMinutes), 1) } else { 0 } } else { 0 })
         restartDowntimeMinutes   = $(if ($rt) { [double] $rt.phasesMinutes['restarting'] } else { 0 })
         activeMinutes            = $(if ($rt) { [double] $rt.usedMinutes } else { 0 })
         downloadedPackages       = $downloaded
@@ -9130,13 +9132,14 @@ function Get-WdaTiming {
 function Get-WdaPipeline {
     param([hashtable] $State)
     $p = [ordered]@{ selected = 0; alreadyInstalled = 0; downloaded = 0; downloading = 0; installing = 0; verified = 0; pendingRestart = 0; skipped = 0; failed = 0; needsPerson = 0
-                     notAttempted = 0; interrupted = 0; downloadedBytes = [int64] 0; remainingDownloadBytes = $null; online = 0; fromCache = 0; downloadBlocked = [string] $State['downloadBlocked'] }
+                     notAttempted = 0; interrupted = 0; downloadedBytes = [int64] 0; remainingDownloadBytes = $null; online = 0; fromCache = 0; notDownloadedYet = 0; downloadBlocked = [string] $State['downloadBlocked'] }
     foreach ($e in @($State.packages.Values)) {
         if ($e -isnot [System.Collections.IDictionary] -or [string] $e['status'] -eq 'SkippedByUser') { continue }
         $p.selected++
         $st = [string] $e['status']
         $dl = $(if ($e['download'] -is [System.Collections.IDictionary]) { $e['download'] } else { @{} })
         if ($dl['status'] -eq 'Downloading') { $p.downloading++ }
+        if ($st -eq 'Pending' -and -not [string] $dl['status']) { $p.notDownloadedYet++ }
         if ($dl['status'] -eq 'Verified' -and $st -in 'Pending', 'NotAttempted', 'Installing') { $p.downloaded++; $p.downloadedBytes += [int64] $dl['bytes'] }
         if ([string] $e['installMethod'] -eq 'cache') { $p.fromCache++ } elseif ([string] $e['installMethod'] -eq 'online') { $p.online++ }
         switch ($st) {
@@ -10755,7 +10758,7 @@ function Invoke-WdaRun {
             if (-not $State.gate['openedUtc']) { $State.gate.openedUtc = (Get-WdaNow).ToString('o'); Save-WdaState $State $Paths }
             break
         }
-        if ($State['gate'] -isnot [System.Collections.IDictionary]) { $State.gate = @{ firstWaitUtc = (Get-WdaNow).ToString('o'); waitedSeconds = 0; openedUtc = $null } }
+        if ($State['gate'] -isnot [System.Collections.IDictionary]) { $State.gate = @{ firstWaitUtc = (Get-WdaNow).ToString('o'); waitedSeconds = 0; openedUtc = $null }; Save-WdaState $State $Paths }
         if ($i -eq 0) { Write-WdaLog $gate.Reason }
         if ($i -ge $polls) {
             # Engine 1.8.0: downloads already running finish (bounded) before the stage stops to wait.
@@ -12510,7 +12513,8 @@ function Get-WddActivityLines {
                     $lg = $(if ($st.result -is [System.Collections.IDictionary] -and $st.result['ledger'] -is [System.Collections.IDictionary]) { $st.result['ledger'] } else { $null })
                     if ($lg) {
                         $in = $lg['installed']
-                        &amp; $add 'done' ("Windows Update - Completed: {0}. Discovered {1}; installed {2} ({3} drivers, {4} optional, {5} previews); superseded {6}; installed by Windows {7}; excluded by policy {8}; failed {9}; still applicable {10}." -f $st.status, (&amp; $num $lg 'discovered'), (&amp; $num $in 'total'), (&amp; $num $in 'drivers'), (&amp; $num $in 'optional'), (&amp; $num $in 'previews'), (&amp; $num $lg 'superseded'), (&amp; $num $lg 'alreadySatisfied'), (&amp; $num $lg 'excludedTotal'), ((&amp; $num $lg 'failed') + (&amp; $num $lg 'needsPerson')), (&amp; $num $lg 'remaining')) $st.updatedUtc $null
+                        $u = { param($k) if ($null -eq $lg[$k]) { 'unknown' } else { [int] $lg[$k] } }
+                        &amp; $add 'done' ("Windows Update - Completed: {0}. Discovered {1}; installed {2} ({3} drivers, {4} optional, {5} previews); superseded {6}; installed by Windows {7}; excluded by policy {8}; failed {9}; need a person {10}; still applicable {11}." -f $st.status, (&amp; $num $lg 'discovered'), (&amp; $num $in 'total'), (&amp; $num $in 'drivers'), (&amp; $num $in 'optional'), (&amp; $num $in 'previews'), (&amp; $u 'superseded'), (&amp; $u 'alreadySatisfied'), (&amp; $u 'excludedTotal'), (&amp; $u 'failed'), (&amp; $u 'needsPerson'), (&amp; $u 'remaining')) $st.updatedUtc $null
                     } else {
                         &amp; $add 'done' ("Windows Update - Completed: {0} ({1} installed, of which {2} drivers; {3} failed)." -f $st.status, (&amp; $num $c 'installed'), (&amp; $num $c 'installedDrivers'), (&amp; $num $c 'failed')) $st.updatedUtc $null
                     }
@@ -12545,7 +12549,7 @@ function Get-WddActivityLines {
                 elseif ($phase) { &amp; $add $k "WinGet - $(if ($st.activity) { $st.activity } else { $phase })" $st.lastActivityUtc $since }
                 else { &amp; $add 'waiting' "WinGet - $(if ($st.activity) { $st.activity } else { 'Not started' })" $st.lastActivityUtc $null }
                 if ($pl -and ((&amp; $num $pl 'downloading') -or (&amp; $num $pl 'downloaded') -or (&amp; $num $pl 'fromCache'))) {
-                    $notYet = [Math]::Max(0, (&amp; $num $eng['breakdown'] 'pending') - (&amp; $num $pl 'downloaded') - (&amp; $num $pl 'downloading'))
+                    $notYet = $(if ($pl.Contains('notDownloadedYet')) { &amp; $num $pl 'notDownloadedYet' } else { [Math]::Max(0, (&amp; $num $eng['breakdown'] 'pending') - (&amp; $num $pl 'downloaded') - (&amp; $num $pl 'downloading')) })
                     &amp; $add $(if (&amp; $num $pl 'downloading') { 'working' } else { 'waiting' }) ("WinGet - Downloads: {0} downloaded and verified, {1} downloading, {2} not downloaded yet{3}{4}" -f (&amp; $num $pl 'downloaded'), (&amp; $num $pl 'downloading'), $notYet, $(if ($pl['downloadBlocked']) { " (paused: $($pl['downloadBlocked']))" } else { '' }), $(if (&amp; $num $pl 'fromCache') { "; $(&amp; $num $pl 'fromCache') installed with their download" } else { '' })) $st.lastActivityUtc $null
                 }
             }
@@ -12561,10 +12565,11 @@ function Get-WddActivityLines {
     $rv = $Snapshot['restart']
     if ($rv -is [System.Collections.IDictionary] -and [string] $rv['status'] -in 'Announced', 'Restarting', 'Blocked') { &amp; $add $(if ($rv['status'] -eq 'Blocked') { 'attention' } else { 'working' }) "Windows - Restart required: $($rv['message'])" $null $null }
     elseif ($Snapshot.restartPending) { &amp; $add 'waiting' 'Windows - Restart required (scheduled).' $null $null }
-    $all = @($Snapshot.stages | Where-Object { $_ -is [System.Collections.IDictionary] -and $_.enabled -and $_.id -notin 'staging', 'finalization' })
     if ($State -and $State['status'] -eq 'Completed') {
         &amp; $add $(if ([string] $State['overall'] -match 'Fail') { 'attention' } else { 'done' }) "Deployment - $(if ([string] $State['overall'] -match 'Fail') { 'Completed with failures' } else { 'Completed' }) ($($State['overall']))." $State['completedUtc'] $null
-    } elseif ($all.Count -and -not @($all | Where-Object { $_.state -ne 'Final' }).Count) {
+    } elseif ($Snapshot['finalizeError']) {
+        &amp; $add 'attention' "Deployment - Writing the final report failed: $($Snapshot['finalizeError']) It is tried again at the monitor's next run." $null $null
+    } elseif ($Snapshot['finalizing']) {
         &amp; $add 'working' 'Health Audit - Running (the deployment is being verified and the report written).' $null $null
     }
     # Unrolled: callers collect the lines with @().
@@ -15127,6 +15132,8 @@ function New-WddReport {
         $wuReport = [ordered]@{ state = $wu.state; status = $wu.status; reason = $wu.detail; reboots = $wu.reboots
                                 installed = $(if ($r) { @($r.installed).Count } else { $null }); skipped = $(if ($r) { @($r.skipped).Count } else { $null }); failedUpdates = $failed
                                 installedOptional = $(if ($counts) { $counts['installedOptional'] } else { $null }); installedDrivers = $(if ($counts) { $counts['installedDrivers'] } else { $null })
+                                # Update engine 2.2.0: the separate sets, from its ledger (optional = not drivers, not previews).
+                                installed2 = $(if ($r -and $r['ledger'] -is [System.Collections.IDictionary] -and $r['ledger']['installed'] -is [System.Collections.IDictionary]) { $r['ledger']['installed'] } else { $null })
                                 requiresInteraction = $person; policy = $(if ($r -and $r.ContainsKey('policy')) { $r.policy } else { $null }) }
         # Engine 2.0.0: engine version, failure categories, engine exceptions (never counted as update
         # failures), readiness, passes, restarts, drivers with their devices and the final verification.
@@ -16412,7 +16419,8 @@ function Get-WddMonitorFinal {
     $f.overall = [string] $r['overall']
     $w = $r['windowsUpdate']
     if ($w -is [hashtable]) {
-        $f.completed += "Windows Update: $([int] $w['installed']) update(s) installed$(if ($null -ne $w['installedDrivers']) { " (drivers $([int] $w['installedDrivers'])$(if ($null -ne $w['installedOptional']) { ", optional $([int] $w['installedOptional'])" })$(if ($null -ne $w['installedPreviews']) { ", previews $([int] $w['installedPreviews'])" }))" }); result $($w['status'])."
+        $k2 = $w['installed2']
+        $f.completed += "Windows Update: $([int] $w['installed']) update(s) installed$(if ($k2 -is [hashtable]) { " (drivers $([int] $k2['drivers']), optional (not drivers or previews) $([int] $k2['optional']), previews $([int] $k2['previews']))" } elseif ($null -ne $w['installedDrivers']) { " (of which drivers $([int] $w['installedDrivers']))" }); result $($w['status'])."
         foreach ($x in @($w['failedUpdates']) | Where-Object { $_ -is [hashtable] }) { $f.failed += Protect-WddText "Windows Update $((@($x['kbs']) -join ', ')) $($x['title']): failed after $($x['attempts']) attempt(s) ($($x['lastHResult']))" }
         if ($w['updateState']) { $f.completed += Protect-WddText "Windows Update state at the end: $($w['updateState']). $($w['updateStateText'])" }
     }
@@ -21405,7 +21413,7 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "2A78BE7D0B729360",
+  "packageId": "8546A22E7C71A0F5",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -21915,9 +21923,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/common/DeploymentCommon.ps1",
       "role": "orchestrator",
-      "size": 78974,
-      "sha256": "079C12935D47CFB7BD3B8E2B4C61AE5CA60606B6727C838427562E0856840656",
-      "textSha256": "925A40BCAB028FCC5EC7AEACCBCEB402E3B412F7BF9156F43FF8BFA3C4F2C6CD",
+      "size": 79149,
+      "sha256": "1B8CBCB30A786419A7F5A2F1D7DFB88C806F6A74FD1B60A46DB57F459E23C15A",
+      "textSha256": "989DE74F6DE00E3D185B95A677A81AC71C7C2DA6019F27D7647317DB8870FF89",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentCommon.ps1"
     },
     {
@@ -21971,9 +21979,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 66713,
-      "sha256": "92F8135F19CA9308B58ECEF7992BEEDAAC783091789FE47346AA29393B5ED9A2",
-      "textSha256": "26A79FC5D3A76194E5451F7978332E87EFC0D477F5F5D37107AFBA0896144ED2",
+      "size": 67069,
+      "sha256": "9827A1820F716C228A3341F4A6CD51B2187D9EC183B6E45E6996438E35C7ED58",
+      "textSha256": "BD33F4BB6347CEF81DE1AB7DA15D885DBC7D2D9E9C528BE328011DDC30D716D9",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -21995,9 +22003,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/monitor/DeploymentStatusServer.ps1",
       "role": "orchestrator",
-      "size": 55440,
-      "sha256": "31A6C1EFF57790CF9A53B96DF7FFF7551F2D0A845E355F5F4F0AB2BECC3046A1",
-      "textSha256": "E0D897AAEDA828B2C579D71CA17A2559F56F8482C6A51BDBEA25A9E081EE2433",
+      "size": 55465,
+      "sha256": "657B346E851DECFD94EC2ED0C0F7EB041B9EB4827619C33A3040A650A04E5519",
+      "textSha256": "1D08A397CE00AAC262B527F92114CF64C20E4D4CE1A83659C86A583F1CC34248",
       "embedded": "Deployment\\\\scripts\\\\monitor\\\\DeploymentStatusServer.ps1"
     },
     {
@@ -22011,9 +22019,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/windows-update/WindowsUpdateEngine.ps1",
       "role": "engine",
-      "size": 126470,
-      "sha256": "848D71EA7BA75BFFAAF19A53E105D75C70D892A4D7A4B2F05EF32251858B2B03",
-      "textSha256": "DD8789B8C08B587167C6DB4759EE54D4B0AD7ED792D5E998AD98E86248130241",
+      "size": 126593,
+      "sha256": "F23C2B7B9E156F38347AD55C3A3392A1E2162C19A7C31168DD479FA1551A6B00",
+      "textSha256": "21A1A6DB15662A48B233F6DF6C061EA67D643C7AA02AE3CE3B0BDFCDDE652A90",
       "embedded": "WindowsUpdate\\\\WindowsUpdateEngine.ps1"
     },
     {
@@ -22091,9 +22099,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 281340,
-      "sha256": "8F62C56CA903B0CD32A790D04FCCA334E73270BB13770AD869AE7B43A9FFD7C3",
-      "textSha256": "6E0791D17C251F9A8306CD34B19356E4096EB9EC26EF38137E62D03939A4E50C",
+      "size": 281917,
+      "sha256": "F52FFEBC45A1E81F1C0C3C8C2DC8E7D68919513B9DC0913D8560A8C99F27B68D",
+      "textSha256": "B9C1DF0EE27630904F8F7B5246DA576EF43FFB5D6049A7D7E93C84133EB3D7A0",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -24206,7 +24214,7 @@ function Complete-Wdu {
     if ($Plan -and $Plan.ContainsKey('Verification')) { $result.verification = $Plan.Verification }
     # Engine 2.2.0: the reconciled ledger; without a final search only what this engine itself knows.
     $result.ledger = $(if ($Plan -and $Plan.ContainsKey('Verification') -and $Plan.Verification['ledger']) { $Plan.Verification['ledger'] }
-                       else { $lg = Get-WduLedger $State @() $Config $null; $lg.source = 'No final search ran (the stage stopped early): only what this engine recorded. Superseded, excluded and remaining are not known.'; $lg.superseded = $null; $lg.alreadySatisfied = $null; $lg.reconciled = $false; $lg })
+                       else { $lg = Get-WduLedger $State @() $Config $null; $lg.source = 'No final search ran (the stage stopped early): only what this engine recorded. Superseded, excluded and remaining are not known.'; $lg.superseded = $null; $lg.alreadySatisfied = $null; $lg.excludedTotal = $null; $lg.excluded = $null; $lg.failed = $null; $lg.needsPerson = $null; $lg.remaining = $null; $lg.stillOffered = $null; $lg.reconciled = $false; $lg })
     if ($Plan -and $Plan.ContainsKey('Category')) { $result.category = $Plan.Category }
     if ($Plan -and $Plan.ContainsKey('TechnicianAction')) { $result.technicianAction = $Plan.TechnicianAction }
     # Engine 2.1.0: the final Settings refresh and the truthful update state with its counts.
@@ -24430,7 +24438,7 @@ function Get-WduVerification {
     [ordered]@{
         atUtc = (Get-WduNow).ToString('o')
         # Engine 2.2.0: every update ever offered, reconciled against this final search.
-        ledger = (Get-WduLedger $State $Updates $Config (Get-WduHistoryInstalledIds))
+        ledger = (Get-WduLedger $State $Updates $Config $history)
         remainingOffered = @($Updates).Count
         installedStillOffered = @($still)
         noLongerOffered = @($gone)
@@ -31098,7 +31106,7 @@ function Complete-WdaDownloadJob {
     $dl = Get-WdaDownload $Entry
     $now = Get-WdaNow
     $dl.endUtc = $now.ToString('o')
-    $dl.seconds = [Math]::Round(($now - (ConvertTo-WdaDate $dl.startedUtc)).TotalSeconds, 1)
+    $dl.seconds = [Math]::Round([Math]::Max(0.0, ($now - (ConvertTo-WdaDate $dl.startedUtc)).TotalSeconds), 1)
     $fail = {
         param([string] $Why, [string] $Code = '')
         $dl.status = 'Failed'; $dl.plan = 'online'; $dl.planReason = 'the download did not complete'; $dl.message = $Why; $dl.exitCode = $Code
@@ -31368,21 +31376,23 @@ function Get-WdaTiming {
     $maxOf = { param($v) $x = @($v | Where-Object { $_ } | ForEach-Object { ConvertTo-WdaDate ([string] $_) } | Where-Object { $_ } | Sort-Object); if ($x.Count) { $x[-1].ToString('o') } else { $null } }
     $g = $(if ($State['gate'] -is [System.Collections.IDictionary]) { $State['gate'] } else { @{} })
     $rt = $(if ($State['runtime'] -is [System.Collections.IDictionary]) { Get-WdaRuntimeSummary $State } else { $null })
-    $start = ConvertTo-WdaDate ([string] $(if ($State['originalStartUtc']) { $State['originalStartUtc'] } else { $State['firstStartUtc'] }))
+    $s0 = [string] $(if ($State['originalStartUtc']) { $State['originalStartUtc'] } else { $State['firstStartUtc'] })
+    $start = $(if ($s0) { try { ConvertTo-WdaDate $s0 } catch { $null } } else { $null })
     $end = ConvertTo-WdaDate $NowUtc
     $hits = @($e | Where-Object { [string] $_['installMethod'] -eq 'cache' }).Count
     $downloaded = @($dl | Where-Object { [string] $_['verifiedUtc'] }).Count
     [ordered]@{
         stageStartedUtc          = $(if ($start) { $start.ToString('o') } else { $null })
         stageFinishedUtc         = $NowUtc
-        totalMinutes             = $(if ($start -and $end) { [Math]::Round(($end - $start).TotalMinutes, 1) } else { $null })
+        totalMinutes             = $(if ($start -and $end) { [Math]::Round([Math]::Max(0.0, ($end - $start).TotalMinutes), 1) } else { $null })
         downloadsStartedUtc      = (&amp; $minOf @($dl | ForEach-Object { $_['startedUtc'] }))
         downloadsFinishedUtc     = (&amp; $maxOf @($dl | ForEach-Object { $_['endUtc'] }))
         installationsStartedUtc  = (&amp; $minOf @($e | ForEach-Object { $_['installStartedUtc'] }))
         installationsFinishedUtc = (&amp; $maxOf @($e | ForEach-Object { $_['installEndedUtc'] }))
         waitForServicingStartedUtc = $g['firstWaitUtc']
         servicingDoneUtc         = $g['openedUtc']
-        waitForServicingMinutes  = [Math]::Round([double] $g['waitedSeconds'] / 60.0, 1)
+        # From the first wait until the gate opened (or until now): restarts by Windows Update included.
+        waitForServicingMinutes  = $(if ($g['firstWaitUtc']) { $a = ConvertTo-WdaDate ([string] $g['firstWaitUtc']); $b = $(if ($g['openedUtc']) { ConvertTo-WdaDate ([string] $g['openedUtc']) } else { $end }); if ($a -and $b) { [Math]::Round([Math]::Max(0.0, ($b - $a).TotalMinutes), 1) } else { 0 } } else { 0 })
         restartDowntimeMinutes   = $(if ($rt) { [double] $rt.phasesMinutes['restarting'] } else { 0 })
         activeMinutes            = $(if ($rt) { [double] $rt.usedMinutes } else { 0 })
         downloadedPackages       = $downloaded
@@ -31403,13 +31413,14 @@ function Get-WdaTiming {
 function Get-WdaPipeline {
     param([hashtable] $State)
     $p = [ordered]@{ selected = 0; alreadyInstalled = 0; downloaded = 0; downloading = 0; installing = 0; verified = 0; pendingRestart = 0; skipped = 0; failed = 0; needsPerson = 0
-                     notAttempted = 0; interrupted = 0; downloadedBytes = [int64] 0; remainingDownloadBytes = $null; online = 0; fromCache = 0; downloadBlocked = [string] $State['downloadBlocked'] }
+                     notAttempted = 0; interrupted = 0; downloadedBytes = [int64] 0; remainingDownloadBytes = $null; online = 0; fromCache = 0; notDownloadedYet = 0; downloadBlocked = [string] $State['downloadBlocked'] }
     foreach ($e in @($State.packages.Values)) {
         if ($e -isnot [System.Collections.IDictionary] -or [string] $e['status'] -eq 'SkippedByUser') { continue }
         $p.selected++
         $st = [string] $e['status']
         $dl = $(if ($e['download'] -is [System.Collections.IDictionary]) { $e['download'] } else { @{} })
         if ($dl['status'] -eq 'Downloading') { $p.downloading++ }
+        if ($st -eq 'Pending' -and -not [string] $dl['status']) { $p.notDownloadedYet++ }
         if ($dl['status'] -eq 'Verified' -and $st -in 'Pending', 'NotAttempted', 'Installing') { $p.downloaded++; $p.downloadedBytes += [int64] $dl['bytes'] }
         if ([string] $e['installMethod'] -eq 'cache') { $p.fromCache++ } elseif ([string] $e['installMethod'] -eq 'online') { $p.online++ }
         switch ($st) {
@@ -33028,7 +33039,7 @@ function Invoke-WdaRun {
             if (-not $State.gate['openedUtc']) { $State.gate.openedUtc = (Get-WdaNow).ToString('o'); Save-WdaState $State $Paths }
             break
         }
-        if ($State['gate'] -isnot [System.Collections.IDictionary]) { $State.gate = @{ firstWaitUtc = (Get-WdaNow).ToString('o'); waitedSeconds = 0; openedUtc = $null } }
+        if ($State['gate'] -isnot [System.Collections.IDictionary]) { $State.gate = @{ firstWaitUtc = (Get-WdaNow).ToString('o'); waitedSeconds = 0; openedUtc = $null }; Save-WdaState $State $Paths }
         if ($i -eq 0) { Write-WdaLog $gate.Reason }
         if ($i -ge $polls) {
             # Engine 1.8.0: downloads already running finish (bounded) before the stage stops to wait.
@@ -34783,7 +34794,8 @@ function Get-WddActivityLines {
                     $lg = $(if ($st.result -is [System.Collections.IDictionary] -and $st.result['ledger'] -is [System.Collections.IDictionary]) { $st.result['ledger'] } else { $null })
                     if ($lg) {
                         $in = $lg['installed']
-                        &amp; $add 'done' ("Windows Update - Completed: {0}. Discovered {1}; installed {2} ({3} drivers, {4} optional, {5} previews); superseded {6}; installed by Windows {7}; excluded by policy {8}; failed {9}; still applicable {10}." -f $st.status, (&amp; $num $lg 'discovered'), (&amp; $num $in 'total'), (&amp; $num $in 'drivers'), (&amp; $num $in 'optional'), (&amp; $num $in 'previews'), (&amp; $num $lg 'superseded'), (&amp; $num $lg 'alreadySatisfied'), (&amp; $num $lg 'excludedTotal'), ((&amp; $num $lg 'failed') + (&amp; $num $lg 'needsPerson')), (&amp; $num $lg 'remaining')) $st.updatedUtc $null
+                        $u = { param($k) if ($null -eq $lg[$k]) { 'unknown' } else { [int] $lg[$k] } }
+                        &amp; $add 'done' ("Windows Update - Completed: {0}. Discovered {1}; installed {2} ({3} drivers, {4} optional, {5} previews); superseded {6}; installed by Windows {7}; excluded by policy {8}; failed {9}; need a person {10}; still applicable {11}." -f $st.status, (&amp; $num $lg 'discovered'), (&amp; $num $in 'total'), (&amp; $num $in 'drivers'), (&amp; $num $in 'optional'), (&amp; $num $in 'previews'), (&amp; $u 'superseded'), (&amp; $u 'alreadySatisfied'), (&amp; $u 'excludedTotal'), (&amp; $u 'failed'), (&amp; $u 'needsPerson'), (&amp; $u 'remaining')) $st.updatedUtc $null
                     } else {
                         &amp; $add 'done' ("Windows Update - Completed: {0} ({1} installed, of which {2} drivers; {3} failed)." -f $st.status, (&amp; $num $c 'installed'), (&amp; $num $c 'installedDrivers'), (&amp; $num $c 'failed')) $st.updatedUtc $null
                     }
@@ -34818,7 +34830,7 @@ function Get-WddActivityLines {
                 elseif ($phase) { &amp; $add $k "WinGet - $(if ($st.activity) { $st.activity } else { $phase })" $st.lastActivityUtc $since }
                 else { &amp; $add 'waiting' "WinGet - $(if ($st.activity) { $st.activity } else { 'Not started' })" $st.lastActivityUtc $null }
                 if ($pl -and ((&amp; $num $pl 'downloading') -or (&amp; $num $pl 'downloaded') -or (&amp; $num $pl 'fromCache'))) {
-                    $notYet = [Math]::Max(0, (&amp; $num $eng['breakdown'] 'pending') - (&amp; $num $pl 'downloaded') - (&amp; $num $pl 'downloading'))
+                    $notYet = $(if ($pl.Contains('notDownloadedYet')) { &amp; $num $pl 'notDownloadedYet' } else { [Math]::Max(0, (&amp; $num $eng['breakdown'] 'pending') - (&amp; $num $pl 'downloaded') - (&amp; $num $pl 'downloading')) })
                     &amp; $add $(if (&amp; $num $pl 'downloading') { 'working' } else { 'waiting' }) ("WinGet - Downloads: {0} downloaded and verified, {1} downloading, {2} not downloaded yet{3}{4}" -f (&amp; $num $pl 'downloaded'), (&amp; $num $pl 'downloading'), $notYet, $(if ($pl['downloadBlocked']) { " (paused: $($pl['downloadBlocked']))" } else { '' }), $(if (&amp; $num $pl 'fromCache') { "; $(&amp; $num $pl 'fromCache') installed with their download" } else { '' })) $st.lastActivityUtc $null
                 }
             }
@@ -34834,10 +34846,11 @@ function Get-WddActivityLines {
     $rv = $Snapshot['restart']
     if ($rv -is [System.Collections.IDictionary] -and [string] $rv['status'] -in 'Announced', 'Restarting', 'Blocked') { &amp; $add $(if ($rv['status'] -eq 'Blocked') { 'attention' } else { 'working' }) "Windows - Restart required: $($rv['message'])" $null $null }
     elseif ($Snapshot.restartPending) { &amp; $add 'waiting' 'Windows - Restart required (scheduled).' $null $null }
-    $all = @($Snapshot.stages | Where-Object { $_ -is [System.Collections.IDictionary] -and $_.enabled -and $_.id -notin 'staging', 'finalization' })
     if ($State -and $State['status'] -eq 'Completed') {
         &amp; $add $(if ([string] $State['overall'] -match 'Fail') { 'attention' } else { 'done' }) "Deployment - $(if ([string] $State['overall'] -match 'Fail') { 'Completed with failures' } else { 'Completed' }) ($($State['overall']))." $State['completedUtc'] $null
-    } elseif ($all.Count -and -not @($all | Where-Object { $_.state -ne 'Final' }).Count) {
+    } elseif ($Snapshot['finalizeError']) {
+        &amp; $add 'attention' "Deployment - Writing the final report failed: $($Snapshot['finalizeError']) It is tried again at the monitor's next run." $null $null
+    } elseif ($Snapshot['finalizing']) {
         &amp; $add 'working' 'Health Audit - Running (the deployment is being verified and the report written).' $null $null
     }
     # Unrolled: callers collect the lines with @().
@@ -37400,6 +37413,8 @@ function New-WddReport {
         $wuReport = [ordered]@{ state = $wu.state; status = $wu.status; reason = $wu.detail; reboots = $wu.reboots
                                 installed = $(if ($r) { @($r.installed).Count } else { $null }); skipped = $(if ($r) { @($r.skipped).Count } else { $null }); failedUpdates = $failed
                                 installedOptional = $(if ($counts) { $counts['installedOptional'] } else { $null }); installedDrivers = $(if ($counts) { $counts['installedDrivers'] } else { $null })
+                                # Update engine 2.2.0: the separate sets, from its ledger (optional = not drivers, not previews).
+                                installed2 = $(if ($r -and $r['ledger'] -is [System.Collections.IDictionary] -and $r['ledger']['installed'] -is [System.Collections.IDictionary]) { $r['ledger']['installed'] } else { $null })
                                 requiresInteraction = $person; policy = $(if ($r -and $r.ContainsKey('policy')) { $r.policy } else { $null }) }
         # Engine 2.0.0: engine version, failure categories, engine exceptions (never counted as update
         # failures), readiness, passes, restarts, drivers with their devices and the final verification.
@@ -38685,7 +38700,8 @@ function Get-WddMonitorFinal {
     $f.overall = [string] $r['overall']
     $w = $r['windowsUpdate']
     if ($w -is [hashtable]) {
-        $f.completed += "Windows Update: $([int] $w['installed']) update(s) installed$(if ($null -ne $w['installedDrivers']) { " (drivers $([int] $w['installedDrivers'])$(if ($null -ne $w['installedOptional']) { ", optional $([int] $w['installedOptional'])" })$(if ($null -ne $w['installedPreviews']) { ", previews $([int] $w['installedPreviews'])" }))" }); result $($w['status'])."
+        $k2 = $w['installed2']
+        $f.completed += "Windows Update: $([int] $w['installed']) update(s) installed$(if ($k2 -is [hashtable]) { " (drivers $([int] $k2['drivers']), optional (not drivers or previews) $([int] $k2['optional']), previews $([int] $k2['previews']))" } elseif ($null -ne $w['installedDrivers']) { " (of which drivers $([int] $w['installedDrivers']))" }); result $($w['status'])."
         foreach ($x in @($w['failedUpdates']) | Where-Object { $_ -is [hashtable] }) { $f.failed += Protect-WddText "Windows Update $((@($x['kbs']) -join ', ')) $($x['title']): failed after $($x['attempts']) attempt(s) ($($x['lastHResult']))" }
         if ($w['updateState']) { $f.completed += Protect-WddText "Windows Update state at the end: $($w['updateState']). $($w['updateStateText'])" }
     }
@@ -43679,7 +43695,7 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "3287B7A714E3BBE6",
+  "packageId": "B403A3572BAC2EE9",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -44190,9 +44206,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/common/DeploymentCommon.ps1",
       "role": "orchestrator",
-      "size": 78974,
-      "sha256": "079C12935D47CFB7BD3B8E2B4C61AE5CA60606B6727C838427562E0856840656",
-      "textSha256": "925A40BCAB028FCC5EC7AEACCBCEB402E3B412F7BF9156F43FF8BFA3C4F2C6CD",
+      "size": 79149,
+      "sha256": "1B8CBCB30A786419A7F5A2F1D7DFB88C806F6A74FD1B60A46DB57F459E23C15A",
+      "textSha256": "989DE74F6DE00E3D185B95A677A81AC71C7C2DA6019F27D7647317DB8870FF89",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentCommon.ps1"
     },
     {
@@ -44246,9 +44262,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 66713,
-      "sha256": "92F8135F19CA9308B58ECEF7992BEEDAAC783091789FE47346AA29393B5ED9A2",
-      "textSha256": "26A79FC5D3A76194E5451F7978332E87EFC0D477F5F5D37107AFBA0896144ED2",
+      "size": 67069,
+      "sha256": "9827A1820F716C228A3341F4A6CD51B2187D9EC183B6E45E6996438E35C7ED58",
+      "textSha256": "BD33F4BB6347CEF81DE1AB7DA15D885DBC7D2D9E9C528BE328011DDC30D716D9",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -44270,9 +44286,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/monitor/DeploymentStatusServer.ps1",
       "role": "orchestrator",
-      "size": 55440,
-      "sha256": "31A6C1EFF57790CF9A53B96DF7FFF7551F2D0A845E355F5F4F0AB2BECC3046A1",
-      "textSha256": "E0D897AAEDA828B2C579D71CA17A2559F56F8482C6A51BDBEA25A9E081EE2433",
+      "size": 55465,
+      "sha256": "657B346E851DECFD94EC2ED0C0F7EB041B9EB4827619C33A3040A650A04E5519",
+      "textSha256": "1D08A397CE00AAC262B527F92114CF64C20E4D4CE1A83659C86A583F1CC34248",
       "embedded": "Deployment\\\\scripts\\\\monitor\\\\DeploymentStatusServer.ps1"
     },
     {
@@ -44286,9 +44302,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/windows-update/WindowsUpdateEngine.ps1",
       "role": "engine",
-      "size": 126470,
-      "sha256": "848D71EA7BA75BFFAAF19A53E105D75C70D892A4D7A4B2F05EF32251858B2B03",
-      "textSha256": "DD8789B8C08B587167C6DB4759EE54D4B0AD7ED792D5E998AD98E86248130241",
+      "size": 126593,
+      "sha256": "F23C2B7B9E156F38347AD55C3A3392A1E2162C19A7C31168DD479FA1551A6B00",
+      "textSha256": "21A1A6DB15662A48B233F6DF6C061EA67D643C7AA02AE3CE3B0BDFCDDE652A90",
       "embedded": "WindowsUpdate\\\\WindowsUpdateEngine.ps1"
     },
     {
@@ -44366,9 +44382,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 281340,
-      "sha256": "8F62C56CA903B0CD32A790D04FCCA334E73270BB13770AD869AE7B43A9FFD7C3",
-      "textSha256": "6E0791D17C251F9A8306CD34B19356E4096EB9EC26EF38137E62D03939A4E50C",
+      "size": 281917,
+      "sha256": "F52FFEBC45A1E81F1C0C3C8C2DC8E7D68919513B9DC0913D8560A8C99F27B68D",
+      "textSha256": "B9C1DF0EE27630904F8F7B5246DA576EF43FFB5D6049A7D7E93C84133EB3D7A0",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {

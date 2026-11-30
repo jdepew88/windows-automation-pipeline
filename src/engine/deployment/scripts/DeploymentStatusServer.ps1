@@ -366,7 +366,8 @@ function Get-WddMonitorFinal {
     $f.overall = [string] $r['overall']
     $w = $r['windowsUpdate']
     if ($w -is [hashtable]) {
-        $f.completed += "Windows Update: $([int] $w['installed']) update(s) installed$(if ($null -ne $w['installedDrivers']) { " (drivers $([int] $w['installedDrivers'])$(if ($null -ne $w['installedOptional']) { ", optional $([int] $w['installedOptional'])" })$(if ($null -ne $w['installedPreviews']) { ", previews $([int] $w['installedPreviews'])" }))" }); result $($w['status'])."
+        $k2 = $w['installed2']
+        $f.completed += "Windows Update: $([int] $w['installed']) update(s) installed$(if ($k2 -is [hashtable]) { " (drivers $([int] $k2['drivers']), optional (not drivers or previews) $([int] $k2['optional']), previews $([int] $k2['previews']))" } elseif ($null -ne $w['installedDrivers']) { " (of which drivers $([int] $w['installedDrivers']))" }); result $($w['status'])."
         foreach ($x in @($w['failedUpdates']) | Where-Object { $_ -is [hashtable] }) { $f.failed += Protect-WddText "Windows Update $((@($x['kbs']) -join ', ')) $($x['title']): failed after $($x['attempts']) attempt(s) ($($x['lastHResult']))" }
         if ($w['updateState']) { $f.completed += Protect-WddText "Windows Update state at the end: $($w['updateState']). $($w['updateStateText'])" }
     }

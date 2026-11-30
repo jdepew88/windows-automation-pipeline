@@ -827,7 +827,8 @@ function Get-WddActivityLines {
                     $lg = $(if ($st.result -is [System.Collections.IDictionary] -and $st.result['ledger'] -is [System.Collections.IDictionary]) { $st.result['ledger'] } else { $null })
                     if ($lg) {
                         $in = $lg['installed']
-                        & $add 'done' ("Windows Update - Completed: {0}. Discovered {1}; installed {2} ({3} drivers, {4} optional, {5} previews); superseded {6}; installed by Windows {7}; excluded by policy {8}; failed {9}; still applicable {10}." -f $st.status, (& $num $lg 'discovered'), (& $num $in 'total'), (& $num $in 'drivers'), (& $num $in 'optional'), (& $num $in 'previews'), (& $num $lg 'superseded'), (& $num $lg 'alreadySatisfied'), (& $num $lg 'excludedTotal'), ((& $num $lg 'failed') + (& $num $lg 'needsPerson')), (& $num $lg 'remaining')) $st.updatedUtc $null
+                        $u = { param($k) if ($null -eq $lg[$k]) { 'unknown' } else { [int] $lg[$k] } }
+                        & $add 'done' ("Windows Update - Completed: {0}. Discovered {1}; installed {2} ({3} drivers, {4} optional, {5} previews); superseded {6}; installed by Windows {7}; excluded by policy {8}; failed {9}; need a person {10}; still applicable {11}." -f $st.status, (& $num $lg 'discovered'), (& $num $in 'total'), (& $num $in 'drivers'), (& $num $in 'optional'), (& $num $in 'previews'), (& $u 'superseded'), (& $u 'alreadySatisfied'), (& $u 'excludedTotal'), (& $u 'failed'), (& $u 'needsPerson'), (& $u 'remaining')) $st.updatedUtc $null
                     } else {
                         & $add 'done' ("Windows Update - Completed: {0} ({1} installed, of which {2} drivers; {3} failed)." -f $st.status, (& $num $c 'installed'), (& $num $c 'installedDrivers'), (& $num $c 'failed')) $st.updatedUtc $null
                     }
@@ -862,7 +863,7 @@ function Get-WddActivityLines {
                 elseif ($phase) { & $add $k "WinGet - $(if ($st.activity) { $st.activity } else { $phase })" $st.lastActivityUtc $since }
                 else { & $add 'waiting' "WinGet - $(if ($st.activity) { $st.activity } else { 'Not started' })" $st.lastActivityUtc $null }
                 if ($pl -and ((& $num $pl 'downloading') -or (& $num $pl 'downloaded') -or (& $num $pl 'fromCache'))) {
-                    $notYet = [Math]::Max(0, (& $num $eng['breakdown'] 'pending') - (& $num $pl 'downloaded') - (& $num $pl 'downloading'))
+                    $notYet = $(if ($pl.Contains('notDownloadedYet')) { & $num $pl 'notDownloadedYet' } else { [Math]::Max(0, (& $num $eng['breakdown'] 'pending') - (& $num $pl 'downloaded') - (& $num $pl 'downloading')) })
                     & $add $(if (& $num $pl 'downloading') { 'working' } else { 'waiting' }) ("WinGet - Downloads: {0} downloaded and verified, {1} downloading, {2} not downloaded yet{3}{4}" -f (& $num $pl 'downloaded'), (& $num $pl 'downloading'), $notYet, $(if ($pl['downloadBlocked']) { " (paused: $($pl['downloadBlocked']))" } else { '' }), $(if (& $num $pl 'fromCache') { "; $(& $num $pl 'fromCache') installed with their download" } else { '' })) $st.lastActivityUtc $null
                 }
             }
@@ -878,10 +879,11 @@ function Get-WddActivityLines {
     $rv = $Snapshot['restart']
     if ($rv -is [System.Collections.IDictionary] -and [string] $rv['status'] -in 'Announced', 'Restarting', 'Blocked') { & $add $(if ($rv['status'] -eq 'Blocked') { 'attention' } else { 'working' }) "Windows - Restart required: $($rv['message'])" $null $null }
     elseif ($Snapshot.restartPending) { & $add 'waiting' 'Windows - Restart required (scheduled).' $null $null }
-    $all = @($Snapshot.stages | Where-Object { $_ -is [System.Collections.IDictionary] -and $_.enabled -and $_.id -notin 'staging', 'finalization' })
     if ($State -and $State['status'] -eq 'Completed') {
         & $add $(if ([string] $State['overall'] -match 'Fail') { 'attention' } else { 'done' }) "Deployment - $(if ([string] $State['overall'] -match 'Fail') { 'Completed with failures' } else { 'Completed' }) ($($State['overall']))." $State['completedUtc'] $null
-    } elseif ($all.Count -and -not @($all | Where-Object { $_.state -ne 'Final' }).Count) {
+    } elseif ($Snapshot['finalizeError']) {
+        & $add 'attention' "Deployment - Writing the final report failed: $($Snapshot['finalizeError']) It is tried again at the monitor's next run." $null $null
+    } elseif ($Snapshot['finalizing']) {
         & $add 'working' 'Health Audit - Running (the deployment is being verified and the report written).' $null $null
     }
     # Unrolled: callers collect the lines with @().

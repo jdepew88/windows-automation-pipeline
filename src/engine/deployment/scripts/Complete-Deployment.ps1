@@ -203,6 +203,8 @@ function New-WddReport {
         $wuReport = [ordered]@{ state = $wu.state; status = $wu.status; reason = $wu.detail; reboots = $wu.reboots
                                 installed = $(if ($r) { @($r.installed).Count } else { $null }); skipped = $(if ($r) { @($r.skipped).Count } else { $null }); failedUpdates = $failed
                                 installedOptional = $(if ($counts) { $counts['installedOptional'] } else { $null }); installedDrivers = $(if ($counts) { $counts['installedDrivers'] } else { $null })
+                                # Update engine 2.2.0: the separate sets, from its ledger (optional = not drivers, not previews).
+                                installed2 = $(if ($r -and $r['ledger'] -is [System.Collections.IDictionary] -and $r['ledger']['installed'] -is [System.Collections.IDictionary]) { $r['ledger']['installed'] } else { $null })
                                 requiresInteraction = $person; policy = $(if ($r -and $r.ContainsKey('policy')) { $r.policy } else { $null }) }
         # Engine 2.0.0: engine version, failure categories, engine exceptions (never counted as update
         # failures), readiness, passes, restarts, drivers with their devices and the final verification.

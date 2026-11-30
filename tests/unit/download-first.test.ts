@@ -132,7 +132,7 @@ describe('engine 1.8.0: result contract', () => {
       retryPolicy: { automatic: true, maxAttempts: 3, baseDelaySeconds: 60, maxDelaySeconds: 900, jitterRatio: 0.2, continueAfterFailure: true, maxNetworkDeferrals: 6 },
       recoveries: [], stateRecoveredFrom: '',
       runtime: { startedUtc: '2026-11-30T06:00:00Z', usedMinutes: 240, limitMinutes: 240, remainingMinutes: 0, phase: 'waiting', phasesMinutes: { waiting: 61.5, downloading: 3, installing: 220, verifying: 12, retryWait: 5, restarting: 9 }, sessions: 2, deadlineReachedUtc: '2026-11-30T10:00:00Z', migrated: false },
-      pipeline: { selected: 1, alreadyInstalled: 0, downloaded: 1, downloading: 0, installing: 0, verified: 0, pendingRestart: 0, skipped: 0, failed: 0, needsPerson: 0, notAttempted: 1, interrupted: 0, downloadedBytes: 66870448, remainingDownloadBytes: null, online: 0, fromCache: 0, downloadBlocked: '' },
+      pipeline: { selected: 1, alreadyInstalled: 0, downloaded: 1, downloading: 0, installing: 0, verified: 0, pendingRestart: 0, skipped: 0, failed: 0, needsPerson: 0, notAttempted: 1, interrupted: 0, downloadedBytes: 66870448, remainingDownloadBytes: null, online: 0, fromCache: 0, notDownloadedYet: 0, downloadBlocked: '' },
     };
     expect(ApplicationsResultSchema.safeParse(r).success).toBe(true);
     expect(ApplicationsResultSchema.safeParse({ ...r, packages: [{ ...pkg, download: { ...pkg.download, path: 'C:\\x' } }] }).success).toBe(false);

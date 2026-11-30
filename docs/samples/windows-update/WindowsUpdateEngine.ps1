@@ -1260,7 +1260,7 @@ function Complete-Wdu {
     if ($Plan -and $Plan.ContainsKey('Verification')) { $result.verification = $Plan.Verification }
     # Engine 2.2.0: the reconciled ledger; without a final search only what this engine itself knows.
     $result.ledger = $(if ($Plan -and $Plan.ContainsKey('Verification') -and $Plan.Verification['ledger']) { $Plan.Verification['ledger'] }
-                       else { $lg = Get-WduLedger $State @() $Config $null; $lg.source = 'No final search ran (the stage stopped early): only what this engine recorded. Superseded, excluded and remaining are not known.'; $lg.superseded = $null; $lg.alreadySatisfied = $null; $lg.reconciled = $false; $lg })
+                       else { $lg = Get-WduLedger $State @() $Config $null; $lg.source = 'No final search ran (the stage stopped early): only what this engine recorded. Superseded, excluded and remaining are not known.'; $lg.superseded = $null; $lg.alreadySatisfied = $null; $lg.excludedTotal = $null; $lg.excluded = $null; $lg.failed = $null; $lg.needsPerson = $null; $lg.remaining = $null; $lg.stillOffered = $null; $lg.reconciled = $false; $lg })
     if ($Plan -and $Plan.ContainsKey('Category')) { $result.category = $Plan.Category }
     if ($Plan -and $Plan.ContainsKey('TechnicianAction')) { $result.technicianAction = $Plan.TechnicianAction }
     # Engine 2.1.0: the final Settings refresh and the truthful update state with its counts.
@@ -1484,7 +1484,7 @@ function Get-WduVerification {
     [ordered]@{
         atUtc = (Get-WduNow).ToString('o')
         # Engine 2.2.0: every update ever offered, reconciled against this final search.
-        ledger = (Get-WduLedger $State $Updates $Config (Get-WduHistoryInstalledIds))
+        ledger = (Get-WduLedger $State $Updates $Config $history)
         remainingOffered = @($Updates).Count
         installedStillOffered = @($still)
         noLongerOffered = @($gone)
