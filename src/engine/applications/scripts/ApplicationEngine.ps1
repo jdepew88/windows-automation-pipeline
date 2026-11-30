@@ -1576,7 +1576,7 @@ function Get-WdaVerifyExitCode {
     foreach ($e in @($State.packages.Values)) {
         $o = Get-WdaOutcome $e
         if ($o -in 'InstallerSucceededVerificationFailed', 'InstallationFailed') { return 20 }
-        if (($o -in 'InstallerSucceededVerificationPending', 'RestartOrSignInRequired') -or (([string] $e.status -in 'Pending', 'Installing') -and $o -ne 'InstalledVerified')) { $code = 10 }
+        if (($o -in 'InstallerSucceededVerificationPending', 'RestartOrSignInRequired', 'NotAttemptedDeadline', 'InterruptedRetryable') -or (([string] $e.status -in 'Pending', 'Installing', 'NotAttempted') -and $o -ne 'InstalledVerified')) { $code = 10 }
     }
     return $code
 }
@@ -1688,8 +1688,15 @@ function Test-WdaDeadline {
 function Set-WdaRuntimeRestart {
     param([hashtable] $State)
     $r = Get-WdaRuntimeState $State
-    if ($r['startedUtc']) { Set-WdaRuntimePhase $State 'waiting' }
+    Close-WdaRuntimeSegment $State
     $r.restartRequestedUtc = (Get-WdaNow).ToString('o')
+}
+
+<# Books the open segment and closes it (no phase runs until the next start opens one). #>
+function Close-WdaRuntimeSegment {
+    param([hashtable] $State)
+    $r = Update-WdaRuntimeClock $State
+    $r.segmentUtc = $null; $r.phase = ''
 }
 
 <# The runtime block of status.json and result.json (minutes, one decimal). #>
@@ -2232,6 +2239,28 @@ function Copy-WdaToWinGetStage {
     } catch { return @{ Ok = $false; Path = ''; Reason = "the download could not be handed to WinGet: $($_.Exception.Message)" } }
 }
 
+<#
+    Removes the folder the engine staged a version into, and only that one: it must be exactly
+    Get-WdaWinGetStagePath for the recorded identifier and version, a direct child of %TEMP%\WinGet,
+    not a link, and hold at most 20 entries without links.
+#>
+function Remove-WdaWinGetStage {
+    param([System.Collections.IDictionary] $Download)
+    $want = Get-WdaWinGetStagePath ([string] $Download['packageIdentifier']) ([string] $Download['version'])
+    $dir = [string] $Download['stagedDir']
+    if (-not $want -or -not $dir -or -not $dir.Equals($want, [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return }
+    try {
+        $base = [IO.Path]::GetFullPath((Get-WdaWinGetTempRoot)).TrimEnd('\') + '\'
+        $item = Get-Item -LiteralPath $dir -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+        $full = [IO.Path]::GetFullPath($item.FullName).TrimEnd('\')
+        if (-not $full.StartsWith($base, [StringComparison]::OrdinalIgnoreCase) -or $full.Substring($base.Length).Contains('\')) { return }
+        $inside = @(Get-ChildItem -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue)
+        if ($inside.Count -gt 20 -or @($inside | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count) { return }
+        Remove-Item -LiteralPath $full -Recurse -Force
+    } catch { Write-WdaLog "WinGet download folder $dir not removed: $($_.Exception.Message)" 'WARN' }
+}
+
 <# The cached installer is still exactly the verified one (checked again before every use). #>
 function Test-WdaCachedInstaller {
     param([hashtable] $Download)
@@ -2682,6 +2711,9 @@ function Get-WdaCounts {
 function Complete-Wda {
     param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Status, [string] $Reason, [object[]] $Queue = @(), [switch] $Quiet, [switch] $KeepTask)
     $now = (Get-WdaNow).ToString('o')
+    # Engine 1.8.0: nothing downloads after the stage has finished, and no runtime phase stays open.
+    Stop-WdaDownloads $Paths $State
+    if ($State['runtime'] -is [System.Collections.IDictionary]) { Close-WdaRuntimeSegment $State }
     # Engine 1.6.0: per-operation verification fields (packages and Additional Software).
     $verificationOf = {
         param($E)
@@ -2805,12 +2837,9 @@ function Complete-Wda {
         if ($e -isnot [hashtable] -or $e['download'] -isnot [System.Collections.IDictionary] -or $e.status -in 'Pending', 'NotAttempted') { continue }
         if ($e.download['dir']) { Remove-WdaCacheFolder $Paths ([string] $e.download['dir']) }
         if ($e.download['status'] -eq 'Verified') { $e.download.status = 'Removed' }
-        # What WinGet left in its own folder for a version the engine handed to it (after a failed
-        # installation WinGet keeps the file): exact folder names only, never a link (Remove-WdaStaleDownload).
-        if ($e.download['stagedDir'] -and $e.download['packageIdentifier'] -and $e.download['version']) {
-            [void] (Remove-WdaStaleDownload ([string] $e.download['packageIdentifier']) ([string] $e.download['version']))
-            $e.download.stagedDir = ''
-        }
+        # What WinGet left in the one folder the engine handed a version to (after a failed
+        # installation WinGet keeps the file). Nothing else in %TEMP%\WinGet is touched.
+        if ($e.download['stagedDir']) { Remove-WdaWinGetStage $e.download; $e.download.stagedDir = '' }
     }
     # Engine 1.6.0: pending verifications keep the task (bounded) so the next sign-in or restart re-checks them.
     $reverify = (-not $KeepTask) -and (Test-WdaReverifyWanted $State)
@@ -3359,6 +3388,9 @@ function Invoke-WdaQueueCore {
                     Save-WdaState $State $Paths
                     continue
                 }
+                # Engine 1.8.0: its download starts now if it has not yet (room in the cache may only just
+                # have been freed); the pump only starts downloads of Pending packages.
+                [void] (Update-WdaDownloads $Config $Paths $State $Queue)
                 # Count the attempt before acting, so a crash or hang mid-install still counts.
                 $e.attempts = [int] $e.attempts + 1
                 $e.totalAttempts = [int] $e.totalAttempts + 1
@@ -3383,8 +3415,6 @@ function Invoke-WdaQueueCore {
                 }
                 # Engine 1.8.0: a download still running for this package is waited for (bounded); then
                 # the verified cached installer runs with WinGet's own silent switches, or WinGet installs online.
-                # Its download starts now if it has not yet (room in the cache may only just have been freed).
-                [void] (Update-WdaDownloads $Config $Paths $State $Queue)
                 $dl = Get-WdaDownload $e
                 if ($dl.status -eq 'Downloading') {
                     Set-WdaRuntimePhase $State 'downloading'
@@ -3419,7 +3449,7 @@ function Invoke-WdaQueueCore {
                     # Still there: WinGet resolved another version or installer and downloaded it itself.
                     if (Test-Path -LiteralPath $staged) {
                         $method = 'online'
-                        $e.cacheFallback = @{ atUtc = (Get-WdaNow).ToString('o'); message = 'WinGet did not use the verified download (the source now offers another version or installer); it downloaded the installer itself.' }
+                        $e.cacheFallback = @{ atUtc = (Get-WdaNow).ToString('o'); message = 'WinGet did not use the verified download (it resolved another version or installer, or stopped before its download step).' }
                         try { Remove-Item -LiteralPath $staged -Force } catch { }
                     }
                     $dl.stagedDir = Split-Path -Parent $staged
@@ -3842,7 +3872,7 @@ function Invoke-WdaRun {
     # "winget list" per package for the pre-installation check of packages never attempted.
     $dlSettings = Get-WdaDownloadSettings $Config
     if (-not $script:WinGet) { Resolve-WdaWinGetReadOnly $Config }
-    if ($script:WinGet -and @($State.packages.Values | Where-Object { $_.status -eq 'Pending' -and [int] $_.attempts -eq 0 -and -not $_.interrupted }).Count -gt 1) {
+    if ($dlSettings.enabled -and $script:WinGet -and @($State.packages.Values | Where-Object { $_.status -eq 'Pending' -and [int] $_.attempts -eq 0 -and -not $_.interrupted }).Count -gt 1) {
         $script:WdaInstalledIndex = Get-WdaInstalledIndex $Paths
         if ($script:WdaInstalledIndex -is [hashtable]) { Write-WdaLog "WinGet export: $($script:WdaInstalledIndex.Count) package(s) already known to WinGet (used for the pre-installation check)." }
     }

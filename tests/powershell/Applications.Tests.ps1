@@ -1721,6 +1721,37 @@ $tests['engine 1.8.0: the pre-installation check uses one WinGet export instead 
     Assert-True ($y.ListCalls -ge 1) 'verification after an installation still runs winget list'
 }
 
+$tests['engine 1.8.0 review: the end-of-stage cleanup removes only the WinGet folder the engine staged into'] = {
+    $p = New-SimPackage 'Vendor.Keep'; $p.Download = @{ Type = 'wix' }
+    Reset-Sim @($p)
+    foreach ($d in 'Vendor.Keep', 'Vendor.Keep.0.9', 'Other.App.1.2.3') { New-Item -ItemType Directory -Path (Join-Path $script:Sim.WinGetTemp $d) -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $script:Sim.WinGetTemp "$d\f.bin"), 'x') }
+    $c = New-DlConfig $script:Sim.Packages
+    Assert-Equal (Invoke-Logons $c)[-1] 'Finished:Succeeded' 'installed'
+    Assert-True $p.Reused 'installed with its verified download'
+    Assert-False (Test-Path -LiteralPath (Join-Path $script:Sim.WinGetTemp 'Vendor.Keep.1.2.3')) 'the staged version folder is removed'
+    foreach ($d in 'Vendor.Keep', 'Vendor.Keep.0.9', 'Other.App.1.2.3') { Assert-True (Test-Path -LiteralPath (Join-Path $script:Sim.WinGetTemp "$d\f.bin")) "$d is left alone" }
+}
+
+$tests['engine 1.8.0 review: -Mode Verify never reports packages the runtime limit left as verified (exit 10)'] = {
+    Reset-Sim @((New-SimPackage 'Git.Git'), (New-SimPackage '7zip.7zip'))
+    $script:Sim.Packages[0].Minutes = 70
+    $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ maxRuntimeHours = 1 }
+    Assert-Equal (Invoke-Logons $c)[-1] 'Finished:CompletedWithFollowUp' 'the second one was not attempted'
+    $v = Invoke-WdaVerify $c
+    Assert-Equal "$($v.ExitCode) $($v.Outcome)" '10 Pending' 'not attempted is pending work, never verified'
+    $st = Read-WdaJson (Get-StateFile $c)
+    Assert-True (-not $st.runtime.segmentUtc -and -not $st.runtime.phase) 'no runtime phase stays open after the stage finished'
+}
+
+$tests['engine 1.8.0 review: with download-first off, the pre-installation check uses winget list as in engine 1.7.0 (no export index, no downloads)'] = {
+    Reset-Sim @((New-SimPackage 'Git.Git' 'installed'), (New-SimPackage '7zip.7zip'))
+    $script:Sim.InstalledIndex = @{ 'winget:git.git' = $true }
+    $c = New-AppTestConfig $script:Sim.Packages
+    Assert-Equal (Invoke-Logons $c)[-1] 'Finished:Succeeded' 'done'
+    Assert-True ($script:Sim.Packages[0].ListCalls -ge 1) 'winget list was used for the installed package'
+    Assert-Equal $script:Sim.Downloads.Count 0 'nothing downloaded'
+}
+
 $tests['engine 1.8.0: download eligibility and arguments'] = {
     Reset-Sim @()
     $cfg = @{ downloadFirst = @{ enabled = $true } }
