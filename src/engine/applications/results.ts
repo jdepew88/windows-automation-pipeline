@@ -6,14 +6,15 @@ import { z } from 'zod';
  * published as an asset; the Zod schema validates engine output in the tests.
  */
 
-export const PACKAGE_STATUSES = ['Pending', 'Installing', 'Succeeded', 'AlreadyInstalled', 'Skipped', 'SkippedByUser', 'RequiresInteraction', 'RequiresRestart', 'Failed', 'Unavailable'] as const;
-export const TERMINAL_STATUSES = ['Succeeded', 'AlreadyInstalled', 'Skipped', 'SkippedByUser', 'RequiresInteraction', 'Failed', 'Unavailable'] as const;
+/** Engine 1.8.0: NotAttempted = left by the application runtime limit (never a failure; retryable by the recovery tool). */
+export const PACKAGE_STATUSES = ['Pending', 'Installing', 'Succeeded', 'AlreadyInstalled', 'Skipped', 'SkippedByUser', 'RequiresInteraction', 'RequiresRestart', 'Failed', 'Unavailable', 'NotAttempted'] as const;
+export const TERMINAL_STATUSES = ['Succeeded', 'AlreadyInstalled', 'Skipped', 'SkippedByUser', 'RequiresInteraction', 'Failed', 'Unavailable', 'NotAttempted'] as const;
 export const FINAL_STATUSES = ['Succeeded', 'CompletedWithFollowUp', 'CompletedWithFailures', 'Failed', 'Offline'] as const;
 /** Final statuses for which the completion marker is written. */
 export const MARKER_STATUSES = ['Succeeded', 'CompletedWithFollowUp', 'CompletedWithFailures'] as const;
 export const BOOTSTRAP_STATUSES = ['NotRun', 'Healthy', 'Repaired', 'NeedsRepair', 'Unsupported', 'Failed'] as const;
 /** Phase 5: the operation lifecycle, derived from the status (Get-WdaLifecycle in ApplicationEngine.ps1). */
-export const LIFECYCLE_STATES = ['Pending', 'Running', 'Succeeded', 'AlreadySatisfied', 'FailedRetryable', 'FailedPermanent', 'WaitingForNetwork', 'WaitingForReboot', 'ManualActionRequired', 'SkippedByUser', 'BlockedByDependency'] as const;
+export const LIFECYCLE_STATES = ['Pending', 'Running', 'Succeeded', 'AlreadySatisfied', 'FailedRetryable', 'FailedPermanent', 'WaitingForNetwork', 'WaitingForReboot', 'ManualActionRequired', 'SkippedByUser', 'BlockedByDependency', 'NotAttempted'] as const;
 /**
  * Phase 5: failure classes. The first group is retried automatically, the second never. Engine 1.6.0
  * names them by cause: Download (DOWNLOAD_FAILED) and Source (SOURCE_OPEN_FAILED) next to Network,
@@ -25,7 +26,8 @@ export const RETRIED_CLASSES = ['Network', 'Download', 'Source', 'Installer', 'T
 // Elevation (engine 1.5.0): the installer refuses administrator rights; run once without them, never retried.
 // Integrity and Policy: the names engines before 1.6.0 used for HashMismatch and Blocked (resumed states).
 export const PERMANENT_CLASSES = ['Permanent', 'Integrity', 'Policy', 'User', 'Manual', 'Elevation', 'HashMismatch', 'Blocked', 'Unavailable'] as const;
-export const FAILURE_CLASSES = ['', 'Success', 'Restart', 'RebootRequired', ...RETRIED_CLASSES, ...PERMANENT_CLASSES, 'Dependency', 'Budget', 'Interrupted', 'Verification'] as const;
+// Budget: engines before 1.8.0 (wall-clock limit, reported Failed); Deadline: engine 1.8.0 (active-work limit, reported NotAttempted).
+export const FAILURE_CLASSES = ['', 'Success', 'Restart', 'RebootRequired', ...RETRIED_CLASSES, ...PERMANENT_CLASSES, 'Dependency', 'Budget', 'Deadline', 'Interrupted', 'Verification'] as const;
 export const DETECTION_STATES = ['', 'Installed', 'InstalledRequiresRestart', 'NotInstalled', 'Unconfirmed', 'Unknown'] as const;
 
 /**
@@ -47,7 +49,18 @@ export const OPERATION_OUTCOMES = [
   'Skipped',
   'RestartOrSignInRequired',
   'ManualSetupRequired',
+  // Engine 1.8.0: left by the runtime limit, before its turn (or downloaded only) / during or between attempts.
+  'NotAttemptedDeadline',
+  'InterruptedRetryable',
 ] as const;
+/** Engine 1.8.0: what the runtime limit found a NotAttempted package doing. */
+export const DEADLINE_STATES = ['notStarted', 'downloaded', 'interrupted', 'retry'] as const;
+/** Engine 1.8.0: download-first states of a package (Get-WdaDownload in ApplicationEngine.ps1). */
+export const DOWNLOAD_STATES = ['', 'Downloading', 'Verified', 'Failed', 'NotApplicable', 'Removed'] as const;
+/** cache = winget install used the verified download (handed to WinGet's own download folder); online = winget install downloaded it. */
+export const INSTALL_METHODS = ['cache', 'online'] as const;
+/** Engine 1.8.0: runtime phases; only downloading, installing, verifying and retryWait count against the limit. */
+export const RUNTIME_PHASES = ['waiting', 'downloading', 'installing', 'verifying', 'retryWait', 'restarting'] as const;
 /** Evidence kinds, in the order the engine looks for them. */
 export const EVIDENCE_KINDS = ['winget', 'uninstall', 'appx', 'file', 'registry'] as const;
 /** Where a piece of evidence was found: the machine, the deployment user's hive or profile, or a provisioned AppX package. */
@@ -114,6 +127,94 @@ const HashMismatch = z
   })
   .strict();
 
+/** Engine 1.8.0: a package's download (no local paths). */
+const Download = z
+  .object({
+    status: z.enum(DOWNLOAD_STATES),
+    plan: z.enum(['', ...INSTALL_METHODS]),
+    planReason: z.string(),
+    installerType: z.string(),
+    version: z.string(),
+    bytes: z.number().int().min(0).nullable(),
+    seconds: z.number().min(0).nullable(),
+    attempts: z.number().int().min(0),
+    message: z.string(),
+  })
+  .strict();
+
+const minutes = z.number().min(0);
+/** Engine 1.8.0: the application runtime budget (minutes, active work only) and where the time went. */
+export const RuntimeSummarySchema = z
+  .object({
+    startedUtc: z.string().nullable(),
+    usedMinutes: minutes,
+    limitMinutes: minutes,
+    remainingMinutes: minutes.nullable(),
+    phase: z.enum(['', ...RUNTIME_PHASES]),
+    phasesMinutes: z.object({ waiting: minutes, downloading: minutes, installing: minutes, verifying: minutes, retryWait: minutes, restarting: minutes }).strict(),
+    sessions: z.number().int().min(0),
+    deadlineReachedUtc: z.string().nullable(),
+    migrated: z.boolean(),
+  })
+  .strict();
+
+const n0 = z.number().int().min(0);
+/** Engine 1.8.0: separate download and installation progress (status.json and result.json). */
+export const PipelineSchema = z
+  .object({
+    selected: n0,
+    alreadyInstalled: n0,
+    downloaded: n0,
+    downloading: n0,
+    installing: n0,
+    verified: n0,
+    pendingRestart: n0,
+    skipped: n0,
+    failed: n0,
+    needsPerson: n0,
+    notAttempted: n0,
+    interrupted: n0,
+    downloadedBytes: n0,
+    /** WinGet reports no sizes before a download, so this stays null. */
+    remainingDownloadBytes: n0.nullable(),
+    online: n0,
+    fromCache: n0,
+    /** Pending packages whose download has not started (failed or not-eligible downloads are not counted). */
+    notDownloadedYet: n0,
+    downloadBlocked: z.string(),
+  })
+  .strict();
+
+const iso = z.string().nullable();
+/** Engine 1.8.0: the stage's measured timing (for a physical test; never estimated). */
+export const TimingSchema = z
+  .object({
+    stageStartedUtc: iso,
+    stageFinishedUtc: z.string(),
+    totalMinutes: z.number().min(0).nullable(),
+    downloadsStartedUtc: iso,
+    downloadsFinishedUtc: iso,
+    installationsStartedUtc: iso,
+    installationsFinishedUtc: iso,
+    waitForServicingStartedUtc: iso,
+    servicingDoneUtc: iso,
+    waitForServicingMinutes: z.number().min(0),
+    restartDowntimeMinutes: z.number().min(0),
+    activeMinutes: z.number().min(0),
+    downloadedPackages: n0,
+    downloadedBytes: n0,
+    downloadSeconds: z.number().min(0),
+    installSeconds: z.number().min(0),
+    cacheHits: n0,
+    cacheMisses: n0,
+    notDownloadedAhead: n0,
+    verified: n0,
+    needsPerson: n0,
+    notAttempted: n0,
+    failed: n0,
+  })
+  .strict();
+
 const PackageResult = z
   .object({
     key: z.string(),
@@ -132,6 +233,14 @@ const PackageResult = z
     /** Engine 1.6.0: the version the evidence reports (file version, uninstall record, AppX), when known. */
     installedVersion: z.string().optional(),
     hashMismatch: HashMismatch.optional(),
+    /** Engine 1.8.0: installed from the verified download (local) or with winget install (online). */
+    installMethod: z.enum(INSTALL_METHODS).optional(),
+    deadlineState: z.enum(DEADLINE_STATES).optional(),
+    /** Engine 1.8.0: why winget install did not use the verified download. */
+    cacheFallback: z.object({ atUtc: z.string(), message: z.string() }).strict().optional(),
+    download: Download.optional(),
+    /** Engine 1.8.0: measured seconds downloading and installing this package. */
+    timing: z.object({ downloadSeconds: z.number().min(0).nullable(), installSeconds: z.number().min(0).nullable() }).strict().optional(),
   })
   .strict();
 
@@ -221,11 +330,12 @@ export const ApplicationsResultSchema = z
         pending: count,
         verificationPending: count.optional(),
         verificationFailed: count.optional(),
+        notAttempted: count.optional(),
       })
       .strict(),
     /** Engine 1.7.0: the groups the status showed while the stage ran (each application in one group). */
     breakdown: z
-      .object({ total: count, installed: count, installing: count, pending: count, waitingDependency: count, pendingRestart: count, unverified: count, skipped: count, failed: count, needsPerson: count })
+      .object({ total: count, installed: count, installing: count, pending: count, waitingDependency: count, pendingRestart: count, unverified: count, skipped: count, failed: count, needsPerson: count, notAttempted: count.optional(), downloading: count.optional(), downloaded: count.optional() })
       .strict()
       .optional(),
     packages: z.array(PackageResult),
@@ -238,7 +348,9 @@ export const ApplicationsResultSchema = z
     retryPolicy: z
       .object({ automatic: z.boolean(), maxAttempts: z.number().int().min(1).max(10), baseDelaySeconds: z.number().int().min(0).max(3600), maxDelaySeconds: z.number().int().min(0).max(3600), jitterRatio: z.number().min(0).max(0.5), continueAfterFailure: z.boolean(), maxNetworkDeferrals: z.number().int().min(0).max(24) })
       .strict(),
-    recoveries: z.array(z.object({ atUtc: z.string(), by: z.string(), mode: z.enum(['retry', 'retryFailed', 'resume']), accepted: z.array(z.string()), refused: z.array(z.string()), includePermanent: z.boolean() }).strict()),
+    recoveries: z.array(
+      z.object({ atUtc: z.string(), by: z.string(), mode: z.enum(['retry', 'retryFailed', 'resume']), accepted: z.array(z.string()), refused: z.array(z.string()), includePermanent: z.boolean(), previousRuntime: RuntimeSummarySchema.nullable().optional() }).strict(),
+    ),
     stateRecoveredFrom: z.enum(['', 'backup', 'rebuilt']),
     /** Phase 6: present only when the deployment restores application settings. */
     settings: z.array(SettingsResult).optional(),
@@ -247,6 +359,10 @@ export const ApplicationsResultSchema = z
     reverification: z.object({ starts: count, sinceUtc: z.string(), lastUtc: z.string() }).strict().optional(),
     /** Engine 1.6.0: the Visual C++ runtimes found on the computer (read-only inventory). */
     runtimes: z.array(Runtime).optional(),
+    /** Engine 1.8.0: the runtime budget and the download/installation pipeline. */
+    runtime: RuntimeSummarySchema.optional(),
+    pipeline: PipelineSchema.optional(),
+    timing: TimingSchema.optional(),
   })
   .strict();
 export type ApplicationsResult = z.infer<typeof ApplicationsResultSchema>;
@@ -254,6 +370,7 @@ export type ApplicationsResult = z.infer<typeof ApplicationsResultSchema>;
 const str = { type: 'string' } as const;
 const int = { type: 'integer', minimum: 0 } as const;
 const nullableStr = { type: ['string', 'null'] } as const;
+const num = { type: 'number', minimum: 0 } as const;
 const resilienceProps = {
   operationId: { type: 'string', pattern: '^(app|additional|settings):' },
   lifecycle: { enum: [...LIFECYCLE_STATES] },
@@ -296,7 +413,7 @@ export const RESULTS_JSON_SCHEMA = {
   $id: 'https://windows-deployment-builder.local/schemas/applications-result.v2.json',
   title: 'Windows Deployment Builder application stage result',
   description:
-    'Written by ApplicationEngine.ps1 to C:\\ProgramData\\WindowsDeploymentBuilder\\Applications\\result.json when the stage reaches a final status. Every selected package appears in "packages" with a terminal status, or "Pending" when it was not attempted. Schema 2 (engine 1.2.0) adds each operation\'s lifecycle, failure class and attempt history, and "outstanding": the work the deployment recovery tool can retry or resume. Engine 1.6.0 adds package-aware verification (verification, verificationEvidence, verificationNote, outcome; only InstalledVerified is a success), the hash-mismatch record, re-verification and the Visual C++ runtime inventory; result.json is rewritten when a pending verification is checked again (next start, or -Mode Verify).',
+    'Written by ApplicationEngine.ps1 to C:\\ProgramData\\WindowsDeploymentBuilder\\Applications\\result.json when the stage reaches a final status. Every selected package appears in "packages" with a terminal status, or "Pending" when it was not attempted. Schema 2 (engine 1.2.0) adds each operation\'s lifecycle, failure class and attempt history, and "outstanding": the work the deployment recovery tool can retry or resume. Engine 1.6.0 adds package-aware verification (verification, verificationEvidence, verificationNote, outcome; only InstalledVerified is a success), the hash-mismatch record, re-verification and the Visual C++ runtime inventory; result.json is rewritten when a pending verification is checked again (next start, or -Mode Verify). Engine 1.8.0 adds the runtime budget (active work only), the download/installation pipeline, NotAttempted (left by the runtime limit, never a failure) and each package\'s download and install method.',
   type: 'object',
   additionalProperties: false,
   required: ['schemaVersion', 'stage', 'status', 'reason', 'engineVersion', 'finishedUtc', 'starts', 'reboots', 'bootstrap', 'counts', 'packages', 'additionalSoftware', 'followUp', 'outstanding', 'retryPolicy', 'recoveries', 'stateRecoveredFrom'],
@@ -322,13 +439,13 @@ export const RESULTS_JSON_SCHEMA = {
       type: 'object',
       additionalProperties: false,
       required: ['total', 'succeeded', 'alreadyInstalled', 'skipped', 'skippedByUser', 'requiresInteraction', 'requiresRestart', 'failed', 'unavailable', 'pending'],
-      properties: { total: int, succeeded: int, alreadyInstalled: int, skipped: int, skippedByUser: int, requiresInteraction: int, requiresRestart: int, failed: int, unavailable: int, pending: int, verificationPending: int, verificationFailed: int },
+      properties: { total: int, succeeded: int, alreadyInstalled: int, skipped: int, skippedByUser: int, requiresInteraction: int, requiresRestart: int, failed: int, unavailable: int, pending: int, verificationPending: int, verificationFailed: int, notAttempted: int },
     },
     breakdown: {
       type: 'object',
       additionalProperties: false,
       required: ['total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson'],
-      properties: { total: int, installed: int, installing: int, pending: int, waitingDependency: int, pendingRestart: int, unverified: int, skipped: int, failed: int, needsPerson: int },
+      properties: { total: int, installed: int, installing: int, pending: int, waitingDependency: int, pendingRestart: int, unverified: int, skipped: int, failed: int, needsPerson: int, notAttempted: int, downloading: int, downloaded: int },
     },
     packages: {
       type: 'array',
@@ -345,6 +462,16 @@ export const RESULTS_JSON_SCHEMA = {
             additionalProperties: false,
             required: ['packageIdentifier', 'source', 'version', 'message', 'occurrences', 'sourceUpdated', 'staleDownloadsRemoved', 'retried'],
             properties: { packageIdentifier: str, source: str, version: str, message: str, occurrences: { type: 'integer', minimum: 1 }, sourceUpdated: { type: 'boolean' }, staleDownloadsRemoved: { type: 'array', maxItems: 4, items: str }, retried: { type: 'boolean' } },
+          },
+          installMethod: { enum: [...INSTALL_METHODS], description: 'Engine 1.8.0: cache = winget install used the verified download; online = winget install downloaded the installer itself.' },
+          deadlineState: { enum: [...DEADLINE_STATES], description: 'Engine 1.8.0: what the runtime limit found a NotAttempted package doing.' },
+          timing: { type: 'object', additionalProperties: false, required: ['downloadSeconds', 'installSeconds'], properties: { downloadSeconds: { type: ['number', 'null'], minimum: 0 }, installSeconds: { type: ['number', 'null'], minimum: 0 } } },
+          cacheFallback: { type: 'object', additionalProperties: false, required: ['atUtc', 'message'], properties: { atUtc: str, message: str } },
+          download: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['status', 'plan', 'planReason', 'installerType', 'version', 'bytes', 'seconds', 'attempts', 'message'],
+            properties: { status: { enum: [...DOWNLOAD_STATES] }, plan: { enum: ['', ...INSTALL_METHODS] }, planReason: str, installerType: str, version: str, bytes: { type: ['integer', 'null'], minimum: 0 }, seconds: { type: ['number', 'null'], minimum: 0 }, attempts: int, message: str },
           },
         },
         ['key', 'name', 'packageIdentifier', 'source', 'status', 'attempts', 'exitCode', 'message', 'timestampUtc'],
@@ -408,6 +535,38 @@ export const RESULTS_JSON_SCHEMA = {
         additionalProperties: false,
         required: ['family', 'architecture', 'version', 'displayName', 'source'],
         properties: { family: str, architecture: { enum: [...RUNTIME_ARCHITECTURES] }, version: str, displayName: str, source: { enum: ['uninstall', 'runtimeKey'] } },
+      },
+    },
+    runtime: {
+      type: 'object',
+      description: 'Engine 1.8.0: the application runtime budget in minutes. Only downloading, installing, verifying and retry pauses count; waiting and restarts are recorded separately. Kept across restarts.',
+      additionalProperties: false,
+      required: ['startedUtc', 'usedMinutes', 'limitMinutes', 'remainingMinutes', 'phase', 'phasesMinutes', 'sessions', 'deadlineReachedUtc', 'migrated'],
+      properties: {
+        startedUtc: nullableStr,
+        usedMinutes: num,
+        limitMinutes: num,
+        remainingMinutes: { type: ['number', 'null'], minimum: 0 },
+        phase: { enum: ['', ...RUNTIME_PHASES] },
+        phasesMinutes: { type: 'object', additionalProperties: false, required: [...RUNTIME_PHASES], properties: { waiting: num, downloading: num, installing: num, verifying: num, retryWait: num, restarting: num } },
+        sessions: int,
+        deadlineReachedUtc: nullableStr,
+        migrated: { type: 'boolean' },
+      },
+    },
+    timing: {
+      type: 'object',
+      description: 'Engine 1.8.0: measured stage timing (UTC times, minutes, seconds): downloads, installations, the wait for Windows Update and drivers, restart downtime, cache hits and misses, and outcome counts.',
+    },
+    pipeline: {
+      type: 'object',
+      description: 'Engine 1.8.0: download and installation progress, counted separately. remainingDownloadBytes stays null (WinGet reports no sizes before a download).',
+      additionalProperties: false,
+      required: ['selected', 'alreadyInstalled', 'downloaded', 'downloading', 'installing', 'verified', 'pendingRestart', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'interrupted', 'downloadedBytes', 'remainingDownloadBytes', 'online', 'fromCache', 'notDownloadedYet', 'downloadBlocked'],
+      properties: {
+        selected: int, alreadyInstalled: int, downloaded: int, downloading: int, installing: int, verified: int, pendingRestart: int, skipped: int, failed: int, needsPerson: int, notAttempted: int, interrupted: int, downloadedBytes: int,
+        remainingDownloadBytes: { type: ['integer', 'null'], minimum: 0 },
+        online: int, fromCache: int, notDownloadedYet: int, downloadBlocked: str,
       },
     },
   },

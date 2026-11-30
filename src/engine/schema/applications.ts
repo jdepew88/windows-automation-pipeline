@@ -142,6 +142,37 @@ export const RecoverySchema = z
   .strict();
 export type Recovery = z.infer<typeof RecoverySchema>;
 
+/**
+ * Engine 1.8.0: download-first WinGet installation. Supported packages are downloaded ahead with
+ * "winget download" (hash verified by WinGet and again by the engine), a bounded number at a time,
+ * and installed one at a time from the verified file with WinGet's own silent switches; the rest
+ * install online as before. Optional in schema 13 profiles: absent = these defaults (no migration).
+ */
+export const DOWNLOAD_FIRST_DEFAULTS = {
+  enabled: true,
+  prefetchDuringUpdates: true,
+  installFromCache: true,
+  concurrentDownloads: 3,
+  maxCacheGB: 20,
+  reserveFreeGB: 15,
+  downloadTimeoutMinutes: 30,
+} as const;
+
+export const DownloadFirstSchema = z
+  .object({
+    enabled: z.boolean(),
+    /** Download (never install) while the Windows Update stage still runs. */
+    prefetchDuringUpdates: z.boolean(),
+    /** Hand the verified download to winget install (WinGet's own reuse of a separately downloaded installer); off = winget install downloads again. */
+    installFromCache: z.boolean(),
+    concurrentDownloads: z.number().int(),
+    maxCacheGB: z.number().int(),
+    reserveFreeGB: z.number().int(),
+    downloadTimeoutMinutes: z.number().int(),
+  })
+  .strict();
+export type DownloadFirst = z.infer<typeof DownloadFirstSchema>;
+
 export const ApplicationsSchema = z
   .object({
     enabled: z.boolean(),
@@ -159,6 +190,7 @@ export const ApplicationsSchema = z
     waitForUpdatesHours: z.number().int(),
     rebootWarningSeconds: z.number().int(),
     recovery: RecoverySchema,
+    downloadFirst: DownloadFirstSchema.default({ ...DOWNLOAD_FIRST_DEFAULTS }),
   })
   .strict();
 export type Applications = z.infer<typeof ApplicationsSchema>;

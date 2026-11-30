@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "engineVersion": "1.6.0",
+  "engineVersion": "1.8.0",
   "dataRoot": "C:\\ProgramData\\WindowsDeploymentBuilder",
   "taskPath": "\\WindowsDeploymentBuilder\\",
   "taskName": "Applications",
@@ -41,6 +41,15 @@
     "maxDelaySeconds": 900,
     "jitterRatio": 0.2,
     "maxNetworkDeferrals": 6
+  },
+  "downloadFirst": {
+    "enabled": true,
+    "prefetchDuringUpdates": true,
+    "installFromCache": true,
+    "concurrentDownloads": 3,
+    "maxCacheGB": 20,
+    "reserveFreeGB": 15,
+    "downloadTimeoutMinutes": 30
   },
   "packages": [
     {

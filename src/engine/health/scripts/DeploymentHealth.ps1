@@ -1451,6 +1451,11 @@ function Resolve-WdhAppVerdict {
     } elseif ($succ) {
         $v = @('Warning', 'InstalledVerificationUncertain', "The engine reported $label$(if ($det -eq 'Unconfirmed') { ', but WinGet could not confirm it afterwards' } elseif ($det) { " (WinGet detection: $det)" }); no uninstall record or Store package matched its name$(if ($checked) { ", and none of its evidence was found ($checked)" })", 'Open it once to confirm it is installed (uninstall records do not exist for every installer), then "Deployment recovery" > Reverify applications.')
         $vf = 'InstallerSucceededVerificationFailed'
+    } elseif ($eng -eq 'NotAttempted' -or $outcome -in 'NotAttemptedDeadline', 'InterruptedRetryable') {
+        # Application engine 1.8.0: left by the runtime limit. Not installed, but not a failure either: it needs attention and one recovery run.
+        $int = ($outcome -eq 'InterruptedRetryable') -or ($e -is [System.Collections.IDictionary] -and [string] $e['deadlineState'] -in 'interrupted', 'retry')
+        $v = @('Warning', 'NotAttemptedRuntimeLimit', "Not installed: not attempted (application runtime limit)$(if ($int) { '; its attempt was interrupted and is eligible for retry' }). $msg", 'Run "Deployment recovery" > Retry failed operations (or Resume); installers already downloaded are reused.')
+        $recovery = 'RetryFailed'
     } elseif ($eng -eq 'Skipped') { $v = @('Fail', 'BlockedByDependency', "Not installed: a dependency failed. $msg", 'Run "Deployment recovery" > Retry failed operations (it retries the dependency too).') }
     elseif ($outcome -eq 'UnattendedUnsupported') { $v = @('Warning', 'UnattendedUnsupported', "Not installed: it cannot be installed unattended. $msg", "Install $name by hand."); $sev = 'Warning' }
     elseif ($eng -eq 'RequiresInteraction' -or $outcome -eq 'ManualSetupRequired') { $v = @('Warning', 'ManualInstallationRequired', "Needs a person: $msg", "Install or finish $name by hand.") }
@@ -1468,6 +1473,7 @@ function Resolve-WdhAppVerdict {
                                              restart) or lies in the deployment user's profile, unreadable now
       InstallerSucceededVerificationFailed   the installer succeeded; the evidence was checked and none was found
       Missing / Failed / PackageUnavailable  not found; it failed, was not offered, or there is no result at all
+      NotAttempted                           application engine 1.8.0: left by the runtime limit (retryable, not a failure)
       UnattendedUnsupported                  it cannot be installed without a person
       ManualActionRequired                   no unattended installation, or the installer needs a person
       NotSelected                            deselected for this deployment (listed, never counted as missing)
@@ -1486,6 +1492,7 @@ function Get-WdhAppVerification {
         { $_ -in 'Missing', 'BlockedByDependency' } { return 'Missing' }
         'ManualInstallationRequired' { return 'ManualActionRequired' }
         'SkippedByUser' { return 'NotSelected' }
+        'NotAttemptedRuntimeLimit' { return 'NotAttempted' }
         'WaitingForUserContext' { return 'Deferred' }
         'WaitingForSignIn' { return 'InstallerSucceededVerificationPending' }
         default { return 'Pending' }
@@ -1577,7 +1584,7 @@ function Test-WdhApplications {
         $sev = $verdict.Severity; $recovery = $verdict.Recovery
         $status = $v[0]
         if ($status -eq 'Fail' -and -not $required) { $sev = 'Warning' }
-        Add-WdhFinding $C $fid 'applications' $name $status $sev $(if ([string] $it['kind'] -eq 'manual') { 'Installed (manual follow-up)' } elseif ($it['version']) { "Installed, version $($it['version'])" } else { 'Installed' }) $v[2] $method $evidence $v[3] -Required ($required -and [string] $it['kind'] -ne 'manual') -AutomaticRecovery ($status -eq 'Pending') -TechnicianRequired ($status -in 'Fail', 'Warning', 'Deferred') -RecoveryAction $(if ($status -eq 'Fail') { $recovery } else { '' }) | Out-Null
+        Add-WdhFinding $C $fid 'applications' $name $status $sev $(if ([string] $it['kind'] -eq 'manual') { 'Installed (manual follow-up)' } elseif ($it['version']) { "Installed, version $($it['version'])" } else { 'Installed' }) $v[2] $method $evidence $v[3] -Required ($required -and [string] $it['kind'] -ne 'manual') -AutomaticRecovery ($status -eq 'Pending') -TechnicianRequired ($status -in 'Fail', 'Warning', 'Deferred') -RecoveryAction $(if ($status -eq 'Fail' -or $v[1] -eq 'NotAttemptedRuntimeLimit') { $recovery } else { '' }) | Out-Null
         $note = $(if ($hit.found) { "Evidence found now: $(Format-WdhEvidence $hit.evidence)" }
                   elseif ($hit.userPending) { "No evidence yet; it cannot be read now: $($hit.userWhy)" }
                   elseif ($checked) { "No evidence found ($checked; names)" }

@@ -13,10 +13,13 @@ import {
   embeddedAppFiles,
   applicationAssets,
   applicationsActive,
+  DOWNLOAD_LIMITS,
+  recommendedApplicationRuntimeHours,
+  RUNTIME_PER_PACKAGE_MINUTES,
 } from '../../engine/applications';
 import { isKnownSource } from '../../engine/applications/ids';
 import { isBuiltinProfile, isSelectableProfile } from '../../engine/applications/builtin';
-import { allProfiles, expandProfile, resolveSelection } from '../../engine/applications/selection';
+import { allProfiles, expandProfile, installable, resolveSelection } from '../../engine/applications/selection';
 import { TASK_PATH } from '../../engine/windows-update';
 
 const on = (p: Profile) => p.applications.enabled;
@@ -177,10 +180,77 @@ export const settings: SettingDef[] = [
   },
   limit('packageTimeoutMinutes', 'Timeout per installation in minutes', 'A WinGet call that takes longer is stopped and counted as a failed attempt.'),
   limit('networkWaitMinutes', 'Network wait per start in minutes', 'Without a connection the engine tries again at the next sign-in and every hour.'),
-  limit('maxRuntimeHours', 'Maximum installation time in hours', 'Counted from the first installation; afterwards the stage ends as Failed.'),
+  limit(
+    'maxRuntimeHours',
+    'Application runtime limit in hours',
+    `Active work only: downloading, installing, verifying and retry pauses, counted from the first package. Waiting for Windows Update, the network or another installation, and restarts, do not count, and the clock survives restarts. Packages left when it is used up are reported as not attempted (retryable with the recovery tool), never as failed. Recommended: about ${RUNTIME_PER_PACKAGE_MINUTES} min per package plus 1 h.`,
+  ),
   limit('waitForUpdatesHours', 'Maximum wait for Windows Update in hours', 'If Windows Update is still not finished after this, applications are installed anyway.'),
   limit('rebootWarningSeconds', 'Restart warning in seconds', 'Time between the on-screen warning and the restart.'),
+  // Engine 1.8.0: download-first installation.
+  {
+    path: 'applications.downloadFirst.enabled',
+    section: 'applications',
+    label: 'Download installers first',
+    control: 'checkbox',
+    description:
+      'WinGet packages are downloaded ahead with "winget download" (WinGet verifies each installer\'s SHA-256; the engine checks it again before use), several at a time, while installations still run one at a time with "winget install". Microsoft Store packages and packages that need a person are not downloaded ahead. The hash check is never bypassed.',
+    applicability: `${APPLIES}; WinGet 1.8 or later`,
+    stages: ['firstLogon'],
+    mapping: 'applications-config.json › downloadFirst.enabled',
+    advanced: true,
+    visibleWhen: on,
+    verification: 'unverified',
+  },
+  {
+    path: 'applications.downloadFirst.prefetchDuringUpdates',
+    section: 'applications',
+    label: 'Download while Windows Update runs',
+    control: 'checkbox',
+    description: 'Downloads (never installs) while the Windows Update stage is still working, so installation can start from the cache as soon as it finishes.',
+    applicability: APPLIES,
+    stages: ['firstLogon'],
+    mapping: 'applications-config.json › downloadFirst.prefetchDuringUpdates',
+    advanced: true,
+    visibleWhen: (p) => on(p) && p.applications.downloadFirst.enabled,
+    verification: 'unverified',
+  },
+  {
+    path: 'applications.downloadFirst.installFromCache',
+    section: 'applications',
+    label: 'Install with the verified download',
+    control: 'checkbox',
+    description:
+      'Hands each verified download to "winget install", which reuses an installer downloaded separately after checking its SHA-256 again and installs it exactly as it installs anything (its own silent switches, MSI handling, dependencies and exit codes). The engine never runs an installer itself. If the source has moved on to another version, WinGet simply downloads again. Off: winget install downloads every installer again.',
+    applicability: APPLIES,
+    stages: ['firstLogon'],
+    mapping: 'applications-config.json › downloadFirst.installFromCache',
+    advanced: true,
+    visibleWhen: (p) => on(p) && p.applications.downloadFirst.enabled,
+    verification: 'unverified',
+  },
+  downloadLimit('concurrentDownloads', 'Downloads at the same time', 'Installations always run one at a time.'),
+  downloadLimit('maxCacheGB', 'Download cache size in GB', 'When the cache is full, the next downloads wait until installed packages have left it (the selection is processed in batches).'),
+  downloadLimit('reserveFreeGB', 'Free space kept on the system drive in GB', 'Downloads pause while less than this is free.'),
+  downloadLimit('downloadTimeoutMinutes', 'Time limit per download in minutes', 'A download that takes longer is stopped; the package installs with winget install instead.'),
 ];
+
+function downloadLimit(path: keyof typeof DOWNLOAD_LIMITS, label: string, description: string): SettingDef {
+  const [min, max] = DOWNLOAD_LIMITS[path];
+  return {
+    path: `applications.downloadFirst.${path}`,
+    section: 'applications',
+    label: `${label} (${min}-${max})`,
+    control: 'number',
+    description,
+    applicability: APPLIES,
+    stages: ['firstLogon'],
+    mapping: `applications-config.json › downloadFirst.${path}`,
+    advanced: true,
+    visibleWhen: (p) => on(p) && p.applications.downloadFirst.enabled,
+    verification: 'unverified',
+  };
+}
 
 export function validate(p: Profile, issues: Issue[]): void {
   const a = p.applications;
@@ -211,8 +281,18 @@ export function validate(p: Profile, issues: Issue[]): void {
     const v = a[key];
     if (v < min || v > max) err(`applications.${key}`, `Must be between ${min} and ${max}.`);
   }
+  for (const [key, [min, max]] of Object.entries(DOWNLOAD_LIMITS) as [keyof typeof DOWNLOAD_LIMITS, readonly [number, number]][]) {
+    const v = a.downloadFirst[key];
+    if (v < min || v > max) err(`applications.downloadFirst.${key}`, `Must be between ${min} and ${max}.`);
+  }
 
   const r = resolveSelection(sel);
+  // Engine 1.8.0: a runtime limit below the recommendation for this selection leaves packages not attempted.
+  const queued = installable(r).length;
+  const recommended = recommendedApplicationRuntimeHours(queued);
+  if (queued > 0 && a.maxRuntimeHours < recommended) {
+    warn('applications.maxRuntimeHours', `${queued} applications are selected; ${recommended} h of active installation time is recommended (about ${RUNTIME_PER_PACKAGE_MINUTES} min each plus 1 h). With ${a.maxRuntimeHours} h, the applications left when the limit is reached are reported as not attempted and can be finished with the recovery tool.`);
+  }
   for (const x of r.packages.filter((x) => x.resolution === 'unresolved')) {
     // Removed from the automated catalog: the notice below warns; the deployment still generates
     // (the app stays in the profile for reference and is never installed).

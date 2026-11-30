@@ -82,6 +82,20 @@ function Format-WddStatus {
     if ($State -and $State.message) { $l.Add("                 $($State.message)") }
     if ($State) { $l.Add("Started (UTC)  : $($State.initializedUtc)   deadline: $($State.deadlineUtc)") }
     $l.Add("Current stage  : $(if ($s.currentStage) { $s.currentStage } else { '-' })")
+    # Orchestrator 1.4.0: what is happening now (the same lines as the LAN monitor), timestamped, with
+    # how long the current phase has lasted. Windows Update and downloads running together get a line each.
+    $now = @(Get-WddActivityLines $s $State)
+    if ($now.Count) {
+        $l.Add('')
+        $l.Add('NOW')
+        $tag = @{ working = '>>'; waiting = '..'; stalled = '!! STALLED'; attention = '!!'; done = 'OK' }
+        foreach ($a in $now) {
+            $t = ConvertTo-WddDate $a.atUtc
+            $for = $(if ($a.sinceUtc -and $a.kind -ne 'done' -and (ConvertTo-WddDate $a.sinceUtc)) { " (for $([int] ((Get-WddNow) - (ConvertTo-WddDate $a.sinceUtc)).TotalMinutes) min)" } else { '' })
+            $l.Add(('  {0}  {1,-2} {2}{3}' -f $(if ($t) { $t.ToLocalTime().ToString('HH:mm:ss') } else { '        ' }), $tag[[string] $a.kind], $a.text, $for))
+        }
+        $l.Add('')
+    }
     $l.Add("Last activity  : $(if ($s.Contains('lastActivityUtc') -and $s.lastActivityUtc) { "$(Format-WddAge $s.lastActivityUtc) ($($s.lastActivityUtc))" } else { 'none reported yet' })")
     # Orchestrator 1.3.0: the restart Windows needs, and whether the SYSTEM monitor still runs.
     $rv = $(if ($s.Contains('restart')) { $s.restart } else { $null })
@@ -112,8 +126,20 @@ function Format-WddStatus {
             # Application engine 1.7.0: the groups add up to the number of applications.
             if ($st.Contains('counts') -and $st.counts.Contains('breakdown') -and $st.counts['breakdown'] -is [System.Collections.IDictionary]) {
                 $b = $st.counts['breakdown']
-                $parts = @(foreach ($k in @(@('installed', 'verified'), @('installing', 'installing'), @('pending', 'pending'), @('waitingDependency', 'waiting for another stage'), @('pendingRestart', 'after a restart'), @('unverified', 'not verified yet'), @('skipped', 'skipped'), @('failed', 'failed'), @('needsPerson', 'need a person'))) { if ($b.Contains($k[0]) -and [int] $b[$k[0]]) { "$([int] $b[$k[0]]) $($k[1])" } })
+                $parts = @(foreach ($k in @(@('installed', 'verified'), @('installing', 'installing'), @('pending', 'pending'), @('waitingDependency', 'waiting for another stage'), @('pendingRestart', 'after a restart'), @('unverified', 'not verified yet'), @('skipped', 'skipped'), @('failed', 'failed'), @('needsPerson', 'need a person'), @('notAttempted', 'not attempted (runtime limit)'))) { if ($b.Contains($k[0]) -and [int] $b[$k[0]]) { "$([int] $b[$k[0]]) $($k[1])" } })
                 if ($parts.Count) { $l.Add("  $($parts -join ', ')") }
+            }
+            # Application engine 1.8.0: downloads apart from installations, and the runtime budget (active work only).
+            if ($st.Contains('counts') -and $st.counts.Contains('pipeline') -and $st.counts['pipeline'] -is [System.Collections.IDictionary]) {
+                $pl = $st.counts['pipeline']
+                if ([int] $pl['downloading'] -or [int] $pl['downloaded'] -or [int] $pl['fromCache']) {
+                    $l.Add("  downloads: $([int] $pl['downloading']) running, $([int] $pl['downloaded']) verified and waiting$(if ([int64] $pl['downloadedBytes']) { " ($([Math]::Round([int64] $pl['downloadedBytes'] / 1MB)) MB)" }); installed with the verified download $([int] $pl['fromCache']), downloaded by WinGet $([int] $pl['online'])")
+                }
+                if ([string] $pl['downloadBlocked']) { $l.Add("  downloads paused: $($pl['downloadBlocked'])") }
+            }
+            if ($st.Contains('counts') -and $st.counts.Contains('runtime') -and $st.counts['runtime'] -is [System.Collections.IDictionary] -and $st.counts['runtime']['limitMinutes']) {
+                $rt = $st.counts['runtime']
+                $l.Add("  runtime: $([Math]::Round([double] $rt['usedMinutes'])) of $([Math]::Round([double] $rt['limitMinutes'])) min of active work used$(if ($rt['deadlineReachedUtc']) { ' (limit reached: the rest is not attempted, retry it with the recovery tool)' })")
             }
         }
         if ($st.Contains('lastError') -and $st.lastError -and $st.state -ne 'Final') { $l.Add("  last problem ($(Format-WddAge $st.lastErrorUtc)): $($st.lastError)") }

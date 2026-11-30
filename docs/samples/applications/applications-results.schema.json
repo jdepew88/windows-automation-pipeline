@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://windows-deployment-builder.local/schemas/applications-result.v2.json",
   "title": "Windows Deployment Builder application stage result",
-  "description": "Written by ApplicationEngine.ps1 to C:\\ProgramData\\WindowsDeploymentBuilder\\Applications\\result.json when the stage reaches a final status. Every selected package appears in \"packages\" with a terminal status, or \"Pending\" when it was not attempted. Schema 2 (engine 1.2.0) adds each operation's lifecycle, failure class and attempt history, and \"outstanding\": the work the deployment recovery tool can retry or resume. Engine 1.6.0 adds package-aware verification (verification, verificationEvidence, verificationNote, outcome; only InstalledVerified is a success), the hash-mismatch record, re-verification and the Visual C++ runtime inventory; result.json is rewritten when a pending verification is checked again (next start, or -Mode Verify).",
+  "description": "Written by ApplicationEngine.ps1 to C:\\ProgramData\\WindowsDeploymentBuilder\\Applications\\result.json when the stage reaches a final status. Every selected package appears in \"packages\" with a terminal status, or \"Pending\" when it was not attempted. Schema 2 (engine 1.2.0) adds each operation's lifecycle, failure class and attempt history, and \"outstanding\": the work the deployment recovery tool can retry or resume. Engine 1.6.0 adds package-aware verification (verification, verificationEvidence, verificationNote, outcome; only InstalledVerified is a success), the hash-mismatch record, re-verification and the Visual C++ runtime inventory; result.json is rewritten when a pending verification is checked again (next start, or -Mode Verify). Engine 1.8.0 adds the runtime budget (active work only), the download/installation pipeline, NotAttempted (left by the runtime limit, never a failure) and each package's download and install method.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -170,6 +170,10 @@
         "verificationFailed": {
           "type": "integer",
           "minimum": 0
+        },
+        "notAttempted": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -226,6 +230,18 @@
           "minimum": 0
         },
         "needsPerson": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notAttempted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "downloading": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "downloaded": {
           "type": "integer",
           "minimum": 0
         }
@@ -325,6 +341,126 @@
               }
             }
           },
+          "installMethod": {
+            "enum": [
+              "cache",
+              "online"
+            ],
+            "description": "Engine 1.8.0: cache = winget install used the verified download; online = winget install downloaded the installer itself."
+          },
+          "deadlineState": {
+            "enum": [
+              "notStarted",
+              "downloaded",
+              "interrupted",
+              "retry"
+            ],
+            "description": "Engine 1.8.0: what the runtime limit found a NotAttempted package doing."
+          },
+          "timing": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "downloadSeconds",
+              "installSeconds"
+            ],
+            "properties": {
+              "downloadSeconds": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "installSeconds": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            }
+          },
+          "cacheFallback": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "atUtc",
+              "message"
+            ],
+            "properties": {
+              "atUtc": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          "download": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "plan",
+              "planReason",
+              "installerType",
+              "version",
+              "bytes",
+              "seconds",
+              "attempts",
+              "message"
+            ],
+            "properties": {
+              "status": {
+                "enum": [
+                  "",
+                  "Downloading",
+                  "Verified",
+                  "Failed",
+                  "NotApplicable",
+                  "Removed"
+                ]
+              },
+              "plan": {
+                "enum": [
+                  "",
+                  "cache",
+                  "online"
+                ]
+              },
+              "planReason": {
+                "type": "string"
+              },
+              "installerType": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "seconds": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "attempts": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
           "status": {
             "enum": [
               "Pending",
@@ -336,7 +472,8 @@
               "RequiresInteraction",
               "RequiresRestart",
               "Failed",
-              "Unavailable"
+              "Unavailable",
+              "NotAttempted"
             ]
           },
           "attempts": {
@@ -368,7 +505,8 @@
               "WaitingForReboot",
               "ManualActionRequired",
               "SkippedByUser",
-              "BlockedByDependency"
+              "BlockedByDependency",
+              "NotAttempted"
             ]
           },
           "failureClass": {
@@ -396,6 +534,7 @@
               "Unavailable",
               "Dependency",
               "Budget",
+              "Deadline",
               "Interrupted",
               "Verification"
             ]
@@ -503,7 +642,9 @@
               "UnattendedUnsupported",
               "Skipped",
               "RestartOrSignInRequired",
-              "ManualSetupRequired"
+              "ManualSetupRequired",
+              "NotAttemptedDeadline",
+              "InterruptedRetryable"
             ],
             "description": "Engine 1.6.0: only InstalledVerified is a success."
           }
@@ -556,7 +697,8 @@
               "RequiresInteraction",
               "RequiresRestart",
               "Failed",
-              "Unavailable"
+              "Unavailable",
+              "NotAttempted"
             ]
           },
           "attempts": {
@@ -588,7 +730,8 @@
               "WaitingForReboot",
               "ManualActionRequired",
               "SkippedByUser",
-              "BlockedByDependency"
+              "BlockedByDependency",
+              "NotAttempted"
             ]
           },
           "failureClass": {
@@ -616,6 +759,7 @@
               "Unavailable",
               "Dependency",
               "Budget",
+              "Deadline",
               "Interrupted",
               "Verification"
             ]
@@ -723,7 +867,9 @@
               "UnattendedUnsupported",
               "Skipped",
               "RestartOrSignInRequired",
-              "ManualSetupRequired"
+              "ManualSetupRequired",
+              "NotAttemptedDeadline",
+              "InterruptedRetryable"
             ],
             "description": "Engine 1.6.0: only InstalledVerified is a success."
           }
@@ -768,7 +914,8 @@
               "RequiresInteraction",
               "RequiresRestart",
               "Failed",
-              "Unavailable"
+              "Unavailable",
+              "NotAttempted"
             ]
           },
           "lifecycle": {
@@ -783,7 +930,8 @@
               "WaitingForReboot",
               "ManualActionRequired",
               "SkippedByUser",
-              "BlockedByDependency"
+              "BlockedByDependency",
+              "NotAttempted"
             ]
           },
           "failureClass": {
@@ -811,6 +959,7 @@
               "Unavailable",
               "Dependency",
               "Budget",
+              "Deadline",
               "Interrupted",
               "Verification"
             ]
@@ -929,7 +1078,8 @@
               "RequiresInteraction",
               "RequiresRestart",
               "Failed",
-              "Unavailable"
+              "Unavailable",
+              "NotAttempted"
             ]
           },
           "restoreOutcome": {
@@ -992,7 +1142,8 @@
               "WaitingForReboot",
               "ManualActionRequired",
               "SkippedByUser",
-              "BlockedByDependency"
+              "BlockedByDependency",
+              "NotAttempted"
             ]
           },
           "failureClass": {
@@ -1020,6 +1171,7 @@
               "Unavailable",
               "Dependency",
               "Budget",
+              "Deadline",
               "Interrupted",
               "Verification"
             ]
@@ -1153,6 +1305,212 @@
               "runtimeKey"
             ]
           }
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "description": "Engine 1.8.0: the application runtime budget in minutes. Only downloading, installing, verifying and retry pauses count; waiting and restarts are recorded separately. Kept across restarts.",
+      "additionalProperties": false,
+      "required": [
+        "startedUtc",
+        "usedMinutes",
+        "limitMinutes",
+        "remainingMinutes",
+        "phase",
+        "phasesMinutes",
+        "sessions",
+        "deadlineReachedUtc",
+        "migrated"
+      ],
+      "properties": {
+        "startedUtc": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usedMinutes": {
+          "type": "number",
+          "minimum": 0
+        },
+        "limitMinutes": {
+          "type": "number",
+          "minimum": 0
+        },
+        "remainingMinutes": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "phase": {
+          "enum": [
+            "",
+            "waiting",
+            "downloading",
+            "installing",
+            "verifying",
+            "retryWait",
+            "restarting"
+          ]
+        },
+        "phasesMinutes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "waiting",
+            "downloading",
+            "installing",
+            "verifying",
+            "retryWait",
+            "restarting"
+          ],
+          "properties": {
+            "waiting": {
+              "type": "number",
+              "minimum": 0
+            },
+            "downloading": {
+              "type": "number",
+              "minimum": 0
+            },
+            "installing": {
+              "type": "number",
+              "minimum": 0
+            },
+            "verifying": {
+              "type": "number",
+              "minimum": 0
+            },
+            "retryWait": {
+              "type": "number",
+              "minimum": 0
+            },
+            "restarting": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        "sessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deadlineReachedUtc": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "migrated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "timing": {
+      "type": "object",
+      "description": "Engine 1.8.0: measured stage timing (UTC times, minutes, seconds): downloads, installations, the wait for Windows Update and drivers, restart downtime, cache hits and misses, and outcome counts."
+    },
+    "pipeline": {
+      "type": "object",
+      "description": "Engine 1.8.0: download and installation progress, counted separately. remainingDownloadBytes stays null (WinGet reports no sizes before a download).",
+      "additionalProperties": false,
+      "required": [
+        "selected",
+        "alreadyInstalled",
+        "downloaded",
+        "downloading",
+        "installing",
+        "verified",
+        "pendingRestart",
+        "skipped",
+        "failed",
+        "needsPerson",
+        "notAttempted",
+        "interrupted",
+        "downloadedBytes",
+        "remainingDownloadBytes",
+        "online",
+        "fromCache",
+        "notDownloadedYet",
+        "downloadBlocked"
+      ],
+      "properties": {
+        "selected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "alreadyInstalled": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "downloaded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "downloading": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "installing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "verified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pendingRestart": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "needsPerson": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notAttempted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "interrupted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "downloadedBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "remainingDownloadBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "online": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fromCache": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notDownloadedYet": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "downloadBlocked": {
+          "type": "string"
         }
       }
     }

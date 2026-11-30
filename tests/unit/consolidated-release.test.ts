@@ -216,11 +216,13 @@ describe('Get Help and Get Started reach the existing cleanup engine', () => {
 
 describe('progress reporting and the profile round trip', () => {
   it('application engine 1.7.0 ships the breakdown and the heartbeat', () => {
-    expect(APP_ENGINE_VERSION).toBe('1.7.0');
+    expect(APP_ENGINE_VERSION).toBe('1.8.0');
     const engine = packageFiles(named()).find((f) => f.path.endsWith('ApplicationEngine.ps1'))!.content;
     expect(engine).toMatch(/function Get-WdaBreakdown/);
     expect(engine).toMatch(/function Update-WdaHeartbeat/);
-    expect(engine).toMatch(/while \(-not \$proc\.WaitForExit\(60000\)\)/);
+    // Engine 1.8.0: 5-second steps (the download pump runs between them); the heartbeat stays once a minute.
+    expect(engine).toMatch(/while \(-not \$proc\.WaitForExit\(5000\)\) \{\s+Invoke-WdaBackgroundWork/);
+    expect(engine).toMatch(/TotalSeconds -ge 60\) \{ Update-WdaHeartbeat/);
   });
 
   it('the monitor sees the device type only when it was chosen', () => {

@@ -74,6 +74,8 @@ export const APP_VERIFICATION_STATES = [
   'NotSelected',
   'Pending',
   'Deferred',
+  /** Application engine 1.8.0: left by the application runtime limit; not installed, not failed, retryable. */
+  'NotAttempted',
 ] as const;
 /** Kinds of installation evidence (the application engine 1.6.0 uses the same names in result.json). */
 export const APP_EVIDENCE_KINDS = ['winget', 'uninstall', 'appx', 'file', 'registry'] as const;

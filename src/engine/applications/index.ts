@@ -3,7 +3,7 @@ import bootstrapSource from './scripts/WinGetBootstrap.ps1?raw';
 import installerSource from './scripts/Install-ApplicationEngine.ps1?raw';
 import migrationSource from '../migration/scripts/WdbMigration.ps1?raw';
 import type { Profile } from '../schema/profile';
-import type { AdditionalItem } from '../schema/applications';
+import { DOWNLOAD_FIRST_DEFAULTS, type AdditionalItem, type DownloadFirst } from '../schema/applications';
 import { DATA_ROOT, RESULT_FILE as WU_RESULT_FILE, TASK_NAME as WU_TASK_NAME, TASK_PATH, type DeploymentAsset } from '../windows-update';
 import { allProfiles, installable, manualItems, resolveSelection, type PlannedPackage, type SelectionResult } from './selection';
 import { exportWinGetJson } from './winget-json';
@@ -20,7 +20,7 @@ import { DRIVER_STAGE } from '../drivers/contract';
  * native WinGet package list, which the engine reads at run time.
  */
 
-export const APP_ENGINE_VERSION = '1.7.0';
+export const APP_ENGINE_VERSION = '1.8.0';
 export const APP_STAGING_DIR = 'C:\\Windows\\Setup\\Scripts\\Applications';
 export const APP_ROOT = `${DATA_ROOT}\\Applications`;
 export const APP_TASK_NAME = 'Applications';
@@ -55,10 +55,32 @@ export const APP_LIMITS = {
   maxAttemptsPerPackage: [1, 5],
   packageTimeoutMinutes: [5, 180],
   networkWaitMinutes: [1, 60],
-  maxRuntimeHours: [1, 24],
+  // Engine 1.8.0: a budget of active work (downloading, installing, verifying, retry pauses), not wall-clock time.
+  maxRuntimeHours: [1, 48],
   waitForUpdatesHours: [1, 48],
   rebootWarningSeconds: [0, 600],
 } as const satisfies Record<string, readonly [number, number]>;
+
+/** Engine 1.8.0: limits of the download-first settings (the engine clamps to the same ranges). */
+export const DOWNLOAD_LIMITS = {
+  concurrentDownloads: [1, 6],
+  maxCacheGB: [1, 500],
+  reserveFreeGB: [2, 200],
+  downloadTimeoutMinutes: [5, 180],
+} as const satisfies Record<string, readonly [number, number]>;
+
+/**
+ * Engine 1.8.0: a recommended application runtime budget for a number of packages. Measured on a
+ * physical deployment: about 82 WinGet packages per 4 h of wall-clock time with online installs
+ * (≈ 2.9 min each, including waits that no longer count). Counted active time with download-first is
+ * lower; the recommendation keeps 2.5 min per package plus one hour of margin, rounded up, 2-48 h.
+ */
+export const RUNTIME_PER_PACKAGE_MINUTES = 2.5;
+export function recommendedApplicationRuntimeHours(packageCount: number): number {
+  const n = Math.max(0, Math.floor(packageCount));
+  const [min, max] = APP_LIMITS.maxRuntimeHours;
+  return Math.min(max, Math.max(Math.max(2, min), Math.ceil(1 + (n * RUNTIME_PER_PACKAGE_MINUTES) / 60)));
+}
 
 /** Arguments exactly as ApplicationEngine.ps1 (Get-WdaArguments) builds them. */
 export function wingetArguments(verb: 'install' | 'list' | 'show', p: { packageIdentifier: string; source: string; version?: string; scope?: string }): string[] {
@@ -145,6 +167,8 @@ export interface ApplicationsConfig {
   rebootWarningSeconds: number;
   /** Engine 1.2.0 (Phase 5); configurations without it get the same values from the engine. */
   retry: { automatic: boolean; continueAfterFailure: boolean; baseDelaySeconds: number; maxDelaySeconds: number; jitterRatio: number; maxNetworkDeferrals: number };
+  /** Engine 1.8.0: download-first installation; configurations without it get the same defaults from the engine. */
+  downloadFirst: DownloadFirst;
   packages: {
     key: string;
     packageIdentifier: string;
@@ -213,6 +237,7 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
     lockWaitMinutes: 60,
     rebootWarningSeconds: a.rebootWarningSeconds,
     retry: { automatic: a.recovery.automaticRetry, continueAfterFailure: a.recovery.continueAfterFailure, ...RETRY_TIMING },
+    downloadFirst: { ...DOWNLOAD_FIRST_DEFAULTS, ...a.downloadFirst },
     packages: installable(sel).map((x) => ({
       key: x.key,
       packageIdentifier: x.ref.packageIdentifier,
@@ -281,13 +306,19 @@ export function planPreview(p: Profile, sel: SelectionResult = resolveSelection(
     `Coordination:  ${a.coordination === 'updatesFirst' ? 'updates first' : a.coordination}${p.windowsUpdate.enabled ? ' - waits for the Windows Update stage to finish' : ' - Windows Update automation is off, so it does not wait'}`,
     `WinGet:        checked first; ${a.registerAppInstaller ? 'App Installer registration is attempted if needed' : 'no registration'}${a.onlineRepair ? ', then online repair (Microsoft.WinGet.Client)' : ''}`,
     `Restarts:      ${a.restartPolicy === 'whenRequired' ? `when a package requires one (at most ${a.maxReboots})` : 'never (packages that need one are reported RequiresRestart)'}`,
-    `Attempts:      ${a.recovery.automaticRetry ? `up to ${a.maxAttemptsPerPackage} per package for temporary failures (waits ${RETRY_TIMING.baseDelaySeconds} s, then doubling, at most ${RETRY_TIMING.maxDelaySeconds / 60} min)` : '1 per package (automatic retry off; use the recovery tool)'}, ${a.packageTimeoutMinutes} min timeout each, ${a.maxRuntimeHours} h in total`,
+    `Attempts:      ${a.recovery.automaticRetry ? `up to ${a.maxAttemptsPerPackage} per package for temporary failures (waits ${RETRY_TIMING.baseDelaySeconds} s, then doubling, at most ${RETRY_TIMING.maxDelaySeconds / 60} min)` : '1 per package (automatic retry off; use the recovery tool)'}, ${a.packageTimeoutMinutes} min timeout each`,
     `Failures:      permanent ones (hash, policy, not found, cancelled) are never retried automatically; ${a.recovery.continueAfterFailure ? 'other applications continue after a failure' : 'the queue stops after the first failure'}`,
-    '',
-    'For every package: "winget list" first (already installed = left unchanged), then:',
-    '',
   ];
   const queue = installable(sel);
+  const rec = recommendedApplicationRuntimeHours(queue.length);
+  const df = { ...DOWNLOAD_FIRST_DEFAULTS, ...a.downloadFirst };
+  lines.push(
+    `Runtime:       ${a.maxRuntimeHours} h of active work (downloading, installing, verifying, retry pauses), counted from the first package; waiting for Windows Update, the network or the install lock and restarts do not count. Recommended for ${queue.length} package(s): ${rec} h.${a.maxRuntimeHours < rec ? ' WARNING: the limit is below the recommendation; packages left at the limit are reported as not attempted (retryable with the recovery tool), never as failed.' : ''}`,
+    `Downloads:     ${df.enabled ? `download-first: up to ${df.concurrentDownloads} WinGet download(s) at once${df.prefetchDuringUpdates ? ' (already while Windows Update runs)' : ''}, cache at most ${df.maxCacheGB} GB keeping ${df.reserveFreeGB} GB free; ${df.installFromCache ? 'each verified download is handed to "winget install", which installs it exactly as it installs anything (WinGet checks the hash again)' : '"winget install" downloads again'}, one installation at a time. Microsoft Store packages and packages that need a person are not downloaded ahead.` : 'off: every package installs with winget install'}`,
+    '',
+    'For every package: already installed = left unchanged (one "winget export" for the whole queue, plus the package\'s own evidence), then:',
+    '',
+  );
   if (queue.length === 0) lines.push('  (no WinGet packages selected)');
   queue.forEach((x, i) => {
     lines.push(`${String(i + 1).padStart(3)}. ${x.displayName}  [${x.ref.source}: ${x.ref.packageIdentifier}]`);

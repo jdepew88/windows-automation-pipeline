@@ -6,10 +6,12 @@ Runs as:       the signed-in user, elevated (scheduled task \WindowsDeploymentBu
 Coordination:  updates first - waits for the Windows Update stage to finish
 WinGet:        checked first; App Installer registration is attempted if needed
 Restarts:      when a package requires one (at most 3)
-Attempts:      up to 3 per package for temporary failures (waits 60 s, then doubling, at most 15 min), 30 min timeout each, 4 h in total
+Attempts:      up to 3 per package for temporary failures (waits 60 s, then doubling, at most 15 min), 30 min timeout each
 Failures:      permanent ones (hash, policy, not found, cancelled) are never retried automatically; other applications continue after a failure
+Runtime:       4 h of active work (downloading, installing, verifying, retry pauses), counted from the first package; waiting for Windows Update, the network or the install lock and restarts do not count. Recommended for 13 package(s): 2 h.
+Downloads:     download-first: up to 3 WinGet download(s) at once (already while Windows Update runs), cache at most 20 GB keeping 15 GB free; each verified download is handed to "winget install", which installs it exactly as it installs anything (WinGet checks the hash again), one installation at a time. Microsoft Store packages and packages that need a person are not downloaded ahead.
 
-For every package: "winget list" first (already installed = left unchanged), then:
+For every package: already installed = left unchanged (one "winget export" for the whole queue, plus the package's own evidence), then:
 
   1. Google Chrome  [winget: Google.Chrome]
      winget install --id Google.Chrome --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity

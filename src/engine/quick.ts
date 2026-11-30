@@ -10,7 +10,7 @@ import { SETTINGS_BY_PATH } from '../features';
 import { BUILTIN_PROFILES, UNIVERSAL_PROFILES } from './applications/builtin';
 import { allProfiles, installable, resolveSelection, type SelectionResult } from './applications/selection';
 import { toggleProfile } from './applications/profiles';
-import { applicationsActive, isReviewed } from './applications';
+import { applicationsActive, isReviewed, recommendedApplicationRuntimeHours } from './applications';
 import { ongoingPolicyDeferred, resolveDrivers } from './windows-update';
 import { deploymentActive } from './deployment';
 import { HEALTH_SHORTCUT, healthActive } from './health';
@@ -491,6 +491,12 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
       // Phase 9: installers WinGet does not cover, so they are visible before deployment too.
       additional: p.additionalSoftware.items.map((i) => `${i.name || i.fileName || 'Unnamed installer'} (${i.execution === 'automatic' && isReviewed(i) ? 'installed from the supplied file' : 'manual follow-up'})`),
       // Phase 5: how failures are handled (configured in Advanced > Applications > Reliability & recovery).
+      // Engine 1.8.0: the runtime budget (active work only) against the recommendation for this selection, and download-first.
+      runtime: (() => {
+        const rec = recommendedApplicationRuntimeHours(queue.length);
+        const low = p.applications.maxRuntimeHours < rec;
+        return { text: `${p.applications.maxRuntimeHours} h of active installation time (recommended for ${queue.length} apps: ${rec} h)${p.applications.downloadFirst.enabled ? '; installers are downloaded and verified first, several at a time' : ''}`, warning: low ? `Below the recommendation: applications left when the limit is reached are reported as not attempted and can be finished with the recovery tool.` : null };
+      })(),
       recovery: `${p.applications.recovery.automaticRetry ? `Temporary failures retried automatically (up to ${p.applications.maxAttemptsPerPackage} attempts, growing wait); a lost connection pauses instead of failing` : 'No automatic retry (one attempt each)'}. ${p.applications.recovery.includeRecoveryTool ? 'Failed apps can be retried later with the "Deployment recovery" tool, without reinstalling Windows.' : 'No recovery tool in the package.'}`,
     },
     verification: {

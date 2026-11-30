@@ -970,6 +970,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['Added by dependency', a.dependencies.length ? a.dependencies.join(', ') : null],
             ['Additional Software', a.additional.length ? a.additional.join(', ') : null],
             ['Your changes', `${a.added} added · ${a.unticked} unticked`],
+            ['Runtime limit', a.enabled ? (a.runtime.warning ? h('span', {}, a.runtime.text, ' ', h('span', { class: 'warn-text' }, a.runtime.warning)) : a.runtime.text) : null],
             ['If something fails', a.enabled ? a.recovery : null],
             ['Conflicts', a.conflicts.length ? h('span', { class: 'err-text' }, a.conflicts.join(' ')) : null],
           ], [selectedAppsSummary(p.applications.selection, p.applications.enabled, sel, p.additionalSoftware.items)], 'review-apps'),
