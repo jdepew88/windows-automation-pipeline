@@ -241,7 +241,7 @@ function Format-WdrStatus {
         $l.Add('')
         $l.Add(('{0,-22} {1,-36} {2,-10} {3}' -f 'Lifecycle', 'Operation', 'Attempts', 'Message'))
         foreach ($o in $ops) { $l.Add(('{0,-22} {1,-36} {2,-10} {3}' -f $o.lifecycle, $o.operationId, "$($o.totalAttempts)", $o.message)) }
-        $retry = @($ops | Where-Object { $_.lifecycle -in 'FailedRetryable', 'BlockedByDependency', 'WaitingForNetwork' })
+        $retry = @($ops | Where-Object { $_.lifecycle -in 'FailedRetryable', 'BlockedByDependency', 'WaitingForNetwork', 'NotAttempted' })
         $perm = @($ops | Where-Object { $_.lifecycle -eq 'FailedPermanent' })
         $l.Add('')
         $l.Add("Retryable: $($retry.Count) (RetryFailed)   Permanent: $($perm.Count) (fix the cause, then Retry -Operation <id> -IncludePermanent)")
@@ -262,6 +262,8 @@ function Get-WdrPendingActions {
             'FailedRetryable' { $items += "$($o.name) [$($o.operationId)]: failed after automatic retries; run RetryFailed. $($o.message)" }
             'BlockedByDependency' { $items += "$($o.name) [$($o.operationId)]: blocked by a dependency; run RetryFailed. $($o.message)" }
             'WaitingForNetwork' { $items += "$($o.name): waiting for the network or its package source." }
+            # Application engine 1.8.0: left by the runtime limit; not a failure.
+            'NotAttempted' { $items += "$($o.name) [$($o.operationId)]: not attempted (application runtime limit reached); run Resume or RetryFailed. $($o.message)" }
         }
         if ($o.status -eq 'Succeeded' -and $o.detection -eq 'Unconfirmed') { $items += "$($o.name): WinGet reported success but could not confirm it; check that it is installed." }
     }

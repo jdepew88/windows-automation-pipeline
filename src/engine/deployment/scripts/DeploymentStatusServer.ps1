@@ -240,7 +240,7 @@ function Get-WddMonitorStatus {
             # Engine 1.7.0 result: the same groups as during the run.
             $src = $s.result['breakdown']
             $bd = [ordered]@{}
-            foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
+            foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'downloading', 'downloaded') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
         } elseif ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['counts'] -is [hashtable]) {
             # Older engines: derived from the result counts.
             $c = $s.result['counts']
@@ -258,11 +258,11 @@ function Get-WddMonitorStatus {
             $n = { param($k) [int] $(if ($c.ContainsKey($k) -and $null -ne $c[$k]) { $c[$k] } else { 0 }) }
             $bd = [ordered]@{ total = (& $n 'total'); installed = (& $n 'succeeded') + (& $n 'alreadyInstalled'); installing = 0; pending = (& $n 'pending'); waitingDependency = 0
                               pendingRestart = (& $n 'requiresRestart'); unverified = (& $n 'verificationPending') + (& $n 'verificationFailed'); skipped = (& $n 'skipped') + (& $n 'skippedByUser')
-                              failed = (& $n 'failed') + (& $n 'unavailable'); needsPerson = (& $n 'requiresInteraction') }
+                              failed = (& $n 'failed') + (& $n 'unavailable'); needsPerson = (& $n 'requiresInteraction'); notAttempted = (& $n 'notAttempted'); downloading = 0; downloaded = 0 }
         } elseif ($s.counts.Contains('breakdown') -and $s.counts['breakdown'] -is [hashtable]) {
             $src = $s.counts['breakdown']
             $bd = [ordered]@{}
-            foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
+            foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'downloading', 'downloaded') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
         }
         $a.breakdown = $bd
         $a.currentStartedUtc = $(if ($a.current -and $s.counts.Contains('currentStartedUtc')) { [string] $s.counts['currentStartedUtc'] } else { $null })
@@ -270,6 +270,24 @@ function Get-WddMonitorStatus {
         $a.heartbeatUtc = $(if ($s.counts.Contains('heartbeatUtc')) { [string] $s.counts['heartbeatUtc'] } else { $null })
         # WinGet does not report download progress to a redirected process: shown as unavailable.
         $a.progress = 'unavailable'; $a.percent = $null; $a.bytesPerSecond = $null
+        # Application engine 1.8.0: download and installation progress counted separately, and the
+        # runtime budget (active work only). Numbers only; the pause reason is fixed engine text.
+        $pl = $(if ($s.counts.Contains('pipeline') -and $s.counts['pipeline'] -is [hashtable]) { $s.counts['pipeline'] } else { $null })
+        $a.pipeline = $null
+        if ($pl) {
+            $a.pipeline = [ordered]@{}
+            foreach ($k in 'selected', 'alreadyInstalled', 'downloaded', 'downloading', 'installing', 'verified', 'pendingRestart', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'interrupted', 'local', 'online') { $a.pipeline[$k] = [int] $(if ($pl.ContainsKey($k) -and $null -ne $pl[$k]) { $pl[$k] } else { 0 }) }
+            $a.pipeline.downloadedBytes = [int64] $(if ($pl['downloadedBytes']) { $pl['downloadedBytes'] } else { 0 })
+            $a.pipeline.remainingDownloadBytes = $(if ($null -ne $pl['remainingDownloadBytes']) { [int64] $pl['remainingDownloadBytes'] } else { $null })
+            $a.pipeline.downloadBlocked = Protect-WddText ([string] $pl['downloadBlocked'])
+        }
+        $rt = $(if ($s.counts.Contains('runtime') -and $s.counts['runtime'] -is [hashtable]) { $s.counts['runtime'] } else { $null })
+        $a.runtime = $null
+        if ($rt) {
+            $num = { param($k) $(if ($null -ne $rt[$k]) { [double] $rt[$k] } else { $null }) }
+            $a.runtime = [ordered]@{ usedMinutes = (& $num 'usedMinutes'); limitMinutes = (& $num 'limitMinutes'); remainingMinutes = (& $num 'remainingMinutes'); phase = [string] $rt['phase']; deadlineReached = [bool] $rt['deadlineReachedUtc'] }
+        }
+        $a.notAttempted = $(if ($s.counts.Contains('notAttempted')) { [int] $s.counts['notAttempted'] } else { 0 })
         $m.applications = $a
     }
     $drvReport = Read-WddJson (Join-Path $Paths.Root 'reports\drivers.json')
@@ -616,9 +634,21 @@ $script:DashboardJs = @'
       if (b) {
         kv(ap, [['Selected', a.selected], ['Installed (verified)', b.installed], ['Installing', b.installing], ['Pending', b.pending], ['Waiting for another stage', b.waitingDependency],
                 ['After a restart', b.pendingRestart], ['Installed, not verified yet', b.unverified], ['Skipped', b.skipped], ['Failed', b.failed], ['Need a person', b.needsPerson],
+                ['Not attempted (runtime limit)', b.notAttempted ? b.notAttempted : ''],
                 ['Engine last checked in', a.heartbeatUtc ? when(a.heartbeatUtc) : '']]);
       } else {
         kv(ap, [['Selected', a.selected], ['Installed', a.installed], ['Remaining', a.remaining], ['Failed', a.failed], ['Need a person', a.needsPerson]]);
+      }
+      var pl = a.pipeline;
+      if (pl && (pl.downloaded || pl.downloading || pl.local || pl.online)) {
+        kv(ap, [['Downloads', pl.downloading + ' running, ' + pl.downloaded + ' verified and waiting' + (pl.downloadedBytes ? ' (' + (pl.downloadedBytes / 1048576).toFixed(0) + ' MB)' : '')],
+                ['Remaining download size', pl.remainingDownloadBytes === null ? 'unknown (WinGet reports sizes only while downloading)' : (pl.remainingDownloadBytes / 1048576).toFixed(0) + ' MB'],
+                ['Installed from the download / online', pl.local + ' / ' + pl.online],
+                ['Downloads paused', pl.downloadBlocked || '']]);
+      }
+      var rt = a.runtime;
+      if (rt && rt.limitMinutes) {
+        kv(ap, [['Runtime used', Math.round(rt.usedMinutes) + ' of ' + Math.round(rt.limitMinutes) + ' min of active work' + (rt.deadlineReached ? ' - limit reached' : '')]]);
       }
       if (a.lastError) { text(ap, a.lastError, 'error'); }
     } else { text(ap, 'Not part of this deployment.'); }

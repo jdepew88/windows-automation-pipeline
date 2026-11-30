@@ -246,7 +246,7 @@ describe('deployment assets and contracts', () => {
   it('publishes a results schema consistent with the status vocabulary', () => {
     expect(RESULTS_JSON_SCHEMA.properties.status.enum).toEqual([...FINAL_STATUSES]);
     expect(RESULTS_JSON_SCHEMA.properties.packages.items.properties.status.enum).toEqual([...PACKAGE_STATUSES]);
-    expect(PACKAGE_STATUSES).toEqual(['Pending', 'Installing', 'Succeeded', 'AlreadyInstalled', 'Skipped', 'SkippedByUser', 'RequiresInteraction', 'RequiresRestart', 'Failed', 'Unavailable']);
+    expect(PACKAGE_STATUSES).toEqual(['Pending', 'Installing', 'Succeeded', 'AlreadyInstalled', 'Skipped', 'SkippedByUser', 'RequiresInteraction', 'RequiresRestart', 'Failed', 'Unavailable', 'NotAttempted']);
   });
 
   it('describes stages, order, locks and the driver stage in orchestration.json', () => {
@@ -328,7 +328,7 @@ describe('validation', () => {
     ['maxAttemptsPerPackage', 0],
     ['packageTimeoutMinutes', 4],
     ['networkWaitMinutes', 61],
-    ['maxRuntimeHours', 25],
+    ['maxRuntimeHours', 49],
     ['waitForUpdatesHours', 0],
     ['rebootWarningSeconds', 601],
   ] as const)('rejects %s = %d', (key, value) => {

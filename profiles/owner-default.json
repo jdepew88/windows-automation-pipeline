@@ -124,6 +124,15 @@
       "automaticRetry": true,
       "continueAfterFailure": true,
       "includeRecoveryTool": true
+    },
+    "downloadFirst": {
+      "enabled": true,
+      "prefetchDuringUpdates": true,
+      "localInstall": true,
+      "concurrentDownloads": 3,
+      "maxCacheGB": 20,
+      "reserveFreeGB": 15,
+      "downloadTimeoutMinutes": 30
     }
   },
   "additionalSoftware": {

@@ -112,8 +112,20 @@ function Format-WddStatus {
             # Application engine 1.7.0: the groups add up to the number of applications.
             if ($st.Contains('counts') -and $st.counts.Contains('breakdown') -and $st.counts['breakdown'] -is [System.Collections.IDictionary]) {
                 $b = $st.counts['breakdown']
-                $parts = @(foreach ($k in @(@('installed', 'verified'), @('installing', 'installing'), @('pending', 'pending'), @('waitingDependency', 'waiting for another stage'), @('pendingRestart', 'after a restart'), @('unverified', 'not verified yet'), @('skipped', 'skipped'), @('failed', 'failed'), @('needsPerson', 'need a person'))) { if ($b.Contains($k[0]) -and [int] $b[$k[0]]) { "$([int] $b[$k[0]]) $($k[1])" } })
+                $parts = @(foreach ($k in @(@('installed', 'verified'), @('installing', 'installing'), @('pending', 'pending'), @('waitingDependency', 'waiting for another stage'), @('pendingRestart', 'after a restart'), @('unverified', 'not verified yet'), @('skipped', 'skipped'), @('failed', 'failed'), @('needsPerson', 'need a person'), @('notAttempted', 'not attempted (runtime limit)'))) { if ($b.Contains($k[0]) -and [int] $b[$k[0]]) { "$([int] $b[$k[0]]) $($k[1])" } })
                 if ($parts.Count) { $l.Add("  $($parts -join ', ')") }
+            }
+            # Application engine 1.8.0: downloads apart from installations, and the runtime budget (active work only).
+            if ($st.Contains('counts') -and $st.counts.Contains('pipeline') -and $st.counts['pipeline'] -is [System.Collections.IDictionary]) {
+                $pl = $st.counts['pipeline']
+                if ([int] $pl['downloading'] -or [int] $pl['downloaded'] -or [int] $pl['local']) {
+                    $l.Add("  downloads: $([int] $pl['downloading']) running, $([int] $pl['downloaded']) verified and waiting$(if ([int64] $pl['downloadedBytes']) { " ($([Math]::Round([int64] $pl['downloadedBytes'] / 1MB)) MB)" }); installed from the download $([int] $pl['local']), online $([int] $pl['online'])")
+                }
+                if ([string] $pl['downloadBlocked']) { $l.Add("  downloads paused: $($pl['downloadBlocked'])") }
+            }
+            if ($st.Contains('counts') -and $st.counts.Contains('runtime') -and $st.counts['runtime'] -is [System.Collections.IDictionary] -and $st.counts['runtime']['limitMinutes']) {
+                $rt = $st.counts['runtime']
+                $l.Add("  runtime: $([Math]::Round([double] $rt['usedMinutes'])) of $([Math]::Round([double] $rt['limitMinutes'])) min of active work used$(if ($rt['deadlineReachedUtc']) { ' (limit reached: the rest is not attempted, retry it with the recovery tool)' })")
             }
         }
         if ($st.Contains('lastError') -and $st.lastError -and $st.state -ne 'Final') { $l.Add("  last problem ($(Format-WddAge $st.lastErrorUtc)): $($st.lastError)") }

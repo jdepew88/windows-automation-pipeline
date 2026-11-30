@@ -555,7 +555,7 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
         h('li', {}, 'On the PC, run ', h('code', {}, 'ApplicationEngine.ps1 -Mode Plan'), " (read-only) to see WinGet's state and what would be installed."),
         h('li', {}, h('code', {}, 'WinGetBootstrap.ps1 -Mode Check'), ' reports whether WinGet works for the signed-in user. WinGet does not work as SYSTEM.'),
         h('li', {}, 'Logs: ', h('code', {}, 'C:\\ProgramData\\WindowsDeploymentBuilder\\Applications\\logs'), ' (engine.log, and the WinGet output per package under packages\\).'),
-        h('li', {}, 'Results: ', h('code', {}, 'Applications\\result.json'), ' and ', h('code', {}, 'follow-up.txt'), ' list every app with its status: Succeeded, AlreadyInstalled, SkippedByUser, RequiresInteraction (manual action), Failed, Unavailable.'),
+        h('li', {}, 'Results: ', h('code', {}, 'Applications\\result.json'), ' and ', h('code', {}, 'follow-up.txt'), ' list every app with its status: Succeeded, AlreadyInstalled, SkippedByUser, RequiresInteraction (manual action), Failed, Unavailable, NotAttempted (the runtime limit was reached first; not a failure, finished with the recovery tool).'),
       ),
     ),
   );

@@ -184,6 +184,20 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
       title: 'Limits',
       paths: ['applications.packageTimeoutMinutes', 'applications.networkWaitMinutes', 'applications.maxRuntimeHours'],
     },
+    {
+      title: 'Download-first installation',
+      description:
+        'Installers are downloaded and verified ahead, several at a time, and installed one at a time from the verified file. Faster on large selections; unsupported packages install with winget install as before.',
+      paths: [
+        'applications.downloadFirst.enabled',
+        'applications.downloadFirst.prefetchDuringUpdates',
+        'applications.downloadFirst.localInstall',
+        'applications.downloadFirst.concurrentDownloads',
+        'applications.downloadFirst.maxCacheGB',
+        'applications.downloadFirst.reserveFreeGB',
+        'applications.downloadFirst.downloadTimeoutMinutes',
+      ],
+    },
   ],
   office: [
     {

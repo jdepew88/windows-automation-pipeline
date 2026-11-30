@@ -1,0 +1,239 @@
+PackageIdentifier: Microsoft.VCRedist.2015+.x64
+PackageVersion: 14.52.37029.0
+Moniker: vcredistx64
+Icons:
+- IconUrl: https://cdn.winget.microsoft.com/icons/91cf20db246b2cbadb4b628f0dde138c5670be68479987b84b86f2d2023d7fae.ico
+  IconFileType: ico
+  IconResolution: custom
+  IconTheme: default
+  IconSha256: 91cf20db246b2cbadb4b628f0dde138c5670be68479987b84b86f2d2023d7fae
+Tags:
+- msvc
+- msvcp140.dll
+- vc
+- vc++
+- vcruntime140.dll
+- visual-c++
+PackageLocale: en-US
+Author: Microsoft Corporation
+Copyright: "\xA9 Microsoft Corporation"
+CopyrightUrl: https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks
+Description: The Microsoft Visual C++ v14 Redistributable Package (x64) installs runtime
+  components of Visual C++ Libraries required to run 64-bit applications developed
+  with Visual C++ 2015, 2017, 2019, 2022 and 2026 on a computer that does not have
+  Visual C++ 2015, 2017, 2019, 2022 and 2026 installed.
+ShortDescription: The Microsoft Visual C++ v14 Redistributable Package (x64).
+License: Proprietary (Freeware)
+LicenseUrl: https://www.microsoft.com/legal/terms-of-use
+PackageName: Microsoft Visual C++ v14 Redistributable (x64)
+PackageUrl: https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist
+PrivacyUrl: https://privacy.microsoft.com/privacystatement
+Publisher: Microsoft Corporation
+PublisherSupportUrl: https://support.microsoft.com/
+PublisherUrl: https://www.microsoft.com/
+Localization:
+- Tags:
+  - distribuovatelne-soucasti-visual-c++-14
+  - "distribuovateln\xE9-sou\u010D\xE1sti-visual-c++-14"
+  - distribuovatelnesoucastivisualc++-v14
+  - "distribuovateln\xE9sou\u010D\xE1stivisualc++-v14"
+  - microsoft-visual-c++-v14-redist
+  - microsoftvisualc++v14redistributable
+  - msvc
+  - msvcp140.dll
+  - vc++
+  - vcruntime140.dll
+  PackageLocale: cs-CZ
+  Description: "Distribuovateln\xE9 bal\xED\u010Dky jazyka Visual C++ nainstaluj\xED
+    sou\u010D\xE1sti modulu runtime pot\u0159ebn\xE9 ke spou\u0161t\u011Bn\xED aplikac\xED
+    v jazyce C++ vytvo\u0159en\xFDch v sad\u011B Visual Studio 14."
+  PackageName: "Distribuovateln\xE9 sou\u010D\xE1sti Visual C++ v14 (x64)"
+  PackageUrl: https://learn.microsoft.com/cs-cz/cpp/windows/latest-supported-vc-redist
+  PrivacyUrl: https://www.microsoft.com/cs-cz/privacy/privacystatement
+  PublisherSupportUrl: https://support.microsoft.com/cs-cz
+  PublisherUrl: https://www.microsoft.com/cs-cz
+- Tags:
+  - microsoft-visual-c++-v14-redist
+  - microsoftvisualc++v14redistributable
+  - msvc
+  - msvcp140.dll
+  - vc++
+  - vcruntime140.dll
+  - "visual-c++-v14-\u518D\u9812\u5E03\u53EF\u80FD\u30D1\u30C3\u30B1\u30FC\u30B8"
+  - "visualc++v14\u518D\u9812\u5E03\u53EF\u80FD\u30D1\u30C3\u30B1\u30FC\u30B8"
+  - "\u3094\u3043\u3057\u3085\u304A\u308B\u3057++\u30F4\u3043\u3044\u3061\u3057\u3055\u3044\u3075\u304B\u306E\u3046\u3071\u3063\u3051\u30FC\u3058"
+  - "\u30F4\u30A3\u30B7\u30E5\u30AA\u30EB\u30B7++\u30F4\u30A314\u30B5\u30A4\u30D5\u30AB\u30CE\u30A6\u30D1\u30C3\u30B1\u30FC\u30B8"
+  PackageLocale: ja-JP
+  Description: "Visual C++ \u518D\u9812\u5E03\u53EF\u80FD\u30D1\u30C3\u30B1\u30FC\u30B8\u306F\u3001Visual
+    Studio 2015 \u3092\u4F7F\u7528\u3057\u3066\u30D3\u30EB\u30C9\u3055\u308C\u308B
+    C++ \u30A2\u30D7\u30EA\u30B1\u30FC\u30B7\u30E7\u30F3\u3092\u5B9F\u884C\u3059\u308B\u305F\u3081\u306B\u5FC5\u8981\u306A\u30E9\u30F3\u30BF\u30A4\u30E0
+    \u30B3\u30F3\u30DD\u30FC\u30CD\u30F3\u30C8\u3092\u30A4\u30F3\u30B9\u30C8\u30FC\u30EB\u3057\u307E\u3059\u3002"
+  PackageName: "Visual C++ v14 \u518D\u9812\u5E03\u53EF\u80FD\u30D1\u30C3\u30B1\u30FC\u30B8
+    (x64)"
+  PackageUrl: https://learn.microsoft.com/ja-jp/cpp/windows/latest-supported-vc-redist
+  PrivacyUrl: https://www.microsoft.com/ja-jp/privacy/privacystatement
+  PublisherSupportUrl: https://support.microsoft.com/ja-jp
+  PublisherUrl: https://www.microsoft.com/ja-jp
+- Tags:
+  - microsoft-visual-c++-v14-redist
+  - microsoftvisualc++v14redistributable
+  - msvc
+  - msvcp140.dll
+  - vc++
+  - vcruntime140.dll
+  - "visual-c++-v14-\uC7AC\uBC30\uD3EC-\uAC00\uB2A5-\uD328\uD0A4\uC9C0"
+  - "visual-c++-v14-\uC7AC\uBC30\uD3EC-\u53EF\u80FD-\uD328\uD0A4\uC9C0"
+  - "visualc++v14\uC7AC\uBC30\uD3EC\uAC00\uB2A5\uD328\uD0A4\uC9C0"
+  - "visualc++v14\uC7AC\uBC30\uD3EC\u53EF\u80FD\uD328\uD0A4\uC9C0"
+  PackageLocale: ko-KR
+  Description: "Visual C++ \uC7AC\uBC30\uD3EC \uAC00\uB2A5 \uD328\uD0A4\uC9C0\uB294
+    Visual Studio 14\uB97C \uC0AC\uC6A9\uD558\uC5EC \uBE4C\uB4DC\uB41C C++ \uC751\uC6A9
+    \uD504\uB85C\uADF8\uB7A8\uC744 \uC2E4\uD589\uD558\uB294 \uB370 \uD544\uC694\uD55C
+    \uB7F0\uD0C0\uC784 \uAD6C\uC131 \uC694\uC18C\uB97C \uC124\uCE58\uD569\uB2C8\uB2E4."
+  ShortDescription: "Visual C++ \uC7AC\uBC30\uD3EC \uAC00\uB2A5 \uD328\uD0A4\uC9C0\uB294
+    Visual Studio 14\uB97C \uC0AC\uC6A9\uD558\uC5EC \uBE4C\uB4DC\uB41C C++ \uC751\uC6A9
+    \uD504\uB85C\uADF8\uB7A8\uC744 \uC2E4\uD589\uD558\uB294 \uB370 \uD544\uC694\uD55C
+    \uB7F0\uD0C0\uC784 \uAD6C\uC131 \uC694\uC18C\uB97C \uC124\uCE58\uD569\uB2C8\uB2E4."
+  PackageName: "Visual C++ v14 \uC7AC\uBC30\uD3EC \uAC00\uB2A5 \uD328\uD0A4\uC9C0
+    (x64)"
+  PackageUrl: https://learn.microsoft.com/ko-kr/cpp/windows/latest-supported-vc-redist
+  PrivacyUrl: https://www.microsoft.com/ko-kr/privacy/privacystatement
+  PublisherSupportUrl: https://support.microsoft.com/ko-kr
+  PublisherUrl: https://www.microsoft.com/ko-kr
+- Tags:
+  - microsoft-visual-c++-v14-redist
+  - microsoftvisualc++v14redistributable
+  - msvc
+  - msvcp140.dll
+  - "pacotes-redistribu\xEDveis-do-visual-c++"
+  - "pacotesredistribu\xEDveisdovisualc++-v14"
+  - vc++
+  - vcplusplus
+  - vcruntime140.dll
+  PackageLocale: pt-BR
+  Description: "Os Pacotes Redistribu\xEDveis do Visual C++ instalam componentes em
+    tempo de execu\xE7\xE3o que s\xE3o necess\xE1rios para executar aplicativos C++
+    compilados com o Visual Studio 14."
+  PackageName: "Pacotes Redistribu\xEDveis do Visual C++ v14 (x64)"
+  PackageUrl: https://learn.microsoft.com/pt-br/cpp/windows/latest-supported-vc-redist
+  PrivacyUrl: https://www.microsoft.com/pt-br/privacy/privacystatement
+  PublisherSupportUrl: https://support.microsoft.com/pt-br
+  PublisherUrl: https://www.microsoft.com/pt-br
+- Tags:
+  - microsoft-visual-c++-v14-redist
+  - microsoftvisualc++v14redistributable
+  - msvc
+  - msvcp140.dll
+  - vc++
+  - vcruntime140.dll
+  - visual-c++-v14-yeniden-dagitilabilir
+  - "visual-c++-v14-yeniden-da\u011F\u0131t\u0131labilir"
+  - visualc++v14yenidendagitilabilir
+  - "visualc++v14yenidenda\u011F\u0131t\u0131labilir"
+  PackageLocale: tr-TR
+  Description: "Visual C++ Yeniden Da\u011F\u0131t\u0131labilir Paketleri, Visual
+    Studio 14 kullan\u0131larak olu\u015Fturulan C++ uygulamalar\u0131n\u0131 \xE7al\u0131\u015Ft\u0131rmak
+    i\xE7in gereken \xE7al\u0131\u015Fma zaman\u0131 bile\u015Fenlerini y\xFCkler."
+  ShortDescription: "Visual C++ Yeniden Da\u011F\u0131t\u0131labilir Paketleri, Visual
+    Studio 14 kullan\u0131larak olu\u015Fturulan C++ uygulamalar\u0131n\u0131 \xE7al\u0131\u015Ft\u0131rmak
+    i\xE7in gereken \xE7al\u0131\u015Fma zaman\u0131 bile\u015Fenlerini y\xFCkler."
+  PackageName: "Visual C++ v14 Yeniden Da\u011F\u0131t\u0131labilir (x64)"
+  PackageUrl: https://learn.microsoft.com/tr-tr/cpp/windows/latest-supported-vc-redist
+  PrivacyUrl: https://www.microsoft.com/tr-tr/privacy/privacystatement
+  PublisherSupportUrl: https://support.microsoft.com/tr-tr
+  PublisherUrl: https://www.microsoft.com/tr-tr
+- Tags:
+  - msvc
+  - vc
+  - vc++
+  - visual-c++
+  PackageLocale: zh-CN
+  Description: "Microsoft Visual C++ v14 Redistributable Package (x64) \u5B89\u88C5
+    Visual C++ \u5E93\u6240\u9700\u7684\u8FD0\u884C\u65F6\u7EC4\u4EF6,\u4EE5\u4FBF\u5728\u672A\u5B89\u88C5
+    Visual C++ 2015\u30012017\u30012019\u30012022 \u548C 2026 \u7684\u8BA1\u7B97\u673A\u4E0A\u8FD0\u884C\u4F7F\u7528
+    Visual C++ 2015\u30012017\u30012019\u30012022 \u548C 2026 \u5F00\u53D1\u7684 64
+    \u4F4D\u5E94\u7528\u7A0B\u5E8F\u3002"
+  ShortDescription: The Microsoft Visual C++ v14 Redistributable Package (x64)
+  License: "\u4E13\u6709\u8F6F\u4EF6"
+  LicenseUrl: https://www.microsoft.com/zh-cn/legal/terms-of-use
+  PackageUrl: https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist
+  PrivacyUrl: https://privacy.microsoft.com/zh-CN/privacystatement
+  PublisherSupportUrl: https://support.microsoft.com/zh-CN
+  PublisherUrl: https://www.microsoft.com/zh-cn/
+- PackageLocale: zh-TW
+  Description: "Microsoft Visual C++ v14 Redistributable Package (x64) \u5B89\u88DD
+    Visual C++ \u5EAB\u6240\u9700\u7684\u904B\u884C\u6642\u7D44\u4EF6,\u4EE5\u4FBF\u5728\u672A\u5B89\u88DD
+    Visual C++ 2015\u30012017\u30012019\u30012022 \u548C 2026 \u7684\u8A08\u7B97\u6A5F\u4E0A\u904B\u884C\u4F7F\u7528
+    Visual C++ 2015\u30012017\u30012019\u30012022 \u548C 2026 \u958B\u767C\u7684 64
+    \u4F4D\u61C9\u7528\u7A0B\u5E8F\u3002"
+  ShortDescription: The Microsoft Visual C++ v14 Redistributable Package (x64).
+  License: "\u5C08\u6709\u8EDF\u4EF6"
+  LicenseUrl: https://www.microsoft.com/zh-tw/legal/terms-of-use
+  PackageUrl: https://learn.microsoft.com/zh-tw/cpp/windows/latest-supported-vc-redist
+  PrivacyUrl: https://privacy.microsoft.com/zh-TW/privacystatement
+  PublisherSupportUrl: https://support.microsoft.com/zh-TW
+  PublisherUrl: https://www.microsoft.com/zh-tw/
+Installers:
+- Architecture: x64
+  InstallerType: burn
+  InstallerSha256: 9c02c9ed120f671b900e6b9471d890e3b2414117a7e53f4ae2e855466fa2b7c9
+  InstallerUrl: https://download.visualstudio.microsoft.com/download/pr/78d061c5-9ef3-42ab-98ed-3309d1095dc4/9C02C9ED120F671B900E6B9471D890E3B2414117A7E53F4AE2E855466FA2B7C9/VC_redist.x64.exe
+  Scope: machine
+  ElevationRequirement: elevatesSelf
+  ReleaseDate: 2026-11-06
+  InstallerAbortsTerminal: false
+  InstallLocationRequired: false
+  RequireExplicitUpgrade: false
+  DisplayInstallWarnings: false
+  DownloadCommandProhibited: false
+  ArchiveBinariesDependOnPath: false
+  ProductCode: '{be2c4202-8de2-4274-95c7-ef71b2bfdcad}'
+  UpgradeBehavior: install
+  AppsAndFeaturesEntries:
+  - UpgradeCode: '{C146EF48-4D31-3C3D-A2C5-1E91AF8A0A9B}'
+  ExpectedReturnCodes:
+  - InstallerReturnCode: 87
+    ReturnResponse: invalidParameter
+  - InstallerReturnCode: 112
+    ReturnResponse: diskFull
+  - InstallerReturnCode: 1601
+    ReturnResponse: contactSupport
+  - InstallerReturnCode: 1602
+    ReturnResponse: cancelledByUser
+  - InstallerReturnCode: 1618
+    ReturnResponse: installInProgress
+  - InstallerReturnCode: 1623
+    ReturnResponse: systemNotSupported
+  - InstallerReturnCode: 1625
+    ReturnResponse: blockedByPolicy
+  - InstallerReturnCode: 1628
+    ReturnResponse: invalidParameter
+  - InstallerReturnCode: 1633
+    ReturnResponse: systemNotSupported
+  - InstallerReturnCode: 1638
+    ReturnResponse: alreadyInstalled
+  - InstallerReturnCode: 1639
+    ReturnResponse: invalidParameter
+  - InstallerReturnCode: 1640
+    ReturnResponse: blockedByPolicy
+  - InstallerReturnCode: 1641
+    ReturnResponse: rebootInitiated
+  - InstallerReturnCode: 1643
+    ReturnResponse: blockedByPolicy
+  - InstallerReturnCode: 1644
+    ReturnResponse: blockedByPolicy
+  - InstallerReturnCode: 1649
+    ReturnResponse: blockedByPolicy
+  - InstallerReturnCode: 1650
+    ReturnResponse: invalidParameter
+  - InstallerReturnCode: 1654
+    ReturnResponse: systemNotSupported
+  InstallerSwitches:
+    Silent: /quiet /norestart
+    SilentWithProgress: /passive /norestart
+    Log: /log "<LOGPATH>"
+    InstallLocation: TARGETDIR="<INSTALLPATH>"
+  InstallerSuccessCodes:
+  - 3010
+ManifestVersion: 1.28.0
+ManifestType: merged

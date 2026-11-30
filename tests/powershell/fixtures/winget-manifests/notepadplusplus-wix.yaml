@@ -1,0 +1,100 @@
+PackageIdentifier: Notepad++.Notepad++
+PackageVersion: 8.9.9.1
+Moniker: notepad++
+Documentations:
+- DocumentLabel: Wiki
+  DocumentUrl: https://github.com/notepad-plus-plus/notepad-plus-plus/wiki
+Icons:
+- IconUrl: https://cdn.winget.microsoft.com/icons/7f00c181277bddfe06f51e7712c713e24e29a167b20033c43829136cdadc655d.ico
+  IconFileType: ico
+  IconResolution: custom
+  IconTheme: default
+  IconSha256: 7f00c181277bddfe06f51e7712c713e24e29a167b20033c43829136cdadc655d
+Tags:
+- development
+- editor
+- foss
+- notepad
+- open-source
+- text
+- text-editor
+PackageLocale: en-US
+Author: Don Ho
+Copyright: Copyright (C)2026 Don HO <don.h@free.fr>.
+CopyrightUrl: https://raw.githubusercontent.com/notepad-plus-plus/notepad-plus-plus/master/LICENSE
+Description: "Notepad++ is a free (as in \u201Cfree speech\u201D and also as in \u201Cfree
+  beer\u201D) source code editor and Notepad replacement that supports several languages.\nRunning
+  in the MS Windows environment, its use is governed by GNU General Public License."
+ShortDescription: Notepad++ is a free source code editor that supports several languages.
+License: GPL-3.0-or-later
+LicenseUrl: https://github.com/notepad-plus-plus/notepad-plus-plus/blob/HEAD/LICENSE
+PackageName: Notepad++
+PackageUrl: https://notepad-plus-plus.org/
+Publisher: Notepad++ Team
+PublisherSupportUrl: https://notepad-plus-plus.org/online-help
+PublisherUrl: https://notepad-plus-plus.org/
+ReleaseNotesUrl: https://github.com/notepad-plus-plus/notepad-plus-plus/releases/tag/v8.9.9.1
+Installers:
+- Architecture: x64
+  InstallerType: wix
+  InstallerSha256: e3b0607a092ce2604fbdac027db2c94915995e8e568ebd226f8c5493c2f61a80
+  InstallerUrl: https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.9.1/npp.8.9.9.1.Installer.x64.msi
+  Scope: machine
+  ElevationRequirement: elevatesSelf
+  ReleaseDate: 2026-11-12
+  InstallerAbortsTerminal: false
+  InstallLocationRequired: false
+  RequireExplicitUpgrade: false
+  DisplayInstallWarnings: false
+  DownloadCommandProhibited: false
+  ArchiveBinariesDependOnPath: false
+  ProductCode: '{A23B657D-838B-4C9B-8F9D-386E50C1A76B}'
+  UpgradeBehavior: install
+  AppsAndFeaturesEntries:
+  - UpgradeCode: '{CDB13460-04DF-4708-A7FD-4CB4A0684605}'
+  ExpectedReturnCodes:
+  - InstallerReturnCode: 87
+    ReturnResponse: invalidParameter
+  - InstallerReturnCode: 112
+    ReturnResponse: diskFull
+  - InstallerReturnCode: 1601
+    ReturnResponse: contactSupport
+  - InstallerReturnCode: 1602
+    ReturnResponse: cancelledByUser
+  - InstallerReturnCode: 1618
+    ReturnResponse: installInProgress
+  - InstallerReturnCode: 1623
+    ReturnResponse: systemNotSupported
+  - InstallerReturnCode: 1625
+    ReturnResponse: blockedByPolicy
+  - InstallerReturnCode: 1628
+    ReturnResponse: invalidParameter
+  - InstallerReturnCode: 1633
+    ReturnResponse: systemNotSupported
+  - InstallerReturnCode: 1638
+    ReturnResponse: alreadyInstalled
+  - InstallerReturnCode: 1639
+    ReturnResponse: invalidParameter
+  - InstallerReturnCode: 1640
+    ReturnResponse: blockedByPolicy
+  - InstallerReturnCode: 1641
+    ReturnResponse: rebootInitiated
+  - InstallerReturnCode: 1643
+    ReturnResponse: blockedByPolicy
+  - InstallerReturnCode: 1644
+    ReturnResponse: blockedByPolicy
+  - InstallerReturnCode: 1649
+    ReturnResponse: blockedByPolicy
+  - InstallerReturnCode: 1650
+    ReturnResponse: invalidParameter
+  - InstallerReturnCode: 1654
+    ReturnResponse: systemNotSupported
+  - InstallerReturnCode: 3010
+    ReturnResponse: rebootRequiredToFinish
+  InstallerSwitches:
+    Silent: /quiet /norestart
+    SilentWithProgress: /passive /norestart
+    Log: /log "<LOGPATH>"
+    InstallLocation: INSTALLFOLDER="<INSTALLPATH>"
+ManifestVersion: 1.28.0
+ManifestType: merged

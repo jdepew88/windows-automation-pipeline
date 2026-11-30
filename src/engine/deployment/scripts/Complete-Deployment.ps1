@@ -181,6 +181,8 @@ function Get-WddAppVerification {
         'AlreadyInstalled' { return 'Verified' }
         { $_ -in 'Failed', 'Unavailable' } { return 'Failed' }
         { $_ -in 'RequiresInteraction', 'RequiresRestart', 'SkippedByUser', 'Skipped' } { return 'Deferred' }
+        # Application engine 1.8.0: left by the runtime limit (never a failure); the recovery tool finishes it.
+        'NotAttempted' { return 'Incomplete' }
     }
     return 'Incomplete'
 }
@@ -237,7 +239,10 @@ function New-WddReport {
                                   verification = $verification
                                   bootstrap = $(if ($r) { $r.bootstrap } else { $null }) }
         foreach ($p in @($pk | Where-Object { $_.verification -eq 'NotVerified' })) { $remaining += "Application $($p.name): reported installed, but WinGet does not find $($p.packageIdentifier); check it by hand." }
-        foreach ($p in $pk) { if ($p.status -in 'RequiresInteraction', 'RequiresRestart', 'Failed', 'Unavailable', 'Pending') { $remaining += "Application $($p.name) ($($p.source):$($p.packageIdentifier)): $($p.status). $($p.message)" } }
+        foreach ($p in $pk) { if ($p.status -in 'RequiresInteraction', 'RequiresRestart', 'Failed', 'Unavailable', 'Pending', 'NotAttempted') { $remaining += "Application $($p.name) ($($p.source):$($p.packageIdentifier)): $($p.status). $($p.message)" } }
+        # Application engine 1.8.0: not attempted because of the runtime limit: one line that says how to finish them.
+        $na = @($pk | Where-Object { $_.status -eq 'NotAttempted' })
+        if ($na.Count) { $remaining += "Applications not attempted ($($na.Count)): the application runtime limit was reached before their turn. None of them failed; finish them with the Deployment recovery tool (Resume or RetryFailed), which reuses installers already downloaded." }
         foreach ($a in $add) { if ($a.status -ne 'Succeeded') { $remaining += "Additional Software $($a.name): $($a.status). $($a.message)" } }
         if ($apps.state -ne 'Final') { $incomplete += "Applications ($($apps.state))" }
         elseif ($apps.status -eq 'Offline') { $incomplete += 'Applications (Offline)' }

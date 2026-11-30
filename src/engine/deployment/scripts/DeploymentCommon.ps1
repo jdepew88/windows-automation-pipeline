@@ -736,6 +736,9 @@ function Set-WddStageNarrative {
         # and a heartbeat every minute while it runs (evidence that the engine is alive and waiting).
         if ($Status.ContainsKey('breakdown') -and $Status['breakdown'] -is [hashtable]) { $O.counts['breakdown'] = $Status['breakdown'] }
         foreach ($k in 'currentStartedUtc', 'currentTimeoutUtc', 'heartbeatUtc', 'workerPid') { if ($Status.ContainsKey($k) -and $Status[$k]) { $O.counts[$k] = $Status[$k] } }
+        # Application engine 1.8.0: download and installation progress (separate), the runtime budget, and what the limit left.
+        foreach ($k in 'pipeline', 'runtime') { if ($Status.ContainsKey($k) -and $Status[$k] -is [hashtable]) { $O.counts[$k] = $Status[$k] } }
+        if ($Status.ContainsKey('notAttempted') -and $null -ne $Status['notAttempted']) { $O.counts['notAttempted'] = $Status['notAttempted'] }
         $hb = $(if ($Status.ContainsKey('heartbeatUtc')) { ConvertTo-WddDate $Status['heartbeatUtc'] } else { $null })
         $up = ConvertTo-WddDate $Status['updatedUtc']
         if ($hb -and (-not $up -or $hb -gt $up)) { $O.lastActivityUtc = $Status['heartbeatUtc'] }
@@ -747,6 +750,7 @@ function Set-WddStageNarrative {
             if ($O.result -is [hashtable]) {
                 foreach ($k in 'installed', 'failed', 'skipped', 'requiresInteraction') { if ($O.result.ContainsKey($k) -and $O.result[$k] -is [array]) { $O.counts[$k] = @($O.result[$k]).Count } }
                 if ($O.result.ContainsKey('counts') -and $O.result['counts'] -is [hashtable]) { foreach ($k in $O.result['counts'].Keys) { $O.counts[$k] = $O.result['counts'][$k] } }
+                foreach ($k in 'pipeline', 'runtime') { if ($O.result.ContainsKey($k) -and $O.result[$k] -is [hashtable]) { $O.counts[$k] = $O.result[$k] } }
             }
             return
         }
