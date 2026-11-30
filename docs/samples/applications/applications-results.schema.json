@@ -357,6 +357,30 @@
             ],
             "description": "Engine 1.8.0: what the runtime limit found a NotAttempted package doing."
           },
+          "timing": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "downloadSeconds",
+              "installSeconds"
+            ],
+            "properties": {
+              "downloadSeconds": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "installSeconds": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            }
+          },
           "cacheFallback": {
             "type": "object",
             "additionalProperties": false,
@@ -1384,6 +1408,10 @@
           "type": "boolean"
         }
       }
+    },
+    "timing": {
+      "type": "object",
+      "description": "Engine 1.8.0: measured stage timing (UTC times, minutes, seconds): downloads, installations, the wait for Windows Update and drivers, restart downtime, cache hits and misses, and outcome counts."
     },
     "pipeline": {
       "type": "object",

@@ -728,7 +728,7 @@ function Set-WddStageNarrative {
     $long = [int] $(if ($State -and $State['longOperationMinutes']) { $State['longOperationMinutes'] } else { [Math]::Max(240, $limit) })
     if ($Status -is [hashtable]) {
         $O.lastActivityUtc = $Status['updatedUtc']
-        foreach ($k in 'installed', 'failed', 'needsPerson', 'selected', 'done', 'total', 'attempt', 'maxAttempts', 'queued') { if ($Status.ContainsKey($k) -and $null -ne $Status[$k]) { $O.counts[$k] = $Status[$k] } }
+        foreach ($k in 'installed', 'failed', 'needsPerson', 'selected', 'done', 'total', 'attempt', 'maxAttempts', 'queued', 'discovered', 'attempted', 'installedDrivers', 'installedOptional', 'installedPreviews') { if ($Status.ContainsKey($k) -and $null -ne $Status[$k]) { $O.counts[$k] = $Status[$k] } }
         if ($Status.ContainsKey('current') -and $Status['current']) { $O.current = [string] $Status['current'] }
         if ($Status.ContainsKey('lastError') -and $Status['lastError']) { $O.lastError = [string] $Status['lastError']; $O.lastErrorUtc = $Status['lastErrorUtc'] }
         if ($Status.ContainsKey('lastFailure') -and $Status['lastFailure'] -is [hashtable]) { $O.lastError = [string] $Status['lastFailure']['message']; $O.lastErrorUtc = $Status['lastFailure']['atUtc'] }
@@ -794,6 +794,98 @@ function Set-WddStageNarrative {
             $O.activity = "$($O.activity) Windows is still installing updates, so this is not treated as stalled."
         }
     }
+}
+
+<#
+    Orchestrator 1.4.0: what is happening now, one line per activity, from the same snapshot the LAN
+    monitor shows (so both agree). Windows Update and application downloads that run at the same time
+    get a line each. Every line: kind (working | waiting | stalled | done | attention), the stage's
+    last activity time, how long the current phase has lasted (when the engine reports it) and text
+    such as "Windows Update - Installing ..." or "WinGet - 12 downloaded, 3 downloading, 40 not yet".
+#>
+function Get-WddActivityLines {
+    param($Snapshot, [hashtable] $State)
+    $lines = New-Object System.Collections.Generic.List[object]
+    $add = {
+        param([string] $Kind, [string] $Text, $AtUtc, $SinceUtc)
+        $lines.Add([ordered]@{ kind = $Kind; text = $Text; atUtc = $(if ($AtUtc) { [string] $AtUtc } else { $null }); sinceUtc = $(if ($SinceUtc) { [string] $SinceUtc } else { $null }) })
+    }
+    $kindOf = { param($St) switch ([string] $St.condition) { 'active' { 'working' } 'finished' { 'done' } 'blocked' { $(if ($St.stale) { 'stalled' } else { 'attention' }) } default { 'waiting' } } }
+    $num = { param($H, [string] $K) if ($H -is [System.Collections.IDictionary] -and $H.Contains($K) -and $null -ne $H[$K]) { [int] $H[$K] } else { 0 } }
+    if ($Snapshot.recovering) { & $add 'working' 'WDB - Resuming deployment after a restart (unfinished work is checked; nothing finished is repeated).' $null $null }
+    foreach ($st in @($Snapshot.stages)) {
+        if ($st -isnot [System.Collections.IDictionary] -or -not $st.enabled -or $st.id -in 'staging', 'finalization') { continue }
+        $eng = $(if ($st.engine -is [System.Collections.IDictionary]) { $st.engine } else { @{} })
+        $since = $eng['phaseSinceUtc']
+        $k = & $kindOf $st
+        $phase = [string] $st.status
+        $detail = [string] $st.detail
+        switch ([string] $st.id) {
+            'windowsUpdate' {
+                if ($st.state -eq 'Final') {
+                    $c = $(if ($st.result -is [System.Collections.IDictionary]) { $st.result['counts'] } else { $null })
+                    $lg = $(if ($st.result -is [System.Collections.IDictionary] -and $st.result['ledger'] -is [System.Collections.IDictionary]) { $st.result['ledger'] } else { $null })
+                    if ($lg) {
+                        $in = $lg['installed']
+                        & $add 'done' ("Windows Update - Completed: {0}. Discovered {1}; installed {2} ({3} drivers, {4} optional, {5} previews); superseded {6}; installed by Windows {7}; excluded by policy {8}; failed {9}; still applicable {10}." -f $st.status, (& $num $lg 'discovered'), (& $num $in 'total'), (& $num $in 'drivers'), (& $num $in 'optional'), (& $num $in 'previews'), (& $num $lg 'superseded'), (& $num $lg 'alreadySatisfied'), (& $num $lg 'excludedTotal'), ((& $num $lg 'failed') + (& $num $lg 'needsPerson')), (& $num $lg 'remaining')) $st.updatedUtc $null
+                    } else {
+                        & $add 'done' ("Windows Update - Completed: {0} ({1} installed, of which {2} drivers; {3} failed)." -f $st.status, (& $num $c 'installed'), (& $num $c 'installedDrivers'), (& $num $c 'failed')) $st.updatedUtc $null
+                    }
+                    break
+                }
+                $what = switch -Wildcard ($phase) {
+                    'Scanning' { 'Scanning' } 'CheckingReadiness' { 'Scanning (first search)' } 'Confirming' { 'Scanning (confirmation)' }
+                    'Downloading' { 'Downloading' } 'Installing' { 'Installing' } 'Verifying' { 'Verifying installed updates and devices' }
+                    'Rebooting' { 'Restarting Windows' } 'RebootDeferred' { 'Restart required (waits for the current installation)' }
+                    'ResettingComponents' { 'Repairing Windows Update components' } 'RefreshingSettings' { 'Asking Settings > Windows Update to check' }
+                    'Waiting*' { 'Waiting' } default { $(if ($phase) { $phase } else { 'Not started' }) }
+                }
+                $counts = $(if ($eng.Contains('discovered')) { " [discovered $(& $num $eng 'discovered'), installed $(& $num $eng 'installed'): $(& $num $eng 'installedDrivers') drivers, $(& $num $eng 'installedOptional') optional, $(& $num $eng 'installedPreviews') previews; failed $(& $num $eng 'failed')]" } else { '' })
+                $prefix = $(if ($phase -in 'Rebooting', 'RebootDeferred') { 'Windows' } else { 'Windows Update' })
+                & $add $k "$prefix - $what$(if ($detail -and $detail -ne $what) { ": $detail" })$counts" $st.lastActivityUtc $since
+            }
+            'applications' {
+                $pl = $(if ($eng['pipeline'] -is [System.Collections.IDictionary]) { $eng['pipeline'] } elseif ($st.result -is [System.Collections.IDictionary] -and $st.result['pipeline'] -is [System.Collections.IDictionary]) { $st.result['pipeline'] } else { $null })
+                if ($st.state -eq 'Final') {
+                    $c = $(if ($st.result -is [System.Collections.IDictionary]) { $st.result['counts'] } else { $null })
+                    $t = $(if ($st.result -is [System.Collections.IDictionary]) { $st.result['timing'] } else { $null })
+                    & $add 'done' ("WinGet - Completed: {0} ({1} verified, {2} need a person, {3} not attempted, {4} failed{5})." -f $st.status, ((& $num $c 'succeeded') + (& $num $c 'alreadyInstalled')), (& $num $c 'requiresInteraction'), (& $num $c 'notAttempted'), ((& $num $c 'failed') + (& $num $c 'unavailable')), $(if ($t -is [System.Collections.IDictionary] -and $null -ne $t['totalMinutes']) { "; $($t['totalMinutes']) min in total" } else { '' })) $st.updatedUtc $null
+                    break
+                }
+                $total = $(if ($null -ne $st.total) { [int] $st.total } else { & $num $eng 'selected' })
+                $done = $(if ($null -ne $st.done) { [int] $st.done } else { 0 })
+                $rtPhase = $(if ($eng['runtime'] -is [System.Collections.IDictionary]) { [string] $eng['runtime']['phase'] } else { '' })
+                if ($phase -eq 'Installing' -and $detail -like 'Downloading *') { & $add $k "WinGet - Waiting for the download of $($detail.Substring(12)) (application $($done + 1) of $total)" $st.lastActivityUtc $since }
+                elseif ($phase -eq 'Installing' -and $detail) { & $add $k "WinGet - $(if ($rtPhase -eq 'verifying') { 'Verifying installation of' } else { 'Installing' }) application $($done + 1) of ${total}: $detail" $st.lastActivityUtc $(if ($eng['currentStartedUtc']) { $eng['currentStartedUtc'] } else { $since }) }
+                elseif ($phase -eq 'WaitingForUpdates') { & $add 'waiting' 'WinGet - Waiting for Windows Update (and drivers) to finish before installing; downloads continue.' $st.lastActivityUtc $since }
+                elseif ($phase -eq 'Preparing') { & $add $k "WinGet - Preparing: $detail" $st.lastActivityUtc $since }
+                elseif ($phase) { & $add $k "WinGet - $(if ($st.activity) { $st.activity } else { $phase })" $st.lastActivityUtc $since }
+                else { & $add 'waiting' "WinGet - $(if ($st.activity) { $st.activity } else { 'Not started' })" $st.lastActivityUtc $null }
+                if ($pl -and ((& $num $pl 'downloading') -or (& $num $pl 'downloaded') -or (& $num $pl 'fromCache'))) {
+                    $notYet = [Math]::Max(0, (& $num $eng['breakdown'] 'pending') - (& $num $pl 'downloaded') - (& $num $pl 'downloading'))
+                    & $add $(if (& $num $pl 'downloading') { 'working' } else { 'waiting' }) ("WinGet - Downloads: {0} downloaded and verified, {1} downloading, {2} not downloaded yet{3}{4}" -f (& $num $pl 'downloaded'), (& $num $pl 'downloading'), $notYet, $(if ($pl['downloadBlocked']) { " (paused: $($pl['downloadBlocked']))" } else { '' }), $(if (& $num $pl 'fromCache') { "; $(& $num $pl 'fromCache') installed with their download" } else { '' })) $st.lastActivityUtc $null
+                }
+            }
+            'office' {
+                $what = switch -Wildcard ($phase) { 'WaitingForApplications' { 'Waiting for application installation' } 'WaitingForUpdates' { 'Waiting for Windows Update' } 'Preparing' { 'Installing' } 'Installing' { 'Installing' } 'Downloading' { 'Installing (downloading)' } 'Verifying' { 'Verifying' } default { $(if ($phase) { $phase } else { 'Not started' }) } }
+                if ($st.state -eq 'Final') { & $add 'done' "Office - Completed: $($st.status)" $st.updatedUtc $null } else { & $add $k "Office - $what$(if ($detail -and $detail -ne $what) { ": $detail" })" $st.lastActivityUtc $since }
+            }
+            default {
+                if ($st.state -eq 'Final') { & $add 'done' "$($st.name) - Completed: $($st.status)" $st.updatedUtc $null } else { & $add $k "$($st.name) - $(if ($st.activity) { $st.activity } else { $phase })" $st.lastActivityUtc $since }
+            }
+        }
+    }
+    $rv = $Snapshot['restart']
+    if ($rv -is [System.Collections.IDictionary] -and [string] $rv['status'] -in 'Announced', 'Restarting', 'Blocked') { & $add $(if ($rv['status'] -eq 'Blocked') { 'attention' } else { 'working' }) "Windows - Restart required: $($rv['message'])" $null $null }
+    elseif ($Snapshot.restartPending) { & $add 'waiting' 'Windows - Restart required (scheduled).' $null $null }
+    $all = @($Snapshot.stages | Where-Object { $_ -is [System.Collections.IDictionary] -and $_.enabled -and $_.id -notin 'staging', 'finalization' })
+    if ($State -and $State['status'] -eq 'Completed') {
+        & $add $(if ([string] $State['overall'] -match 'Fail') { 'attention' } else { 'done' }) "Deployment - $(if ([string] $State['overall'] -match 'Fail') { 'Completed with failures' } else { 'Completed' }) ($($State['overall']))." $State['completedUtc'] $null
+    } elseif ($all.Count -and -not @($all | Where-Object { $_.state -ne 'Final' }).Count) {
+        & $add 'working' 'Health Audit - Running (the deployment is being verified and the report written).' $null $null
+    }
+    # Unrolled: callers collect the lines with @().
+    $lines.ToArray()
 }
 
 function Get-WddSnapshot {

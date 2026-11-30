@@ -93,6 +93,14 @@
         as no longer offered (superseded or no longer applicable), devices with problems listed.
       - Components are reset only when the failures point at the update data store or download
         cache (Test-WduResetWarranted), never for engine exceptions, network or not-applicable.
+
+    Engine 2.2.0 (reconciled counts): result.json "ledger" puts every update ever offered in exactly
+    one group: installed (drivers, optional, previews counted apart), superseded, installed by
+    Windows itself (only when Windows Update's own history says so; QueryHistory, read-only),
+    excluded by policy (by reason), failed, needs a person, still applicable. "reconciled" confirms
+    the groups add up. It is the WDB search through the Windows Update Agent, not the list Settings
+    shows. status.json names its counters (discovered, attempted, installedDrivers,
+    installedOptional, installedPreviews) and when the current phase began (phaseSinceUtc).
 #>
 [CmdletBinding()]
 param(
@@ -104,7 +112,10 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '2.1.0'
+$script:EngineVersion = '2.2.0'
+# Engine 2.2.0: the phase the status shows and when it began (Set-WduStatus).
+$script:WduPhase = ''
+$script:WduPhaseSince = ''
 # Engine 2.1.0: why the Update Orchestrator API could not be used, and where the state is saved during a refresh.
 $script:WduOrchestratorError = ''
 $script:WduStatePaths = $null
@@ -428,10 +439,19 @@ function Set-WduStatus {
         computer   = $env:COMPUTERNAME
         version    = $script:EngineVersion
     }
+    # Engine 2.2.0: when this phase began (unchanged while the phase stays the same).
+    if ($script:WduPhase -ne $Phase -or -not $script:WduPhaseSince) { $script:WduPhase = $Phase; $script:WduPhaseSince = (Get-WduNow).ToString('o') }
+    $o.phaseSinceUtc = $script:WduPhaseSince
     if ($State) {
         $o.starts = $State.starts
         $o.reboots = $State.reboots
         $o.installed = @($State.installed).Count
+        # Engine 2.2.0: separate, named counters (never "x / y" of different sets).
+        $o.discovered = @($State.offered.Keys).Count
+        $o.attempted = @($State.attempts.Keys).Count
+        $o.installedDrivers = @($State.installed | Where-Object { $_ -is [hashtable] -and $_['driver'] }).Count
+        $o.installedOptional = @($State.installed | Where-Object { $_ -is [hashtable] -and $_['optional'] -and -not $_['driver'] -and -not $_['preview'] }).Count
+        $o.installedPreviews = @($State.installed | Where-Object { $_ -is [hashtable] -and $_['preview'] }).Count
         # Given up so far (permanent or out of attempts), and updates that need a person.
         $o.failed = @($State.attempts.Values | Where-Object { $_ -and $_['gaveUp'] }).Count
     }
@@ -1238,6 +1258,9 @@ function Complete-Wdu {
     $result.drivers = @($State.installed | Where-Object { $_ -is [hashtable] -and $_['driver'] } | ForEach-Object { [ordered]@{ title = $_.title; device = $_['device']; result = $_.result } })
     if ($Plan -and $Plan.ContainsKey('NotAttempted')) { $result.notAttempted = @($Plan.NotAttempted) }
     if ($Plan -and $Plan.ContainsKey('Verification')) { $result.verification = $Plan.Verification }
+    # Engine 2.2.0: the reconciled ledger; without a final search only what this engine itself knows.
+    $result.ledger = $(if ($Plan -and $Plan.ContainsKey('Verification') -and $Plan.Verification['ledger']) { $Plan.Verification['ledger'] }
+                       else { $lg = Get-WduLedger $State @() $Config $null; $lg.source = 'No final search ran (the stage stopped early): only what this engine recorded. Superseded, excluded and remaining are not known.'; $lg.superseded = $null; $lg.alreadySatisfied = $null; $lg.reconciled = $false; $lg })
     if ($Plan -and $Plan.ContainsKey('Category')) { $result.category = $Plan.Category }
     if ($Plan -and $Plan.ContainsKey('TechnicianAction')) { $result.technicianAction = $Plan.TechnicianAction }
     # Engine 2.1.0: the final Settings refresh and the truthful update state with its counts.
@@ -1354,24 +1377,114 @@ function Invoke-WduReadiness {
     longer offered (WUA does not say whether they were superseded, became inapplicable, or were
     installed by Windows' own automatic updates); devices with problems are listed.
 #>
+<#
+    Engine 2.2.0: update IDs that Windows Update's own history records as installed successfully
+    (IUpdateSearcher.QueryHistory: read-only, it never searches, downloads or installs). Used only
+    to tell "installed by Windows itself" from "superseded" for updates that stopped being offered.
+    Returns a set of IDs, or $null when the history cannot be read.
+#>
+function Get-WduHistoryInstalledIds {
+    param([int] $Max = 1000)
+    try {
+        $searcher = (New-Object -ComObject 'Microsoft.Update.Session').CreateUpdateSearcher()
+        $ids = @{}
+        $n = [Math]::Min($Max, [int] $searcher.GetTotalHistoryCount())
+        if ($n -gt 0) {
+            $h = $searcher.QueryHistory(0, $n)
+            for ($i = 0; $i -lt [int] $h.Count; $i++) {
+                $e = $h.Item($i)
+                # Operation 1 = installation; ResultCode 2 = succeeded, 3 = succeeded with errors.
+                if ([int] $e.Operation -eq 1 -and [int] $e.ResultCode -in 2, 3) { $ids[[string] $e.UpdateIdentity.UpdateID] = $true }
+            }
+        }
+        return $ids
+    } catch { return $null }
+}
+
+<# Engine 2.2.0: the policy group of a skip reason (Get-WduSkipReason). #>
+function Get-WduExclusionGroup {
+    param([string] $Reason)
+    switch -Wildcard ($Reason) {
+        'feature update*' { return 'featureUpdates' }
+        'preview update*' { return 'previews' }
+        'optional update*' { return 'optional' }
+        'driver (policy*' { return 'drivers' }
+        'firmware*' { return 'firmware' }
+        'Insider*' { return 'insider' }
+        'excluded by configuration*' { return 'excludedKbs' }
+        'not selected for this retry*' { return 'notSelected' }
+    }
+    return 'other'
+}
+
+<#
+    Engine 2.2.0: every update this engine was ever offered, in exactly one group, from the final
+    search (the WDB scan through the Windows Update Agent; it is not what Settings > Windows Update
+    lists, see settingsRefresh):
+      installed            installed by this engine (by kind: drivers, optional, previews)
+      superseded           no longer offered and not in Windows Update's history as installed
+      alreadySatisfied     no longer offered, and the history shows Windows installed it itself
+      excluded             still offered, left out by policy (by reason)
+      failed / needsPerson still offered, given up (or Windows said a person must install it)
+      remaining            still offered, applicable and not installed (not attempted, or waiting)
+    discovered = installed + superseded + alreadySatisfied + stillOffered; "reconciled" says so.
+#>
+function Get-WduLedger {
+    param([hashtable] $State, [object[]] $Updates, [hashtable] $Config, $History = $null)
+    $installedIds = @{}
+    foreach ($i in @($State.installed | Where-Object { $_ -is [hashtable] })) { $installedIds[[string] $i['id']] = $true }
+    $now = @{}
+    foreach ($u in @($Updates)) { $now[[string] $u.Id] = $u }
+    $all = @{}
+    foreach ($k in @($State.offered.Keys) + @($installedIds.Keys)) { $all[[string] $k] = $true }
+    $excluded = [ordered]@{}
+    $l = [ordered]@{ source = 'WDB search through the Windows Update Agent (IsInstalled=0 and IsHidden=0); not the list Settings > Windows Update shows'
+        atUtc = (Get-WduNow).ToString('o'); discovered = $all.Count; attempted = @($State.attempts.Keys).Count
+        installed = [ordered]@{ total = $installedIds.Count
+                                drivers = @($State.installed | Where-Object { $_ -is [hashtable] -and $_['driver'] }).Count
+                                optional = @($State.installed | Where-Object { $_ -is [hashtable] -and $_['optional'] -and -not $_['driver'] -and -not $_['preview'] }).Count
+                                previews = @($State.installed | Where-Object { $_ -is [hashtable] -and $_['preview'] }).Count }
+        superseded = 0; alreadySatisfied = 0; historyAvailable = ($History -is [hashtable]); excluded = $excluded; excludedTotal = 0; failed = 0; needsPerson = 0; remaining = 0
+        stillOffered = 0; installedStillOffered = 0; reconciled = $false }
+    foreach ($id in @($all.Keys)) {
+        if ($installedIds.ContainsKey($id)) { if ($now.ContainsKey($id)) { $l.installedStillOffered++ }; continue }
+        if (-not $now.ContainsKey($id)) {
+            if ($History -is [hashtable] -and $History.ContainsKey($id)) { $l.alreadySatisfied++ } else { $l.superseded++ }
+            continue
+        }
+        $l.stillOffered++
+        $u = $now[$id]
+        $reason = Get-WduSkipReason $u $Config $State
+        if (-not $reason) { $l.remaining++ }
+        elseif ($reason -like 'gave up: Windows reported that it needs a signed-in person*') { $l.needsPerson++ }
+        elseif ($reason -like 'gave up*') { $l.failed++ }
+        else { $g = Get-WduExclusionGroup $reason; $excluded[$g] = 1 + [int] $excluded[$g]; $l.excludedTotal++ }
+    }
+    $l.reconciled = ($l.discovered -eq ($l.installed.total + $l.superseded + $l.alreadySatisfied + $l.stillOffered))
+    return $l
+}
+
 function Get-WduVerification {
     param([hashtable] $State, [object[]] $Updates, [hashtable] $Config)
     $now = @{}
     foreach ($u in @($Updates)) { $now[$u.Id] = $u }
     $installedIds = @($State.installed | Where-Object { $_ -is [hashtable] } | ForEach-Object { [string] $_['id'] })
+    $history = Get-WduHistoryInstalledIds
     $still = @($State.installed | Where-Object { $_ -is [hashtable] -and $now.ContainsKey([string] $_['id']) } | ForEach-Object { [ordered]@{ title = $_['title']; kbs = @($_['kbs']) } })
     $gone = @()
     foreach ($id in @($State.offered.Keys)) {
         if ($now.ContainsKey($id) -or $installedIds -contains $id) { continue }
         $o = $State.offered[$id]
         $a = $State.attempts[$id]
-        $gone += [ordered]@{ title = $o['title']; kbs = @($o['kbs']); kind = $o['kind']; category = 'Superseded'; attempted = [bool] $a
+        $gone += [ordered]@{ title = $o['title']; kbs = @($o['kbs']); kind = $o['kind']; category = $(if ($history -is [hashtable] -and $history.ContainsKey([string] $id)) { 'InstalledByWindows' } else { 'Superseded' }); attempted = [bool] $a
             reason = 'offered earlier, no longer offered and not installed by this engine (superseded, no longer applicable, or installed by Windows itself)' }
     }
     $devices = @()
     if ($Config.verifyDevices) { $devices = @(Get-WduDeviceProblems) }
     [ordered]@{
         atUtc = (Get-WduNow).ToString('o')
+        # Engine 2.2.0: every update ever offered, reconciled against this final search.
+        ledger = (Get-WduLedger $State $Updates $Config (Get-WduHistoryInstalledIds))
         remainingOffered = @($Updates).Count
         installedStillOffered = @($still)
         noLongerOffered = @($gone)

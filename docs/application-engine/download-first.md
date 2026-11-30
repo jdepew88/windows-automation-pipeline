@@ -156,6 +156,46 @@ fetched that must install online anyway.
 **Microsoft Store packages always install online.** `winget download` of a Store ID fails
 (-1978335114, because it needs Microsoft Entra ID).
 
+### When downloads start
+
+Downloads start as soon as the network and WinGet are ready, before the `winget show` availability
+check of every package, which takes several minutes for a large selection. They continue while the
+stage waits for Windows Update and the driver stage; Windows Update is never held up by them.
+
+- Downloads take no install lock.
+- At most `concurrentDownloads` run at once.
+- The cache keeps its size limit and free-space reserve.
+
+Installation still waits for the gate (Windows Update, drivers and their restarts). After the gate
+it begins at once with the verified downloads, which survive restarts.
+
+### Timing for a physical test
+
+`result.json` → `timing` records measurements only, never estimates. Every time is in UTC.
+
+**When things happened**
+
+- the stage start and end, and its total minutes;
+- the first download start and the last download end;
+- the first installation start and the last installation end;
+- the wait for Windows Update and drivers: when it began, when the gate opened, and how many
+  minutes it lasted;
+- restart downtime and active minutes.
+
+**Downloads and cache**
+
+- packages downloaded, bytes, and seconds spent downloading;
+- seconds spent in `winget install`;
+- cache hits (installed with the verified download) and cache misses (WinGet downloaded again);
+- packages not downloaded ahead.
+
+**Outcome counts:** verified, need a person, not attempted, failed.
+
+**Per package:** each package also carries `timing.downloadSeconds` and `timing.installSeconds`.
+
+The completion report adds a **Performance** section. It shows the Windows Update start and end
+from that engine's result, the application timing, and the 15 slowest installations.
+
 ### The pump (`Update-WdaDownloads`)
 
 - **Where it runs.**

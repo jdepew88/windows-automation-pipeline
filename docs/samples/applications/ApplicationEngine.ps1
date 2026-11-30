@@ -454,6 +454,10 @@ function Set-WdaStatus {
         $o.workerPid = $PID
         $o.heartbeatUtc = $o.updatedUtc
     }
+    # Engine 1.8.0: when this phase began (unchanged while it stays the same), for the progress window.
+    if ($script:WdaStatusPhase -ne $Phase -or -not $script:WdaPhaseSince) { $script:WdaPhaseSince = $o.updatedUtc }
+    $script:WdaStatusPhase = $Phase; $script:WdaStatusDetail = $Detail
+    $o.phaseSinceUtc = $script:WdaPhaseSince
     $o.progress = 'unavailable'
     $script:WdaLastStatus = $(if ($Phase -eq 'Installing' -and $Detail) { $o } else { $null })
     try { Write-WdaJson $script:StatusFile $o } catch { Write-WdaLog "Could not write status: $($_.Exception.Message)" 'WARN' }
@@ -1759,6 +1763,9 @@ $script:WdaPumpContext = $null
 $script:WdaLastHeartbeat = [DateTime]::MinValue
 $script:WdaInstalledIndex = $null
 $script:WdaUseIndex = $false
+$script:WdaStatusPhase = ''
+$script:WdaStatusDetail = ''
+$script:WdaPhaseSince = ''
 $script:SafePath = '^[A-Za-z]:\\[A-Za-z0-9._\\-]{1,220}$'
 function Get-WdaDownloadSettings {
     param([hashtable] $Config)
@@ -1973,7 +1980,7 @@ function Get-WdaDownloadProcessResult {
     param([hashtable] $Handle)
     if (-not $Handle.Process.HasExited) { return $null }
     $Handle.Process.WaitForExit()
-    $text = ($Handle.Stdout.Result + $Handle.Stderr.Result) -replace '[▀-▟⠀-⣿]', '' -replace "(?m)^\s*[-\\|/]\s*$", ''
+    $text = ($Handle.Stdout.Result + $Handle.Stderr.Result) -replace '[\u2580-\u259F\u2800-\u28FF]', '' -replace "(?m)^\s*[-\\|/]\s*$", ''
     if ($Handle.Log) { try { [IO.File]::AppendAllText($Handle.Log, ("`r`n> winget {0}`r`n{1}`r`nexit {2}`r`n" -f $Handle.Arguments, $text.Trim(), (Format-WdaHResult $Handle.Process.ExitCode))) } catch { } }
     @{ ExitCode = $Handle.Process.ExitCode; Output = $text }
 }
@@ -2273,10 +2280,58 @@ function Invoke-WdaBackgroundWork {
     $c = $script:WdaPumpContext
     if ($c) {
         try {
-            if ((Update-WdaDownloads $c.Config $c.Paths $c.State $c.Queue) -gt 0) { Save-WdaState $c.State $c.Paths; if ($script:WdaLastStatus) { Set-WdaStatus 'Installing' ([string] $script:WdaLastStatus['current']) $c.State } }
+            if ((Update-WdaDownloads $c.Config $c.Paths $c.State $c.Queue) -gt 0) {
+                Save-WdaState $c.State $c.Paths
+                if ($script:WdaLastStatus) { Set-WdaStatus 'Installing' ([string] $script:WdaLastStatus['current']) $c.State }
+                elseif ($script:WdaStatusPhase) { Set-WdaStatus $script:WdaStatusPhase $script:WdaStatusDetail $c.State }
+            }
         } catch { Write-WdaLog "Download pump: $($_.Exception.Message)" 'WARN' }
     }
     if (((Get-WdaNow) - $script:WdaLastHeartbeat).TotalSeconds -ge 60) { Update-WdaHeartbeat; $script:WdaLastHeartbeat = Get-WdaNow }
+}
+
+<#
+    Engine 1.8.0: the stage's timing for a physical test (measured, never estimated): when downloads
+    and installations started and ended, how long the stage waited for Windows Update and drivers,
+    restart downtime, total duration, cache hits and misses, and the outcome counts. Times are UTC.
+#>
+function Get-WdaTiming {
+    param([hashtable] $State, [string] $NowUtc)
+    $e = @($State.packages.Values | Where-Object { $_ -is [hashtable] -and $_['status'] -ne 'SkippedByUser' })
+    $dl = @($e | Where-Object { $_['download'] -is [System.Collections.IDictionary] } | ForEach-Object { $_['download'] })
+    $minOf = { param($v) $x = @($v | Where-Object { $_ } | ForEach-Object { ConvertTo-WdaDate ([string] $_) } | Where-Object { $_ } | Sort-Object); if ($x.Count) { $x[0].ToString('o') } else { $null } }
+    $maxOf = { param($v) $x = @($v | Where-Object { $_ } | ForEach-Object { ConvertTo-WdaDate ([string] $_) } | Where-Object { $_ } | Sort-Object); if ($x.Count) { $x[-1].ToString('o') } else { $null } }
+    $g = $(if ($State['gate'] -is [System.Collections.IDictionary]) { $State['gate'] } else { @{} })
+    $rt = $(if ($State['runtime'] -is [System.Collections.IDictionary]) { Get-WdaRuntimeSummary $State } else { $null })
+    $start = ConvertTo-WdaDate ([string] $(if ($State['originalStartUtc']) { $State['originalStartUtc'] } else { $State['firstStartUtc'] }))
+    $end = ConvertTo-WdaDate $NowUtc
+    $hits = @($e | Where-Object { [string] $_['installMethod'] -eq 'cache' }).Count
+    $downloaded = @($dl | Where-Object { [string] $_['verifiedUtc'] }).Count
+    [ordered]@{
+        stageStartedUtc          = $(if ($start) { $start.ToString('o') } else { $null })
+        stageFinishedUtc         = $NowUtc
+        totalMinutes             = $(if ($start -and $end) { [Math]::Round(($end - $start).TotalMinutes, 1) } else { $null })
+        downloadsStartedUtc      = (& $minOf @($dl | ForEach-Object { $_['startedUtc'] }))
+        downloadsFinishedUtc     = (& $maxOf @($dl | ForEach-Object { $_['endUtc'] }))
+        installationsStartedUtc  = (& $minOf @($e | ForEach-Object { $_['installStartedUtc'] }))
+        installationsFinishedUtc = (& $maxOf @($e | ForEach-Object { $_['installEndedUtc'] }))
+        waitForServicingStartedUtc = $g['firstWaitUtc']
+        servicingDoneUtc         = $g['openedUtc']
+        waitForServicingMinutes  = [Math]::Round([double] $g['waitedSeconds'] / 60.0, 1)
+        restartDowntimeMinutes   = $(if ($rt) { [double] $rt.phasesMinutes['restarting'] } else { 0 })
+        activeMinutes            = $(if ($rt) { [double] $rt.usedMinutes } else { 0 })
+        downloadedPackages       = $downloaded
+        downloadedBytes          = [int64] (@($dl | Where-Object { $_['bytes'] } | ForEach-Object { [double] $_['bytes'] }) | Measure-Object -Sum).Sum
+        downloadSeconds          = [Math]::Round([double] (@($dl | Where-Object { $null -ne $_['seconds'] } | ForEach-Object { [double] $_['seconds'] }) | Measure-Object -Sum).Sum, 1)
+        installSeconds           = [Math]::Round([double] (@($e | Where-Object { $null -ne $_['installSeconds'] } | ForEach-Object { [double] $_['installSeconds'] }) | Measure-Object -Sum).Sum, 1)
+        cacheHits                = $hits
+        cacheMisses              = @($e | Where-Object { [string] $_['installMethod'] -eq 'online' -and $_['download'] -is [System.Collections.IDictionary] -and [string] $_['download']['status'] -notin '', 'NotApplicable' }).Count
+        notDownloadedAhead       = @($e | Where-Object { $_['download'] -isnot [System.Collections.IDictionary] -or [string] $_['download']['status'] -in '', 'NotApplicable' }).Count
+        verified                 = @($e | Where-Object { (Get-WdaOutcome $_) -eq 'InstalledVerified' }).Count
+        needsPerson              = @($e | Where-Object { $_['status'] -eq 'RequiresInteraction' }).Count
+        notAttempted             = @($e | Where-Object { $_['status'] -eq 'NotAttempted' }).Count
+        failed                   = @($e | Where-Object { $_['status'] -in 'Failed', 'Unavailable' }).Count
+    }
 }
 
 <# The download and installation counts of status.json (separate, so the monitor never looks frozen). #>
@@ -2747,6 +2802,10 @@ function Complete-Wda {
             $o.hashMismatch = [ordered]@{ packageIdentifier = [string] $h['packageIdentifier']; source = [string] $h['source']; version = [string] $h['version']; message = [string] $h['message']; occurrences = [int] $h['occurrences']
                                           sourceUpdated = [bool] $h['sourceUpdated']; staleDownloadsRemoved = @(@($h['staleDownloadsRemoved']) | Where-Object { $_ } | ForEach-Object { [string] $_ }); retried = [bool] $h['retried'] }
         }
+        # Engine 1.8.0 (timing): seconds downloading and installing this package.
+        if ($_['download'] -is [System.Collections.IDictionary] -or $null -ne $_['installSeconds']) {
+            $o.timing = [ordered]@{ downloadSeconds = $(if ($_['download'] -is [System.Collections.IDictionary] -and $null -ne $_['download']['seconds']) { [double] $_['download']['seconds'] } else { $null }); installSeconds = $(if ($null -ne $_['installSeconds']) { [double] $_['installSeconds'] } else { $null }) }
+        }
         # Engine 1.8.0: how it was installed, what the runtime limit left, and its download (no local paths).
         if ([string] $_['installMethod']) { $o.installMethod = [string] $_['installMethod'] }
         if ([string] $_['deadlineState']) { $o.deadlineState = [string] $_['deadlineState'] }
@@ -2811,6 +2870,7 @@ function Complete-Wda {
         # Engine 1.8.0: the active-work runtime budget and the download/installation pipeline.
         runtime            = Get-WdaRuntimeSummary $State
         pipeline           = Get-WdaPipeline $State
+        timing             = Get-WdaTiming $State $now
         packages           = $packages
         additionalSoftware = $additional
         followUp           = $followUp
@@ -3017,6 +3077,8 @@ function Invoke-WdaAvailability {
         $e = $State.packages[$p.key]
         if ($e.status -ne 'Pending' -or $e.attempts -gt 0) { continue }
         $a = Test-WdaAvailable $p (Join-Path $Paths.PackageLogs 'availability.log')
+        # Engine 1.8.0: downloads already started keep being collected and new ones started meanwhile.
+        Invoke-WdaBackgroundWork
         if ($a -eq 'NotFound') {
             Set-WdaPackage $e 'Unavailable' "No package $($p.packageIdentifier) in source $($p.source)." '0x8A150014'
             Write-WdaLog "  unavailable $($p.name) ($($p.source):$($p.packageIdentifier))" 'WARN'
@@ -3443,7 +3505,12 @@ function Invoke-WdaQueueCore {
                     }
                 }
                 Write-WdaLog ("  installing {0} ({1}:{2}) attempt {3}/{4}{5}" -f $p.name, $p.source, $p.packageIdentifier, $e.attempts, $policy.maxAttempts, $(if ($staged) { ' with its verified download (winget install)' } else { '' }))
+                $instStart = Get-WdaNow
                 $r = Install-WdaPackage $p ([int] $Config.packageTimeoutMinutes) $log
+                # Engine 1.8.0 (timing): seconds spent in winget install, over all attempts.
+                $e.installSeconds = [Math]::Round([double] $e['installSeconds'] + [Math]::Max(0.0, ((Get-WdaNow) - $instStart).TotalSeconds), 1)
+                if (-not $e['installStartedUtc']) { $e.installStartedUtc = $instStart.ToString('o') }
+                $e.installEndedUtc = (Get-WdaNow).ToString('o')
                 if ($staged) {
                     # WinGet takes the file (renames it, and removes it after a successful installation).
                     # Still there: WinGet resolved another version or installer and downloaded it itself.
@@ -3858,24 +3925,30 @@ function Invoke-WdaRun {
     if (-not $State.everOnline) { $State.everOnline = $true; Save-WdaState $State $Paths }
 
     $boot = $null
+    $dlSettings = Get-WdaDownloadSettings $Config
     if (-not $State.prepared) {
         Set-WdaStatus 'Preparing' 'Checking WinGet and package availability' $State
         $boot = Invoke-WdaBootstrapStep $Config $Paths $State -CheckOnly
         if ($boot.Status -eq 'Unsupported') { return Complete-Wda $Config $Paths $State 'Failed' $boot.Message $queue }
-        if ($boot.Status -eq 'Healthy') { Invoke-WdaAvailability $Config $Paths $State $queue }
-        Save-WdaState $State $Paths
     }
-    # Phase 6: stage the settings backup early, while the installation drive is most likely attached.
-    if (@(Get-WdaSettingsPlan $Config).Count -and -not ($State.backup -and $State.backup['status'] -eq 'Staged')) { [void] (Invoke-WdaBackupStaging $Config $Paths $State); Save-WdaState $State $Paths }
-
-    # Engine 1.8.0: WinGet's path (read-only) for downloads, and one "winget export" instead of a
-    # "winget list" per package for the pre-installation check of packages never attempted.
-    $dlSettings = Get-WdaDownloadSettings $Config
+    # Engine 1.8.0: as soon as the network and WinGet are ready, downloads start (bounded, never an
+    # installation), alongside Windows Update and before the availability check of every package.
     if (-not $script:WinGet) { Resolve-WdaWinGetReadOnly $Config }
     if ($dlSettings.enabled -and $script:WinGet -and @($State.packages.Values | Where-Object { $_.status -eq 'Pending' -and [int] $_.attempts -eq 0 -and -not $_.interrupted }).Count -gt 1) {
         $script:WdaInstalledIndex = Get-WdaInstalledIndex $Paths
         if ($script:WdaInstalledIndex -is [hashtable]) { Write-WdaLog "WinGet export: $($script:WdaInstalledIndex.Count) package(s) already known to WinGet (used for the pre-installation check)." }
     }
+    if ($dlSettings.enabled -and $dlSettings.prefetchDuringUpdates -and $script:WinGet) {
+        $script:WdaPumpContext = @{ Config = $Config; Paths = $Paths; State = $State; Queue = $queue }
+        if (-not $State['downloadsStartedUtc']) { $State.downloadsStartedUtc = (Get-WdaNow).ToString('o') }
+        if ((Update-WdaDownloads $Config $Paths $State $queue) -gt 0) { Save-WdaState $State $Paths }
+    }
+    if (-not $State.prepared) {
+        if ($boot.Status -eq 'Healthy') { Invoke-WdaAvailability $Config $Paths $State $queue }
+        Save-WdaState $State $Paths
+    }
+    # Phase 6: stage the settings backup early, while the installation drive is most likely attached.
+    if (@(Get-WdaSettingsPlan $Config).Count -and -not ($State.backup -and $State.backup['status'] -eq 'Staged')) { [void] (Invoke-WdaBackupStaging $Config $Paths $State); Save-WdaState $State $Paths }
 
     # 2. Gate: Windows Update first.
     $polls = [int] $Config.gatePollMinutes
@@ -3885,19 +3958,25 @@ function Invoke-WdaRun {
         if ($gate.Open) { $dg = Get-WdaDriversGate $Config $State; if (-not $dg.Open -or $dg.ContainsKey('Warn') -or $dg.Reason -notlike 'The driver stage is not part*') { $gate = $dg } }
         if ($gate.Open) {
             Write-WdaLog $gate.Reason $(if ($gate.ContainsKey('Warn')) { 'WARN' } else { 'INFO' })
+            # Engine 1.8.0 (timing): when installation could begin, after Windows Update and drivers.
+            if ($State['gate'] -isnot [System.Collections.IDictionary]) { $State.gate = @{ firstWaitUtc = $null; waitedSeconds = 0; openedUtc = $null } }
+            if (-not $State.gate['openedUtc']) { $State.gate.openedUtc = (Get-WdaNow).ToString('o'); Save-WdaState $State $Paths }
             break
         }
+        if ($State['gate'] -isnot [System.Collections.IDictionary]) { $State.gate = @{ firstWaitUtc = (Get-WdaNow).ToString('o'); waitedSeconds = 0; openedUtc = $null } }
         if ($i -eq 0) { Write-WdaLog $gate.Reason }
         if ($i -ge $polls) {
             # Engine 1.8.0: downloads already running finish (bounded) before the stage stops to wait.
-            if ($script:WdaDownloads.Count) { Complete-WdaActiveDownloads $Config $Paths $State $queue; Save-WdaState $State $Paths }
+            if ($script:WdaDownloads.Count) { Complete-WdaActiveDownloads $Config $Paths $State $queue }
+            Save-WdaState $State $Paths
             Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State
             return 'WaitingForUpdates'
         }
         Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State
         # Engine 1.8.0: installers are downloaded and verified while Windows Update works (nothing is installed).
-        if ($dlSettings.prefetchDuringUpdates -and (Update-WdaDownloads $Config $Paths $State $queue) -gt 0) { Save-WdaState $State $Paths; Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State }
+        if ($dlSettings.enabled -and $dlSettings.prefetchDuringUpdates -and (Update-WdaDownloads $Config $Paths $State $queue) -gt 0) { Save-WdaState $State $Paths; Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State }
         Wait-Wda 60
+        $State.gate.waitedSeconds = [int] $State.gate['waitedSeconds'] + 60
     }
 
     # 3. WinGet (repair under the install lock when needed), then the queue.
@@ -4065,6 +4144,7 @@ function Invoke-WdaMain {
     } finally {
         # Engine 1.8.0: downloads still running stop with the engine; their partial folders are removed (they start again next time).
         try { Stop-WdaDownloads $paths } catch { }
+        $script:WdaPumpContext = $null
         Exit-WdaMutex $mutex
     }
 }

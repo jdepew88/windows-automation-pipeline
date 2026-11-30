@@ -211,6 +211,8 @@ function Get-WddMonitorStatus {
     # Orchestrator 1.3.0: also a restart Windows needs that the deployment is about to do.
     $m.restartPending = [bool] ($snap.restartPending -or ($snap.Contains('restart') -and $snap.restart.status -in 'Announced', 'Blocked', 'Restarting'))
     $m.attention = @(@($snap.needsAttention) | Select-Object -First 10 | ForEach-Object { Protect-WddText $_ })
+    # Orchestrator 1.4.0: what is happening now, the same lines the progress window shows.
+    $m.now = @(@(Get-WddActivityLines $snap $state) | Select-Object -First 12 | ForEach-Object { [ordered]@{ kind = [string] $_.kind; text = (Protect-WddText $_.text); atUtc = $_.atUtc; sinceUtc = $_.sinceUtc } })
     $stage = @{}
     foreach ($s in @($snap.stages)) { $stage[$s.id] = $s }
 
@@ -221,8 +223,22 @@ function Get-WddMonitorStatus {
         $w.installed = Get-WddNumber $s.counts 'installed'
         $w.failed = Get-WddNumber $s.counts 'failed'
         $w.needsPerson = Get-WddNumber $s.counts 'requiresInteraction'
-        $w.installedOptional = Get-WddNumber $s.counts 'installedOptional'
-        $w.installedDrivers = Get-WddNumber $s.counts 'installedDrivers'
+        # Update engine 2.2.0: named counters of different sets, never shown as "x / y". While it runs
+        # they come from its status; when it has finished, from its reconciled ledger.
+        $lg = $(if ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['ledger'] -is [hashtable]) { $s.result['ledger'] } else { $null })
+        if ($lg) {
+            $in = $lg['installed']
+            $w.installedDrivers = [int] $in['drivers']; $w.installedOptional = [int] $in['optional']; $w.installedPreviews = [int] $in['previews']
+            $w.ledger = [ordered]@{}
+            foreach ($k in 'discovered', 'attempted', 'superseded', 'alreadySatisfied', 'excludedTotal', 'failed', 'needsPerson', 'remaining') { $w.ledger[$k] = $(if ($null -ne $lg[$k]) { [int] $lg[$k] } else { $null }) }
+            $w.ledger.installed = [int] $in['total']; $w.ledger.reconciled = [bool] $lg['reconciled']
+        } else {
+            $w.installedDrivers = Get-WddNumber $s.counts 'installedDrivers'
+            $w.installedOptional = $(if ($s.state -eq 'Final') { $null } else { Get-WddNumber $s.counts 'installedOptional' })
+            $w.installedPreviews = Get-WddNumber $s.counts 'installedPreviews'
+            $w.discovered = Get-WddNumber $s.counts 'discovered'
+            $w.ledger = $null
+        }
         $w.attempt = Get-WddNumber $s.counts 'attempt'
         $w.maxAttempts = Get-WddNumber $s.counts 'maxAttempts'
         $w.rebootRequired = [bool] ($snap.restartPending -or [string] $s.status -in 'Rebooting', 'RebootDeferred')
@@ -350,7 +366,7 @@ function Get-WddMonitorFinal {
     $f.overall = [string] $r['overall']
     $w = $r['windowsUpdate']
     if ($w -is [hashtable]) {
-        $f.completed += "Windows Update: $([int] $w['installed']) update(s) installed$(if ($null -ne $w['installedOptional']) { " ($([int] $w['installedOptional']) optional, $([int] $w['installedDrivers']) drivers)" }); result $($w['status'])."
+        $f.completed += "Windows Update: $([int] $w['installed']) update(s) installed$(if ($null -ne $w['installedDrivers']) { " (drivers $([int] $w['installedDrivers'])$(if ($null -ne $w['installedOptional']) { ", optional $([int] $w['installedOptional'])" })$(if ($null -ne $w['installedPreviews']) { ", previews $([int] $w['installedPreviews'])" }))" }); result $($w['status'])."
         foreach ($x in @($w['failedUpdates']) | Where-Object { $_ -is [hashtable] }) { $f.failed += Protect-WddText "Windows Update $((@($x['kbs']) -join ', ')) $($x['title']): failed after $($x['attempts']) attempt(s) ($($x['lastHResult']))" }
         if ($w['updateState']) { $f.completed += Protect-WddText "Windows Update state at the end: $($w['updateState']). $($w['updateStateText'])" }
     }
@@ -533,6 +549,7 @@ $script:DashboardHtml = @'
     </dl>
     <p id="power" class="activityText" hidden></p>
     <ul id="attention" class="attention"></ul>
+    <ul id="now" class="now"></ul>
   </section>
   <section class="card" aria-labelledby="wu-h"><h2 id="wu-h">Windows Update</h2><div id="wu"></div></section>
   <section class="card" aria-labelledby="apps-h"><h2 id="apps-h">Applications</h2><div id="apps"></div></section>
@@ -566,6 +583,7 @@ main { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 10px 0 0; }
 .facts dt { color: var(--muted); } .facts dd { margin: 0; }
 .attention { margin: 10px 0 0; padding-left: 18px; color: var(--bad); }
+.now { margin: 10px 0 0; padding-left: 0; list-style: none; } .now li { margin: 3px 0; } .now .stalled, .now .attention { color: var(--bad); font-weight: 600; } .now .done { opacity: .75; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 8px 0 0; }
 .kv span:nth-child(odd) { color: var(--muted); }
 .activityText { margin: 0; }
@@ -612,6 +630,13 @@ $script:DashboardJs = @'
     $('deployment').textContent = s.deploymentId || '-';
     $('lastActivity').textContent = when(s.lastActivityUtc);
     var at = $('attention'); clear(at); (s.attention || []).forEach(function (a) { at.appendChild(el('li', null, a)); });
+    var nw = $('now'); clear(nw);
+    (s.now || []).forEach(function (n) {
+      var mark = ({ working: '\u25B6 ', waiting: '\u23F8 ', stalled: '\u26A0 STALLED ', attention: '\u26A0 ', done: '\u2713 ' })[n.kind] || '';
+      var t = n.atUtc ? new Date(n.atUtc) : null;
+      var mins = n.sinceUtc ? Math.max(0, Math.round((Date.now() - new Date(n.sinceUtc).getTime()) / 60000)) : null;
+      nw.appendChild(el('li', n.kind, (t && !isNaN(t.getTime()) ? t.toLocaleTimeString() + '  ' : '') + mark + n.text + (mins !== null && n.kind !== 'done' ? '  (for ' + mins + ' min)' : '')));
+    });
     var pw = $('power'); pw.hidden = !s.power; pw.textContent = s.power ? s.power.text : '';
 
     var wu = $('wu'); clear(wu);
@@ -619,7 +644,12 @@ $script:DashboardJs = @'
       var w = s.windowsUpdate;
       text(wu, w.activity);
       kv(wu, [['Current update', w.current || ''], ['Attempt', w.attempt ? (w.attempt + ' of ' + (w.maxAttempts || '?')) : ''],
-              ['Installed', w.installed], ['Optional / drivers', w.installedOptional !== null && w.installedOptional !== undefined ? (w.installedOptional + ' / ' + w.installedDrivers) : ''],
+              ['Found by the WDB search', w.ledger ? w.ledger.discovered : (w.discovered !== null && w.discovered !== undefined ? w.discovered : '')],
+              ['Installed', w.installed], ['Of these: drivers', w.installedDrivers !== null && w.installedDrivers !== undefined ? w.installedDrivers : ''],
+              ['Of these: optional updates (not drivers, not previews)', w.installedOptional !== null && w.installedOptional !== undefined ? w.installedOptional : ''],
+              ['Of these: preview updates', w.installedPreviews !== null && w.installedPreviews !== undefined ? w.installedPreviews : ''],
+              ['Superseded / installed by Windows itself', w.ledger && w.ledger.superseded !== null ? (w.ledger.superseded + ' / ' + w.ledger.alreadySatisfied) : ''],
+              ['Excluded by policy', w.ledger ? w.ledger.excludedTotal : ''], ['Still applicable, not installed', w.ledger ? w.ledger.remaining : ''],
               ['Failed', w.failed], ['Need a person', w.needsPerson], ['Restart required', w.rebootRequired ? 'Yes' : 'No'],
               ['Download progress', w.phase === 'Downloading' ? 'progress unavailable' : '']]);
       if (w.lastError) { text(wu, 'Most recent error: ' + w.lastError, 'error'); }

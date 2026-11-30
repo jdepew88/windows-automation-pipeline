@@ -78,7 +78,7 @@ Test-Scenario 'authorized: a whitelisted, sanitized model; no credentials, keys 
     foreach ($secret in 'Hunter2', 'SuperSecretKey', 'VK7JG-NPHTM', 'WifiPassw0rd', $script:Token, 'keyMaterial', 'HomeWiFi') { Assert-True ($r.Body -notmatch [regex]::Escape($secret)) "never in the answer: $secret" }
     Assert-True ($r.Body -match '\[hidden\]' -and $r.Body -match '\[product key hidden\]') 'masked'
     $m = $r.Body | ConvertFrom-Json
-    Assert-Equal (($m.PSObject.Properties.Name | Sort-Object) -join ',') 'activity,applications,attention,completedUtc,computerName,deploymentId,deviceType,drivers,final,format,lastActivityUtc,overall,power,refreshSeconds,restartPending,serverTimeUtc,startedUtc,status,statusText,version,windowsUpdate' 'top-level fields are the whitelist'
+    Assert-Equal (($m.PSObject.Properties.Name | Sort-Object) -join ',') 'activity,applications,attention,completedUtc,computerName,deploymentId,deviceType,drivers,final,format,lastActivityUtc,now,overall,power,refreshSeconds,restartPending,serverTimeUtc,startedUtc,status,statusText,version,windowsUpdate' 'top-level fields are the whitelist'
     # Schema 12: the temporary power mode, as state and one sentence only (no plan GUID, no record).
     Assert-Equal (($m.power.PSObject.Properties.Name | Sort-Object) -join ',') 'active,status,text' 'power fields are the whitelist'
     Assert-True ($m.power.active -and $m.power.text -match '^Deployment power mode active .* automatic sleep temporarily disabled\.$') "power: $($m.power.text)"
@@ -86,6 +86,10 @@ Test-Scenario 'authorized: a whitelisted, sanitized model; no credentials, keys 
     Assert-Equal $m.deploymentId $script:Manifest.packageId 'deployment id'
     Assert-Equal $m.refreshSeconds 7 'refresh every 7 seconds'
     Assert-Equal $m.applications.current 'Spotify' 'application being installed'
+    # Orchestrator 1.4.0: the NOW lines (same as the progress window): whitelisted fields, one line per activity.
+    Assert-Equal ((@($m.now)[0].PSObject.Properties.Name | Sort-Object) -join ',') 'atUtc,kind,sinceUtc,text' 'now fields are the whitelist'
+    Assert-True (@($m.now | Where-Object { $_.text -like 'WinGet - Installing application * Spotify*' }).Count -eq 1) "the installing application: $((@($m.now) | ForEach-Object { $_.text }) -join ' | ')"
+    Assert-True (@($m.now | Where-Object { $_.text -like 'Windows Update - *' -or $_.text -like 'Windows - *' }).Count -ge 1) 'Windows Update has its own line'
     Assert-Equal $m.applications.progress 'unavailable' 'no invented progress'
     Assert-True ($null -eq $m.applications.percent -and $null -eq $m.applications.bytesPerSecond) 'no invented percentage or speed'
     Assert-Equal $m.windowsUpdate.progress 'unavailable' 'no invented update progress'

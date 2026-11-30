@@ -82,6 +82,20 @@ function Format-WddStatus {
     if ($State -and $State.message) { $l.Add("                 $($State.message)") }
     if ($State) { $l.Add("Started (UTC)  : $($State.initializedUtc)   deadline: $($State.deadlineUtc)") }
     $l.Add("Current stage  : $(if ($s.currentStage) { $s.currentStage } else { '-' })")
+    # Orchestrator 1.4.0: what is happening now (the same lines as the LAN monitor), timestamped, with
+    # how long the current phase has lasted. Windows Update and downloads running together get a line each.
+    $now = @(Get-WddActivityLines $s $State)
+    if ($now.Count) {
+        $l.Add('')
+        $l.Add('NOW')
+        $tag = @{ working = '>>'; waiting = '..'; stalled = '!! STALLED'; attention = '!!'; done = 'OK' }
+        foreach ($a in $now) {
+            $t = ConvertTo-WddDate $a.atUtc
+            $for = $(if ($a.sinceUtc -and $a.kind -ne 'done' -and (ConvertTo-WddDate $a.sinceUtc)) { " (for $([int] ((Get-WddNow) - (ConvertTo-WddDate $a.sinceUtc)).TotalMinutes) min)" } else { '' })
+            $l.Add(('  {0}  {1,-2} {2}{3}' -f $(if ($t) { $t.ToLocalTime().ToString('HH:mm:ss') } else { '        ' }), $tag[[string] $a.kind], $a.text, $for))
+        }
+        $l.Add('')
+    }
     $l.Add("Last activity  : $(if ($s.Contains('lastActivityUtc') -and $s.lastActivityUtc) { "$(Format-WddAge $s.lastActivityUtc) ($($s.lastActivityUtc))" } else { 'none reported yet' })")
     # Orchestrator 1.3.0: the restart Windows needs, and whether the SYSTEM monitor still runs.
     $rv = $(if ($s.Contains('restart')) { $s.restart } else { $null })

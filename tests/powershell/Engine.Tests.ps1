@@ -47,6 +47,7 @@ function Reset-Sim {
         # simulated engine exceptions / failed batch calls, devices with problems, disabled services.
         ScanHResult = -2145124329; EngineException = 0; BatchCallFails = $false; Devices = @(); Disabled = @(); Searches = 0
         # Engine 2.1.0: the simulated Update Orchestrator (Settings refresh). The real one is never called.
+        HistoryIds = @{}
         OrchestratorAvailable = $true; OrchestratorScans = 0; OrchestratorCompletes = $true; OrchestratorRefuses = $false
         OrchestratorTime = [DateTime]::new(2026, 10, 19, 6, 0, 0, [DateTimeKind]::Utc)
     }
@@ -66,6 +67,8 @@ function Get-WdbBootTime { "boot-$($script:Sim.Boots)" }
 # Engine 2.0.0 read-only probes (readiness, pass D): simulated.
 function Get-WduServiceStates { $st = [ordered]@{}; foreach ($n in 'wuauserv', 'bits', 'cryptsvc', 'TrustedInstaller') { $st[$n] = [ordered]@{ status = 'Stopped'; startType = $(if ($script:Sim.ContainsKey('Disabled') -and $script:Sim.Disabled -contains $n) { 'Disabled' } else { 'Manual' }) } }; $st }
 function Test-WduAgentEnabled { $true }
+# Engine 2.2.0: Windows Update's own history (installed update IDs); the real one is never read.
+function Get-WduHistoryInstalledIds { $script:Sim.HistoryIds }
 function Get-WduDeviceProblems { , @($(if ($script:Sim.ContainsKey('Devices')) { $script:Sim.Devices } else { @() })) }
 # Engine 2.1.0: Update Orchestrator boundary (Settings > Windows Update), simulated. A scan request
 # completes by advancing the last successful scan time and makes AppearsAfterRefresh updates visible.
@@ -882,10 +885,36 @@ $tests['engine 2.1.0 standard mode: every category installed (previews and optio
     $r = Get-Result $c
     Assert-Equal (@($r.installed | ForEach-Object { $_.kbs[0] } | Sort-Object) -join ',') 'DRV0001,DRV0002,KB2267602,KB5990001,KB5990002,KB5990003,KB5990004,KB5990005,KB890830' 'everything but the firmware'
     Assert-True (@($r.skipped | Where-Object { $_.kbs[0] -eq 'DRV0003' -and $_.reason -eq 'firmware (never installed automatically)' -and $_.class -eq 'firmware' }).Count -eq 1) 'firmware excluded and reported'
-    Assert-Equal "$($r.policy.previewUpdates) $($r.engineVersion)" 'True 2.1.0' 'policy and version recorded'
+    Assert-Equal "$($r.policy.previewUpdates) $($r.engineVersion)" 'True 2.2.0' 'policy and version recorded'
     Assert-Equal (@($r.installed | Where-Object { $_.preview } | ForEach-Object { $_.class } | Sort-Object) -join ',') 'dotnetPreview,windowsPreview' 'previews marked in the installed list'
     Assert-Equal $r.updateState 'UpToDateUnderPolicy' 'the firmware stays offered: up to date under the selected policy'
     Assert-Equal "$($r.summary.installed) $($r.summary.excluded) $($r.summary.previewsExcluded) $($r.summary.remaining)" '9 1 0 0' 'summary counts'
+}
+
+$tests['engine 2.2.0 ledger: every offered update in exactly one group (installed by kind, superseded, installed by Windows, excluded, failed, remaining); named counters'] = {
+    $u = New-MixedUpdates
+    $u += (New-SimUpdate KB5990009 -Upgrade -Title 'Windows 11, version 26H2')
+    Reset-Sim $u
+    $c = New-TestConfig @{ drivers = 'include'; optionalUpdates = 'install'; previewUpdates = $true }
+    Assert-Equal (Invoke-WduMain $c) 'Finished:Succeeded' 'outcome'
+    $l = (Get-Result $c).ledger
+    Assert-Equal "$($l.discovered) $($l.installed.total) $($l.installed.drivers) $($l.installed.optional) $($l.installed.previews)" '11 9 2 0 2' 'discovered and installed by kind (the optional driver counts as a driver, never twice)'
+    Assert-Equal "$($l.excludedTotal) $($l.excluded.firmware) $($l.excluded.featureUpdates) $($l.failed) $($l.remaining) $($l.stillOffered)" '2 1 1 0 0 2' 'firmware and the feature update excluded by policy'
+    Assert-True ($l.reconciled -and $l.source -match 'not the list Settings') "reconciled, and says it is the WDB search: $($l | ConvertTo-Json -Compress -Depth 4)"
+    $st = Get-Content -LiteralPath (Join-Path $c.dataRoot 'Updates\status.json') -Raw | ConvertFrom-Json
+    Assert-True ($null -ne $st.installedDrivers -and $null -ne $st.discovered -and $st.phaseSinceUtc) 'status.json has named counters and when the phase began'
+}
+
+$tests['engine 2.2.0 ledger: an update no longer offered is "installed by Windows" only when its history says so, otherwise superseded'] = {
+    $a = New-SimUpdate KB5991001 -Title 'Update A'
+    $b = New-SimUpdate KB5991002 -Title 'Update B'
+    Reset-Sim @($a, $b)
+    $st = New-WduState
+    foreach ($x in $a, $b) { $st.offered[$x.Id] = [ordered]@{ title = $x.Title; kbs = @($x.Kbs); kind = 'Update'; pass = 'B'; firstSeenUtc = 'x' } }
+    $l = Get-WduLedger $st @() @{ drivers = 'include'; optionalUpdates = 'install'; previewUpdates = $true; featureUpdates = 'skip'; excludedKbs = @(); maxAttemptsPerUpdate = 3 } @{ 'id-KB5991001' = $true }
+    Assert-Equal "$($l.discovered) $($l.alreadySatisfied) $($l.superseded) $($l.reconciled)" '2 1 1 True' 'history decides'
+    $n = Get-WduLedger $st @() @{ drivers = 'include'; optionalUpdates = 'install'; previewUpdates = $true; featureUpdates = 'skip'; excludedKbs = @(); maxAttemptsPerUpdate = 3 } $null
+    Assert-Equal "$($n.historyAvailable) $($n.superseded) $($n.alreadySatisfied)" 'False 2 0' 'without the history nothing is claimed as installed by Windows'
 }
 
 $tests['engine 2.1.0 previews off: only the Windows and .NET previews are excluded; optional drivers and every other update still install'] = {

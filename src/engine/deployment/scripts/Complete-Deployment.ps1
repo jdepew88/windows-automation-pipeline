@@ -207,7 +207,7 @@ function New-WddReport {
         # Engine 2.0.0: engine version, failure categories, engine exceptions (never counted as update
         # failures), readiness, passes, restarts, drivers with their devices and the final verification.
         if ($r) {
-            foreach ($k in 'engineVersion', 'category', 'technicianAction', 'stopReason', 'readiness', 'passes', 'restarts', 'failedByCategory', 'drivers', 'verification', 'notAttempted', 'updateState', 'updateStateText', 'summary', 'settingsRefresh') { if ($r.ContainsKey($k)) { $wuReport[$k] = $r[$k] } }
+            foreach ($k in 'engineVersion', 'category', 'technicianAction', 'stopReason', 'readiness', 'passes', 'restarts', 'failedByCategory', 'drivers', 'verification', 'notAttempted', 'updateState', 'updateStateText', 'summary', 'settingsRefresh', 'ledger', 'startedUtc', 'finishedUtc') { if ($r.ContainsKey($k)) { $wuReport[$k] = $r[$k] } }
             $wuReport.engineExceptions = @(@($r['engineExceptions']) | Where-Object { $_ } | ForEach-Object { [ordered]@{ operation = $_['operation']; type = $_['type']; hresult = $_['hresult']; message = $_['message']; line = $_['line']; statement = $_['statement']; updates = @($_['updates']) } })
             if ($r['technicianAction']) { $remaining += "Windows Update: $($r['technicianAction'])" }
             if ($r['verification'] -and $r['verification']['devicesWithProblems']) { $wuReport.devicesAfterUpdates = @($r['verification']['devicesWithProblems']).Count }
@@ -226,7 +226,7 @@ function New-WddReport {
         # Phase 5: lifecycle, failure class and attempt totals come from result schema 2 (absent in schema 1).
         $pk = @(if ($r) { @($r.packages) | Where-Object { $_ } | ForEach-Object {
             $x = [ordered]@{ name = $_.name; packageIdentifier = $_.packageIdentifier; source = $_.source; status = $_.status; attempts = $_.attempts; exitCode = $_.exitCode; message = $_.message }
-            foreach ($k in 'operationId', 'lifecycle', 'failureClass', 'retryable', 'detection', 'totalAttempts', 'manualRetries', 'installerExitCode') { if ($_.ContainsKey($k)) { $x[$k] = $_[$k] } }
+            foreach ($k in 'operationId', 'lifecycle', 'failureClass', 'retryable', 'detection', 'totalAttempts', 'manualRetries', 'installerExitCode', 'installMethod', 'timing') { if ($_.ContainsKey($k)) { $x[$k] = $_[$k] } }
             $x.verification = Get-WddAppVerification $x
             $x
         } })
@@ -234,6 +234,7 @@ function New-WddReport {
         foreach ($v in 'Verified', 'EngineReported', 'NotVerified', 'Failed', 'Deferred', 'Incomplete') { $verification[$v] = @($pk | Where-Object { $_.verification -eq $v }).Count }
         $add = @(if ($r) { @($r.additionalSoftware) | Where-Object { $_ } })
         $appsReport = [ordered]@{ state = $apps.state; status = $apps.status; reason = $apps.detail; reboots = $apps.reboots
+                                  timing = $(if ($r -and $r.ContainsKey('timing')) { $r.timing } else { $null }); runtime = $(if ($r -and $r.ContainsKey('runtime')) { $r.runtime } else { $null })
                                   counts = $(if ($r) { $r.counts } else { $null }); packages = $pk; additionalSoftware = $add
                                   requiresInteraction = @($pk | Where-Object { $_.status -eq 'RequiresInteraction' } | ForEach-Object { $_.name })
                                   verification = $verification
@@ -436,7 +437,11 @@ function Format-WddReport {
         $w = $Report.windowsUpdate
         $l.Add("  Result: $($w.status) ($($w.state)). $($w.reason)")
         $l.Add("  Installed: $($w.installed)  Skipped by policy: $($w.skipped)  Restarts: $($w.reboots)")
-        if ($w.Contains('installedOptional') -and $null -ne $w.installedOptional) { $l.Add("  Of these: optional updates $($w.installedOptional), drivers $($w.installedDrivers)") }
+        # Update engine 2.2.0: the reconciled ledger (every offered update in one group); older results: the two counters, named.
+        if ($w.Contains('ledger') -and $w.ledger) {
+            $lg = $w.ledger; $in = $lg['installed']
+            $l.Add("  Ledger (WDB search, not Settings): discovered $($lg['discovered']), attempted $($lg['attempted']), installed $($in['total']) (drivers $($in['drivers']), optional $($in['optional']), previews $($in['previews'])), superseded $($lg['superseded']), installed by Windows itself $($lg['alreadySatisfied']), excluded by policy $($lg['excludedTotal']), failed $($lg['failed']), need a person $($lg['needsPerson']), still applicable $($lg['remaining']); reconciled: $($lg['reconciled'])")
+        } elseif ($w.Contains('installedOptional') -and $null -ne $w.installedOptional) { $l.Add("  Of these: drivers $($w.installedDrivers); updates Windows marks optional (drivers and previews included) $($w.installedOptional)") }
         foreach ($f in @($w.failedUpdates)) { $l.Add("  FAILED  $((@($f.kbs) -join ', ')) $($f.title) ($($f.attempts) attempts, $($f.lastHResult)$(if ($f.Contains('category') -and $f.category) { ", $($f.category)" }))") }
         # Engine 2.0.0: version, readiness, passes, categories, engine exceptions, drivers and devices.
         if ($w.Contains('engineVersion') -and $w.engineVersion) { $l.Add("  Engine: $($w.engineVersion)$(if ($w.Contains('stopReason') -and $w.stopReason) { "; stopped because: $($w.stopReason)" })") }
@@ -468,6 +473,28 @@ function Format-WddReport {
         }
         foreach ($s in @($a.additionalSoftware)) { $l.Add(('  {0,-20} {1} (Additional Software) {2}' -f $s.status, $s.name, $s.message)) }
     } else { $l.Add('  Not part of this deployment.') }
+    # Application engine 1.8.0: measured timing for a physical comparison (never an estimate).
+    $tm = $(if ($Report.applications -and $Report.applications.Contains('timing')) { $Report.applications.timing } else { $null })
+    if ($tm -or ($Report.windowsUpdate -and $Report.windowsUpdate.Contains('startedUtc'))) {
+        $l.Add('')
+        $l.Add('Performance (measured on this computer; times in UTC)')
+        $span = { param($a, $b) $x = ConvertTo-WddDate $a; $y = ConvertTo-WddDate $b; if ($x -and $y) { "$([Math]::Round(($y - $x).TotalMinutes, 1)) min" } else { '-' } }
+        if ($Report.windowsUpdate -and $Report.windowsUpdate.Contains('startedUtc')) { $w = $Report.windowsUpdate; $l.Add("  Windows Update     : $($w.startedUtc) -> $($w['finishedUtc']) ($(& $span $w.startedUtc $w['finishedUtc'])), restarts $($w.reboots)") }
+        if ($tm) {
+            $l.Add("  Application stage  : $($tm['stageStartedUtc']) -> $($tm['stageFinishedUtc']) ($($tm['totalMinutes']) min in total, $($tm['activeMinutes']) min of active work)")
+            $l.Add("  Waiting for updates: $($tm['waitForServicingMinutes']) min (from $($tm['waitForServicingStartedUtc']) until $($tm['servicingDoneUtc']))")
+            $l.Add("  Downloads          : $($tm['downloadsStartedUtc']) -> $($tm['downloadsFinishedUtc']); $($tm['downloadedPackages']) package(s), $([Math]::Round([double] $tm['downloadedBytes'] / 1MB)) MB, $($tm['downloadSeconds']) s in total")
+            $l.Add("  Installations      : $($tm['installationsStartedUtc']) -> $($tm['installationsFinishedUtc']); $($tm['installSeconds']) s in winget install")
+            $l.Add("  Cache              : $($tm['cacheHits']) installed with their verified download, $($tm['cacheMisses']) downloaded again by WinGet, $($tm['notDownloadedAhead']) not downloaded ahead")
+            $l.Add("  Restart downtime   : $($tm['restartDowntimeMinutes']) min")
+            $l.Add("  Outcome            : $($tm['verified']) verified, $($tm['needsPerson']) need a person, $($tm['notAttempted']) not attempted, $($tm['failed']) failed")
+            $slow = @(@($Report.applications.packages) | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['timing'] -is [System.Collections.IDictionary] -and $null -ne $_['timing']['installSeconds'] } | Sort-Object { [double] $_['timing']['installSeconds'] } -Descending | Select-Object -First 15)
+            if ($slow.Count) {
+                $l.Add('  Slowest installations (install s / download s):')
+                foreach ($p in $slow) { $l.Add(('    {0,8} / {1,-8} {2} ({3})' -f $p['timing']['installSeconds'], $(if ($null -ne $p['timing']['downloadSeconds']) { $p['timing']['downloadSeconds'] } else { '-' }), $p.name, $(if ($p['installMethod']) { $p['installMethod'] } else { '-' }))) }
+            }
+        }
+    }
     $l.Add('')
     if ($Report.Contains('updatePolicy') -and $Report.updatePolicy) {
         $l.Add('Ongoing Windows Update policy (after the initial updates)')

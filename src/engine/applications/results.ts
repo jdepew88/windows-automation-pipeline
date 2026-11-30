@@ -183,6 +183,36 @@ export const PipelineSchema = z
   })
   .strict();
 
+const iso = z.string().nullable();
+/** Engine 1.8.0: the stage's measured timing (for a physical test; never estimated). */
+export const TimingSchema = z
+  .object({
+    stageStartedUtc: iso,
+    stageFinishedUtc: z.string(),
+    totalMinutes: z.number().min(0).nullable(),
+    downloadsStartedUtc: iso,
+    downloadsFinishedUtc: iso,
+    installationsStartedUtc: iso,
+    installationsFinishedUtc: iso,
+    waitForServicingStartedUtc: iso,
+    servicingDoneUtc: iso,
+    waitForServicingMinutes: z.number().min(0),
+    restartDowntimeMinutes: z.number().min(0),
+    activeMinutes: z.number().min(0),
+    downloadedPackages: n0,
+    downloadedBytes: n0,
+    downloadSeconds: z.number().min(0),
+    installSeconds: z.number().min(0),
+    cacheHits: n0,
+    cacheMisses: n0,
+    notDownloadedAhead: n0,
+    verified: n0,
+    needsPerson: n0,
+    notAttempted: n0,
+    failed: n0,
+  })
+  .strict();
+
 const PackageResult = z
   .object({
     key: z.string(),
@@ -207,6 +237,8 @@ const PackageResult = z
     /** Engine 1.8.0: why winget install did not use the verified download. */
     cacheFallback: z.object({ atUtc: z.string(), message: z.string() }).strict().optional(),
     download: Download.optional(),
+    /** Engine 1.8.0: measured seconds downloading and installing this package. */
+    timing: z.object({ downloadSeconds: z.number().min(0).nullable(), installSeconds: z.number().min(0).nullable() }).strict().optional(),
   })
   .strict();
 
@@ -328,6 +360,7 @@ export const ApplicationsResultSchema = z
     /** Engine 1.8.0: the runtime budget and the download/installation pipeline. */
     runtime: RuntimeSummarySchema.optional(),
     pipeline: PipelineSchema.optional(),
+    timing: TimingSchema.optional(),
   })
   .strict();
 export type ApplicationsResult = z.infer<typeof ApplicationsResultSchema>;
@@ -430,6 +463,7 @@ export const RESULTS_JSON_SCHEMA = {
           },
           installMethod: { enum: [...INSTALL_METHODS], description: 'Engine 1.8.0: cache = winget install used the verified download; online = winget install downloaded the installer itself.' },
           deadlineState: { enum: [...DEADLINE_STATES], description: 'Engine 1.8.0: what the runtime limit found a NotAttempted package doing.' },
+          timing: { type: 'object', additionalProperties: false, required: ['downloadSeconds', 'installSeconds'], properties: { downloadSeconds: { type: ['number', 'null'], minimum: 0 }, installSeconds: { type: ['number', 'null'], minimum: 0 } } },
           cacheFallback: { type: 'object', additionalProperties: false, required: ['atUtc', 'message'], properties: { atUtc: str, message: str } },
           download: {
             type: 'object',
@@ -517,6 +551,10 @@ export const RESULTS_JSON_SCHEMA = {
         deadlineReachedUtc: nullableStr,
         migrated: { type: 'boolean' },
       },
+    },
+    timing: {
+      type: 'object',
+      description: 'Engine 1.8.0: measured stage timing (UTC times, minutes, seconds): downloads, installations, the wait for Windows Update and drivers, restart downtime, cache hits and misses, and outcome counts.',
     },
     pipeline: {
       type: 'object',

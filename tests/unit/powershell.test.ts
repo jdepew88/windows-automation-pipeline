@@ -92,7 +92,7 @@ describe.skipIf(!onWindows)('PowerShell (Windows only)', () => {
       expect(out).toMatch(/\b\d+ passed, 0 failed/);
       const all = readdirSync(dir);
       const results = all.filter((f) => !f.startsWith('restoration-'));
-      expect(results.sort()).toEqual(['bootstrap-failed.json', 'engine180-deadline.json', 'engine180-download-first.json', 'failures.json', 'followup.json', 'offline.json', 'phase5-backup.json', 'phase5-example-after.json', 'phase5-example-before.json', 'phase5-exhausted.json', 'phase5-recovered.json', 'phase6-restored.json', 'succeeded.json', 'verification.json']);
+      expect(results.sort()).toEqual(['bootstrap-failed.json', 'engine180-deadline.json', 'engine180-download-first.json', 'engine180-timing.json', 'failures.json', 'followup.json', 'offline.json', 'phase5-backup.json', 'phase5-example-after.json', 'phase5-example-before.json', 'phase5-exhausted.json', 'phase5-recovered.json', 'phase6-restored.json', 'succeeded.json', 'verification.json']);
       // Phase 6: restoration.json written by the engine matches the published schema.
       expect(all.filter((f) => f.startsWith('restoration-'))).toEqual(['restoration-phase6.json']);
       const restoration = RestorationResultSchema.safeParse(JSON.parse(stripBom(readFileSync(join(dir, 'restoration-phase6.json'), 'utf8'))));

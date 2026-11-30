@@ -646,7 +646,7 @@ Test-Scenario 'report: how each application was confirmed; Windows Update option
     Assert-True (@($r.remainingTasks) -match 'KB5099999.*needs a person').Count 'update needing a person is a follow-up'
     Assert-True (@($r.remainingTasks) -match '^Application VLC: reported installed, but WinGet does not find').Count 'not-verified install is a follow-up'
     $text = Get-Content -LiteralPath $script:Paths.ReportText -Raw
-    Assert-True ($text -match 'Of these: optional updates 2, drivers 1' -and $text -match '<NotVerified>' -and $text -match 'Confirmation: Verified 1') 'text report'
+    Assert-True ($text -match 'Of these: drivers 1; updates Windows marks optional \(drivers and previews included\) 2' -and $text -match '<NotVerified>' -and $text -match 'Confirmation: Verified 1') 'text report'
 }
 
 Test-Scenario 'progress window: one per session, refreshes every 7 seconds, opens automatically only while the deployment runs, shows the monitor address' {

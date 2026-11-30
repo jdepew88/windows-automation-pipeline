@@ -131,6 +131,7 @@ function Test-WdaAvailable {
     $s = Get-SimPackage $P
     if (-not $s) { return 'NotFound' }
     $s.ShowCalls++
+    if ($script:Sim.ContainsKey('ShowHook') -and $script:Sim.ShowHook) { & $script:Sim.ShowHook }
     if ($s.Behavior -eq 'notfound') { return 'NotFound' }
     'Available'
 }
@@ -1750,6 +1751,40 @@ $tests['engine 1.8.0 review: with download-first off, the pre-installation check
     Assert-Equal (Invoke-Logons $c)[-1] 'Finished:Succeeded' 'done'
     Assert-True ($script:Sim.Packages[0].ListCalls -ge 1) 'winget list was used for the installed package'
     Assert-Equal $script:Sim.Downloads.Count 0 'nothing downloaded'
+}
+
+$tests['engine 1.8.0: downloads start as soon as WinGet is ready, before the availability check, while Windows Update runs; installation waits for it'] = {
+    $pk = @(1..4 | ForEach-Object { $s = New-SimPackage "Vendor.Early$_"; $s.Download = @{ Type = 'wix' }; $s })
+    Reset-Sim $pk
+    $script:Sim.WuTask = $true
+    $c = New-DlConfig $script:Sim.Packages
+    $c.coordination.windowsUpdate.enabled = $true
+    New-Item -ItemType Directory -Path (Join-Path $c.dataRoot 'Updates') -Force | Out-Null
+    Set-Content -LiteralPath $c.coordination.windowsUpdate.stateFile -Value '{ "final": null, "starts": 1 }'
+    # The first "winget show" already finds downloads running: they began before the availability check.
+    $script:Sim.AtFirstShow = $null
+    $script:Sim.ShowHook = { if ($null -eq $script:Sim.AtFirstShow) { $script:Sim.AtFirstShow = $script:Sim.Downloads.Count } }
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForUpdates' 'waits for Windows Update'
+    Assert-Equal $script:Sim.AtFirstShow 3 'three downloads (the limit) were started before the first availability check'
+    Assert-Equal "$($script:Sim.Downloads.Count) $($pk[0].InstallCalls)" '4 0' 'all downloaded during the wait; nothing installed'
+    $st = Read-WdaJson (Get-StateFile $c)
+    Assert-True ($st.gate.firstWaitUtc -and [int] $st.gate.waitedSeconds -ge 60 -and -not $st.gate.openedUtc) 'the wait for servicing is recorded'
+}
+
+$tests['engine 1.8.0: timing for the physical test: downloads, installations, servicing wait, cache hits and misses, per-package seconds'] = {
+    $a = New-SimPackage 'Vendor.Fast'; $a.Download = @{ Type = 'wix'; Seconds = 30 }; $a.Minutes = 2
+    $b = New-SimPackage 'Vendor.Moved'; $b.Download = @{ Type = 'inno' }; $b.Minutes = 3
+    Reset-Sim @($a, $b, (New-SimPackage '9MSPC6MP8FM4' -Source msstore))
+    $script:Sim.StageMismatch = @('Vendor.Moved')
+    $c = New-DlConfig $script:Sim.Packages
+    Assert-Equal (Invoke-Logons $c)[-1] 'Finished:Succeeded' 'done'
+    $r = Get-Result $c
+    $t = $r.timing
+    Assert-Equal "$($t.cacheHits) $($t.cacheMisses) $($t.notDownloadedAhead) $($t.verified) $($t.failed) $($t.notAttempted) $($t.downloadedPackages)" '1 1 1 3 0 0 2' 'hits, misses, Store not downloaded, outcomes'
+    Assert-Equal "$($t.installSeconds)" '300' 'install seconds measured around winget install (2 + 3 min)'
+    Assert-True ($t.downloadsStartedUtc -and $t.downloadsFinishedUtc -and $t.installationsStartedUtc -and $t.installationsFinishedUtc -and $null -ne $t.totalMinutes) "times recorded: $($t | ConvertTo-Json -Compress)"
+    Assert-Equal "$((Get-Pkg $r 'Vendor.Fast').timing.installSeconds) $((Get-Pkg $r 'Vendor.Fast').timing.downloadSeconds)" '120 30' 'per package'
+    Save-Result $c 'engine180-timing'
 }
 
 $tests['engine 1.8.0: download eligibility and arguments'] = {
