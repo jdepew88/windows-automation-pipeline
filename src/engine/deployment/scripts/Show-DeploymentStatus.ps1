@@ -118,8 +118,8 @@ function Format-WddStatus {
             # Application engine 1.8.0: downloads apart from installations, and the runtime budget (active work only).
             if ($st.Contains('counts') -and $st.counts.Contains('pipeline') -and $st.counts['pipeline'] -is [System.Collections.IDictionary]) {
                 $pl = $st.counts['pipeline']
-                if ([int] $pl['downloading'] -or [int] $pl['downloaded'] -or [int] $pl['local']) {
-                    $l.Add("  downloads: $([int] $pl['downloading']) running, $([int] $pl['downloaded']) verified and waiting$(if ([int64] $pl['downloadedBytes']) { " ($([Math]::Round([int64] $pl['downloadedBytes'] / 1MB)) MB)" }); installed from the download $([int] $pl['local']), online $([int] $pl['online'])")
+                if ([int] $pl['downloading'] -or [int] $pl['downloaded'] -or [int] $pl['fromCache']) {
+                    $l.Add("  downloads: $([int] $pl['downloading']) running, $([int] $pl['downloaded']) verified and waiting$(if ([int64] $pl['downloadedBytes']) { " ($([Math]::Round([int64] $pl['downloadedBytes'] / 1MB)) MB)" }); installed with the verified download $([int] $pl['fromCache']), downloaded by WinGet $([int] $pl['online'])")
                 }
                 if ([string] $pl['downloadBlocked']) { $l.Add("  downloads paused: $($pl['downloadBlocked'])") }
             }

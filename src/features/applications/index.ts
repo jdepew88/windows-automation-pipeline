@@ -194,7 +194,7 @@ export const settings: SettingDef[] = [
     label: 'Download installers first',
     control: 'checkbox',
     description:
-      'WinGet packages are downloaded ahead with "winget download" (WinGet verifies each installer\'s SHA-256; the engine checks it again before use), several at a time, while installations still run one at a time. Microsoft Store, portable and MSIX packages, archives and packages with dependencies always install online. The hash check is never bypassed.',
+      'WinGet packages are downloaded ahead with "winget download" (WinGet verifies each installer\'s SHA-256; the engine checks it again before use), several at a time, while installations still run one at a time with "winget install". Microsoft Store packages and packages that need a person are not downloaded ahead. The hash check is never bypassed.',
     applicability: `${APPLIES}; WinGet 1.8 or later`,
     stages: ['firstLogon'],
     mapping: 'applications-config.json › downloadFirst.enabled',
@@ -216,15 +216,15 @@ export const settings: SettingDef[] = [
     verification: 'unverified',
   },
   {
-    path: 'applications.downloadFirst.localInstall',
+    path: 'applications.downloadFirst.installFromCache',
     section: 'applications',
-    label: 'Install from the verified download',
+    label: 'Install with the verified download',
     control: 'checkbox',
     description:
-      'Runs msi, wix, burn, inno and nullsoft installers (and exe installers whose manifest documents silent switches) directly from the verified file, with exactly the silent switches WinGet would use. An unexpected result falls back to winget install in the same attempt. Off: the download only warms the cache and winget install installs.',
+      'Hands each verified download to "winget install", which reuses an installer downloaded separately after checking its SHA-256 again and installs it exactly as it installs anything (its own silent switches, MSI handling, dependencies and exit codes). The engine never runs an installer itself. If the source has moved on to another version, WinGet simply downloads again. Off: winget install downloads every installer again.',
     applicability: APPLIES,
     stages: ['firstLogon'],
-    mapping: 'applications-config.json › downloadFirst.localInstall',
+    mapping: 'applications-config.json › downloadFirst.installFromCache',
     advanced: true,
     visibleWhen: (p) => on(p) && p.applications.downloadFirst.enabled,
     verification: 'unverified',

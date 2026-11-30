@@ -40,7 +40,7 @@ describe('engine 1.8.0: runtime recommendation', () => {
     expect(s.applications.runtime.text).toMatch(/h of active installation time \(recommended for \d+ apps: \d+ h\)/);
     const plan = planPreview(p);
     expect(plan).toMatch(/Runtime: {7}4 h of active work .* Recommended for \d+ package\(s\): \d+ h\./);
-    expect(plan).toMatch(/Downloads: {5}download-first: up to 3 WinGet download\(s\) at once/);
+    expect(plan).toMatch(/Downloads: {5}download-first: up to 3 WinGet download\(s\) at once.*handed to "winget install"/);
   });
 });
 
@@ -49,7 +49,7 @@ describe('engine 1.8.0: download-first settings', () => {
     expect(profile().applications.downloadFirst).toEqual(DOWNLOAD_FIRST_DEFAULTS);
     const c = applicationsConfig(profile());
     expect(c.engineVersion).toBe('1.8.0');
-    expect(c.downloadFirst).toEqual({ enabled: true, prefetchDuringUpdates: true, localInstall: true, concurrentDownloads: 3, maxCacheGB: 20, reserveFreeGB: 15, downloadTimeoutMinutes: 30 });
+    expect(c.downloadFirst).toEqual({ enabled: true, prefetchDuringUpdates: true, installFromCache: true, concurrentDownloads: 3, maxCacheGB: 20, reserveFreeGB: 15, downloadTimeoutMinutes: 30 });
     expect(applicationsConfig(profile((p) => (p.applications.downloadFirst.enabled = false))).downloadFirst.enabled).toBe(false);
   });
 
@@ -88,6 +88,13 @@ describe('engine 1.8.0: safety of the download pipeline (static)', () => {
     expect(engineSource).toMatch(/if \(\$hash -ne \$man\.Sha256\)/);
   });
 
+  it('the engine never runs an installer itself: winget install reuses the verified download from the WinGet download folder', () => {
+    expect(engineSource).not.toMatch(/function Invoke-WdaLocalInstaller|function Get-WdaLocalInstallPlan|function ConvertFrom-WdaInstallerResult/);
+    expect(engineSource).toMatch(/Join-Path \(Get-WdaWinGetTempRoot\) "\$PackageIdentifier\.\$Version"/);
+    expect(engineSource).toMatch(/Join-Path \$dir \(\[string\] \$Download\.sha256\)\.ToLowerInvariant\(\)/);
+    expect(engineSource).toMatch(/\$r = Install-WdaPackage \$p/);
+  });
+
   it('Microsoft Store packages are never downloaded ahead', () => {
     expect(engineSource).toMatch(/if \(\$P\.source -eq 'msstore'\) \{ return 'Microsoft Store packages install online/);
   });
@@ -104,7 +111,7 @@ describe('engine 1.8.0: result contract', () => {
     key: 'winget:git.git', name: 'Git', packageIdentifier: 'Git.Git', source: 'winget', status: 'NotAttempted', attempts: 0, exitCode: '', message: 'Not attempted: the application runtime limit was reached.', timestampUtc: '2026-11-30T10:00:00Z',
     operationId: 'app:winget:git.git', lifecycle: 'NotAttempted', failureClass: 'Deadline', retryable: true, detection: '', nextAttemptUtc: null, waitingFor: '', totalAttempts: 0, manualRetries: 0, history: [],
     verification: 'NotApplicable', verificationEvidence: [], verificationNote: '', outcome: 'NotAttemptedDeadline', deadlineState: 'downloaded',
-    download: { status: 'Verified', plan: 'local', planReason: 'verified inno installer from the cache', installerType: 'inno', version: '2.56.1', bytes: 66870448, seconds: 41.5, attempts: 1, message: '' },
+    download: { status: 'Verified', plan: 'cache', planReason: 'verified inno installer, handed to winget install', installerType: 'inno', version: '2.56.1', bytes: 66870448, seconds: 41.5, attempts: 1, message: '' },
   };
 
   it('NotAttempted is a terminal status with its own outcomes, never a failure', () => {
@@ -125,7 +132,7 @@ describe('engine 1.8.0: result contract', () => {
       retryPolicy: { automatic: true, maxAttempts: 3, baseDelaySeconds: 60, maxDelaySeconds: 900, jitterRatio: 0.2, continueAfterFailure: true, maxNetworkDeferrals: 6 },
       recoveries: [], stateRecoveredFrom: '',
       runtime: { startedUtc: '2026-11-30T06:00:00Z', usedMinutes: 240, limitMinutes: 240, remainingMinutes: 0, phase: 'waiting', phasesMinutes: { waiting: 61.5, downloading: 3, installing: 220, verifying: 12, retryWait: 5, restarting: 9 }, sessions: 2, deadlineReachedUtc: '2026-11-30T10:00:00Z', migrated: false },
-      pipeline: { selected: 1, alreadyInstalled: 0, downloaded: 1, downloading: 0, installing: 0, verified: 0, pendingRestart: 0, skipped: 0, failed: 0, needsPerson: 0, notAttempted: 1, interrupted: 0, downloadedBytes: 66870448, remainingDownloadBytes: null, online: 0, local: 0, downloadBlocked: '' },
+      pipeline: { selected: 1, alreadyInstalled: 0, downloaded: 1, downloading: 0, installing: 0, verified: 0, pendingRestart: 0, skipped: 0, failed: 0, needsPerson: 0, notAttempted: 1, interrupted: 0, downloadedBytes: 66870448, remainingDownloadBytes: null, online: 0, fromCache: 0, downloadBlocked: '' },
     };
     expect(ApplicationsResultSchema.safeParse(r).success).toBe(true);
     expect(ApplicationsResultSchema.safeParse({ ...r, packages: [{ ...pkg, download: { ...pkg.download, path: 'C:\\x' } }] }).success).toBe(false);

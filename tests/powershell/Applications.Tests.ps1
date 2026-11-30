@@ -24,6 +24,7 @@ function Assert-Equal($Actual, $Expected, [string] $Message) {
     if ("$Actual" -ne "$Expected") { throw "ASSERT: $Message. Expected <$Expected>, got <$Actual>." }
 }
 function Assert-True($Value, [string] $Message) { if (-not $Value) { throw "ASSERT: $Message" } }
+function Assert-False($Value, [string] $Message) { if ($Value) { throw "ASSERT (expected false): $Message" } }
 
 # ------------------------------------------------------------------------------------------------
 # Simulated machine
@@ -58,7 +59,7 @@ function Reset-Sim {
         WinGetTemp = (Join-Path ([IO.Path]::GetTempPath()) ("wda-test-wingettemp-" + [Guid]::NewGuid().ToString('N')))
         # Engine 1.8.0: simulated "winget download", disk space, the installed-package index and installers run from the cache.
         InstalledIndex = $null; Downloads = New-Object System.Collections.Generic.List[object]; ActiveDownloads = 0; MaxActiveDownloads = 0
-        StoppedDownloads = 0; LocalRuns = New-Object System.Collections.Generic.List[object]; Installing = 0; MaxInstalling = 0
+        StoppedDownloads = 0; CacheInstalls = 0; StageMismatch = @(); Installing = 0; MaxInstalling = 0
         FreeBaseGB = 500.0; DownloadGB = 0.0; MaxCacheDirs = 0; InstallCheck = $null; Tamper = @(); HashCalls = @{}
     }
 }
@@ -141,7 +142,25 @@ function Install-WdaPackage {
     if ($script:Sim.InstallCheck) { & $script:Sim.InstallCheck $s }
     # Engine 1.8.0: an installation that takes time (the runtime budget counts it).
     if ($s.ContainsKey('Minutes')) { $script:Sim.Now = $script:Sim.Now.AddMinutes([double] $s.Minutes) }
+    # Engine 1.8.0: WinGet's own reuse of an installer downloaded separately (DownloadFlow.cpp
+    # CheckForExistingInstaller): %TEMP%\WinGet\<Id>.<Version>\<sha256>, taken when its hash matches.
+    # StageMismatch: the source now resolves another version, so WinGet looks elsewhere and downloads.
+    Use-SimStagedInstaller $s
     try { Install-SimPackageOnline $s $P } finally { Exit-SimInstall }
+}
+
+function Use-SimStagedInstaller {
+    param([hashtable] $S)
+    if (-not $S.ContainsKey('Download') -and -not $S.ContainsKey('Staged')) { return }
+    $spec = Get-SimDownloadSpec $S
+    $file = Join-Path $script:Sim.WinGetTemp ("{0}.{1}\{2}" -f $S.Id, $spec.Version, ('AB' * 32).ToLowerInvariant())
+    $S.Reused = $false
+    if ($script:Sim.StageMismatch -contains $S.Id -or -not (Test-Path -LiteralPath $file)) { return }
+    # WinGet verifies it (the simulated hash always matches here) and takes it: renamed, then installed.
+    Remove-Item -LiteralPath $file -Force
+    $S.Reused = $true
+    $S.ReuseCount = [int] $S['ReuseCount'] + 1
+    $script:Sim.CacheInstalls++
 }
 
 <# Engine 1.8.0: installations never overlap (online and from the cache). #>
@@ -250,10 +269,10 @@ function Install-WdaPackageAsUser {
 
 function Get-WdaInstalledIndex { param([hashtable] $Paths) $script:Sim.InstalledIndex }
 
-<# A package's download behaviour: Type, Seconds (until it finishes), Exit (winget download's code), Switches, Deps, LocalExit, LocalExitOnce. #>
+<# A package's download behaviour: Type, Seconds (until it finishes), Exit (winget download's code), Switches, Deps, Version. #>
 function Get-SimDownloadSpec {
     param([hashtable] $S)
-    $d = @{ Type = 'wix'; Seconds = 0; Exit = 0; Switches = $null; Deps = $false; LocalExit = 0; Version = '1.2.3' }
+    $d = @{ Type = 'wix'; Seconds = 0; Exit = 0; Switches = $null; Deps = $false; Version = '1.2.3' }
     if ($S.ContainsKey('Download') -and $S.Download) { foreach ($k in $S.Download.Keys) { $d[$k] = $S.Download[$k] } }
     $d
 }
@@ -318,24 +337,6 @@ function Stop-WdaDownloadProcess { param([hashtable] $Handle) if (-not $Handle.D
 function Get-WdaFreeBytes {
     param([string] $Path)
     [int64] (([double] $script:Sim.FreeBaseGB - [double] $script:Sim.DownloadGB * (Get-SimCacheDirCount $Path)) * 1GB)
-}
-
-function Invoke-WdaLocalInstaller {
-    param([hashtable] $Plan, [int] $TimeoutMinutes)
-    $leaf = Split-Path -Leaf $(if ($Plan.File -like '*msiexec.exe') { ($Plan.Arguments -split '"')[1] } else { $Plan.File })
-    $id = ($leaf -split '_')[0]
-    $s = $script:Sim.Packages | Where-Object { $_.Id -eq $id } | Select-Object -First 1
-    Enter-SimInstall
-    try {
-        if ($script:Sim.InstallCheck) { & $script:Sim.InstallCheck $s }
-        $script:Sim.LocalRuns.Add(@{ Id = $id; File = $Plan.File; Arguments = $Plan.Arguments; Exists = (Test-Path -LiteralPath $(if ($Plan.File -like '*msiexec.exe') { ($Plan.Arguments -split '"')[1] } else { $Plan.File })) })
-        $s.LocalCalls = [int] $s['LocalCalls'] + 1
-        if ($s.ContainsKey('Minutes')) { $script:Sim.Now = $script:Sim.Now.AddMinutes([double] $s.Minutes) }
-        $spec = Get-SimDownloadSpec $s
-        $code = [int] $spec.LocalExit
-        if ($code -eq 0 -or $code -eq 3010) { $s.Installed = $true; Add-SimEvidence $s }
-        @{ ExitCode = $code; TimedOut = $false; Output = '' }
-    } finally { Exit-SimInstall }
 }
 
 # Bootstrap adapters
@@ -1491,7 +1492,7 @@ $tests['engine 1.8.0: deadline classification: never started, downloaded, interr
     $mk = { param($k, $extra) $e = @{ key = $k; name = $k; status = 'Pending'; attempts = 0; interrupted = $false; nextAttemptUtc = $null; message = 'Attempt 1 failed.'; updatedUtc = $now }; foreach ($x in $extra.Keys) { $e[$x] = $extra[$x] }; $e }
     $st = @{ packages = @{
         'winget:a' = (& $mk 'winget:a' @{})
-        'winget:b' = (& $mk 'winget:b' @{ download = @{ status = 'Verified'; plan = 'local' } })
+        'winget:b' = (& $mk 'winget:b' @{ download = @{ status = 'Verified'; plan = 'cache' } })
         'winget:c' = (& $mk 'winget:c' @{ interrupted = $true; attempts = 1 })
         'winget:d' = (& $mk 'winget:d' @{ attempts = 1; nextAttemptUtc = $now })
         'winget:e' = (& $mk 'winget:e' @{ status = 'RequiresRestart' }) }; additional = @{}; settings = @{} }
@@ -1542,83 +1543,74 @@ $tests['engine 1.8.0: active time per phase; waiting and restarts are recorded b
 # ------------------------------------------------------------------------------------------------
 
 function New-DlConfig { param([object[]] $Packages, [hashtable] $Download = @{}, [hashtable] $Overrides = @{})
-    $d = @{ enabled = $true; prefetchDuringUpdates = $true; localInstall = $true; concurrentDownloads = 3; maxCacheGB = 20; reserveFreeGB = 15; downloadTimeoutMinutes = 30 }
+    $d = @{ enabled = $true; prefetchDuringUpdates = $true; installFromCache = $true; concurrentDownloads = 3; maxCacheGB = 20; reserveFreeGB = 15; downloadTimeoutMinutes = 30 }
     foreach ($k in $Download.Keys) { $d[$k] = $Download[$k] }
     $o = @{ downloadFirst = $d }
     foreach ($k in $Overrides.Keys) { $o[$k] = $Overrides[$k] }
     New-AppTestConfig $Packages -Overrides $o
 }
 function Get-SimPkg { param([string] $Id) $script:Sim.Packages | Where-Object { $_.Id -eq $Id } | Select-Object -First 1 }
-function Get-LocalRun { param([string] $Id) @($script:Sim.LocalRuns | Where-Object { $_.Id -eq $Id }) }
 function Get-CacheDirs { param([hashtable] $Config) $d = Join-Path $Config.dataRoot 'Applications\cache'; if (Test-Path -LiteralPath $d) { @(Get-ChildItem -LiteralPath $d -Directory -Force) } else { @() } }
 
-$tests['engine 1.8.0: download-first installs from the verified cache with exactly the switches WinGet would use'] = {
-    $wix = New-SimPackage '7zip.7zip'; $wix.Download = @{ Type = 'wix'; Switches = [ordered]@{ Silent = '/quiet /norestart'; SilentWithProgress = '/passive /norestart'; Log = '/log "<LOGPATH>"'; InstallLocation = 'INSTALLDIR="<INSTALLPATH>"' } }
-    $inno = New-SimPackage 'Git.Git'; $inno.Download = @{ Type = 'inno' }
-    $nsis = New-SimPackage 'Vendor.Nsis'; $nsis.Download = @{ Type = 'nullsoft' }
-    $exe = New-SimPackage 'Vendor.Exe'; $exe.Download = @{ Type = 'exe'; Switches = [ordered]@{ Silent = '/silent'; Custom = '/norestart /noicons' } }
-    $bare = New-SimPackage 'Vendor.BareExe'; $bare.Download = @{ Type = 'exe' }
-    $deps = New-SimPackage 'Vendor.WithDeps'; $deps.Download = @{ Type = 'wix'; Deps = $true }
-    $msix = New-SimPackage 'Microsoft.WindowsTerminal'; $msix.Download = @{ Type = 'msix' }
+$tests['engine 1.8.0: every WinGet installer type is installed by winget install with its verified download; the engine runs no installer'] = {
+    $pk = @(
+        @('7zip.7zip', 'wix'), @('Git.Git', 'inno'), @('Vendor.Nsis', 'nullsoft'), @('Vendor.Exe', 'exe'), @('Microsoft.VCRedist.2015+.x64', 'burn'),
+        @('Microsoft.WindowsTerminal', 'msix'), @('Vendor.Zip', 'zip'), @('Vendor.WithDeps', 'wix') | ForEach-Object { $s = New-SimPackage $_[0]; $s.Download = @{ Type = $_[1] }; $s })
+    $pk[-1].Download.Deps = $true
     $store = New-SimPackage '9MSPC6MP8FM4' -Source msstore
-    Reset-Sim @($wix, $inno, $nsis, $exe, $bare, $deps, $msix, $store)
+    Reset-Sim (@($pk) + @($store))
     $c = New-DlConfig $script:Sim.Packages
     $o = Invoke-Logons $c
     Assert-Equal $o[-1] 'Finished:Succeeded' 'all installed'
-    $logs = Join-Path $c.dataRoot 'Applications\logs\packages'
+    foreach ($s in $pk) { Assert-Equal "$($s.InstallCalls) $($s.Reused)" '1 True' "$($s.Id): one winget install, which took the verified download" }
+    Assert-Equal "$($store.InstallCalls) $(@($script:Sim.Downloads | Where-Object { $_.Id -eq '9MSPC6MP8FM4' }).Count)" '1 0' 'the Store package is never downloaded ahead; winget install installs it'
     $cache = Join-Path $c.dataRoot 'Applications\cache'
-    $w = @(Get-LocalRun '7zip.7zip')
-    Assert-Equal $w.Count 1 'wix from the cache'
-    Assert-True ($w[0].File -like '*\System32\msiexec.exe') 'msi/wix run through msiexec'
-    Assert-Equal $w[0].Arguments ('/i "{0}\winget_7zip.7zip\7zip.7zip_1.2.3_Machine_X64_wix_en-US.msi" /quiet /norestart /log "{1}\winget_7zip.7zip.installer.log"' -f $cache, $logs) 'msiexec /i, the manifest Silent switch, then Log; never InstallLocation, never a scope switch'
-    Assert-Equal @(Get-LocalRun 'Git.Git')[0].Arguments ('/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="{0}\winget_git.git.installer.log"' -f $logs) 'inno: the type default when the manifest has no switches'
-    Assert-Equal @(Get-LocalRun 'Vendor.Nsis')[0].Arguments '/S' 'nullsoft default'
-    Assert-Equal @(Get-LocalRun 'Vendor.Exe')[0].Arguments '/silent /norestart /noicons' 'exe: the manifest Silent, then Custom'
-    Assert-True (@($script:Sim.LocalRuns | Where-Object { -not $_.Exists }).Count -eq 0) 'every installer ran from a file that existed in the cache'
-    foreach ($id in 'Vendor.BareExe', 'Vendor.WithDeps', 'Microsoft.WindowsTerminal', '9MSPC6MP8FM4') {
-        Assert-Equal "$((Get-SimPkg $id).InstallCalls) $(@(Get-LocalRun $id).Count)" '1 0' "$id is installed by winget install"
-    }
-    Assert-Equal @($script:Sim.Downloads | Where-Object { $_.Id -eq '9MSPC6MP8FM4' }).Count 0 'Microsoft Store packages are never downloaded'
     $a = @($script:Sim.Downloads | Where-Object { $_.Id -eq 'Git.Git' })[0].Arguments -join ' '
     Assert-Equal $a ('download --id Git.Git --exact --source winget --download-directory {0}\winget_git.git.partial --skip-dependencies --accept-package-agreements --accept-source-agreements --disable-interactivity' -f $cache) 'download command'
     Assert-True (@($script:Sim.Downloads | ForEach-Object { $_.Arguments } | Where-Object { $_ -match 'hash|ignore|force' }).Count -eq 0) 'no option that bypasses the hash check is ever used'
+    Assert-Equal ($script:Sim.Packages[0].Args -join ' ') 'install --id 7zip.7zip --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity' 'the installation is the ordinary winget install command'
     $r = Get-Result $c
-    Assert-Equal "$((Get-Pkg $r '7zip.7zip').installMethod) $((Get-Pkg $r 'Vendor.BareExe').installMethod)" 'local online' 'install method recorded'
-    Assert-Equal "$((Get-Pkg $r 'Vendor.BareExe').download.plan) $((Get-Pkg $r 'Vendor.WithDeps').download.planReason -match 'dependencies') $((Get-Pkg $r 'Microsoft.WindowsTerminal').download.planReason -match 'msix')" 'online True True' 'why it installed online'
-    Assert-Equal "$((Get-Pkg $r '9MSPC6MP8FM4').download.status)" 'NotApplicable' 'the Store package is not eligible'
-    Assert-Equal "$($r.pipeline.local) $($r.pipeline.online) $($r.pipeline.verified)" '4 4 8' 'pipeline counts'
+    Assert-Equal "$((Get-Pkg $r '7zip.7zip').installMethod) $((Get-Pkg $r '7zip.7zip').download.plan) $((Get-Pkg $r '9MSPC6MP8FM4').installMethod) $((Get-Pkg $r '9MSPC6MP8FM4').download.status)" 'cache cache online NotApplicable' 'install method and plan recorded'
+    Assert-Equal "$($r.pipeline.fromCache) $($r.pipeline.online) $($r.pipeline.verified)" '8 1 9' 'pipeline counts'
     Assert-Equal @(Get-CacheDirs $c).Count 0 'the cache is empty once everything is installed'
+    Assert-Equal @(Get-ChildItem -LiteralPath $script:Sim.WinGetTemp -Directory -ErrorAction SilentlyContinue).Count 0 "WinGet's folders for these versions are removed at the end"
     Assert-Equal $script:Sim.MaxInstalling 1 'one installation at a time'
     $s = Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\status.json') -Raw | ConvertFrom-Json
     Assert-True ($null -ne $s.pipeline -and $null -ne $s.runtime -and $null -ne $s.notAttempted) 'status.json has the pipeline, the runtime and notAttempted'
+    Assert-True (-not (Get-Command Invoke-WdaLocalInstaller -ErrorAction SilentlyContinue) -and -not (Get-Command Get-WdaLocalInstallPlan -ErrorAction SilentlyContinue)) 'the engine has no code that runs an installer itself'
     Save-Result $c 'engine180-download-first'
 }
 
-$tests['engine 1.8.0: a cached installer changed after verification is never run; winget install is used instead'] = {
+$tests['engine 1.8.0: a cached installer changed after verification is never handed to WinGet; winget install downloads it again'] = {
     $p = New-SimPackage 'Vendor.App'; $p.Download = @{ Type = 'wix' }
     Reset-Sim @($p, (New-SimPackage 'Git.Git'))
     $script:Sim.Tamper = @('Vendor.App_')
     $c = New-DlConfig $script:Sim.Packages
     $o = Invoke-Logons $c
-    Assert-Equal $o[-1] 'Finished:Succeeded' 'installed online'
-    Assert-Equal "$(@(Get-LocalRun 'Vendor.App').Count) $($script:Sim.Packages[0].InstallCalls)" '0 1' 'not run from the cache; WinGet installed it (and checked the hash itself)'
+    Assert-Equal $o[-1] 'Finished:Succeeded' 'installed'
+    Assert-Equal "$($p.InstallCalls) $($p.Reused)" '1 False' 'nothing staged: WinGet downloaded (and checked) it itself'
     $e = Get-Pkg (Get-Result $c) 'Vendor.App'
-    Assert-True ($e.localFallback.message -match 'SHA-256' -and $e.installMethod -eq 'online') "fallback recorded: $($e.localFallback.message)"
+    Assert-True ($e.cacheFallback.message -match 'SHA-256' -and $e.installMethod -eq 'online') "fallback recorded: $($e.cacheFallback.message)"
     Assert-Equal @(Get-CacheDirs $c).Count 0 'the changed file was deleted'
+    Assert-False (Test-Path -LiteralPath (Join-Path $script:Sim.WinGetTemp 'Vendor.App.1.2.3')) 'nothing was left in WinGet''s folder'
 }
 
-$tests['engine 1.8.0: an unexpected installer exit code falls back to winget install in the same attempt; known codes are mapped like WinGet'] = {
-    $bad = New-SimPackage 'Vendor.Bad'; $bad.Download = @{ Type = 'wix'; LocalExit = 1603 }
-    $boot = New-SimPackage 'Vendor.Reboot'; $boot.Download = @{ Type = 'wix'; LocalExit = 3010 }
-    Reset-Sim @($bad, $boot)
-    $c = New-DlConfig $script:Sim.Packages -Overrides @{ restartPolicy = 'never' }
-    [void] (Invoke-Logons $c)
+$tests['engine 1.8.0: when the source has moved on, WinGet downloads itself and the staged copy is removed; a failed attempt reuses the download on retry'] = {
+    $moved = New-SimPackage 'Vendor.Moved'; $moved.Download = @{ Type = 'inno' }
+    $flaky = New-SimPackage 'Vendor.Flaky' 'fail-once'; $flaky.Download = @{ Type = 'wix' }
+    Reset-Sim @($moved, $flaky)
+    $script:Sim.StageMismatch = @('Vendor.Moved')
+    $c = New-DlConfig $script:Sim.Packages
+    $o = Invoke-Logons $c
+    Assert-Equal $o[-1] 'Finished:Succeeded' 'both installed'
     $r = Get-Result $c
-    $b = Get-Pkg $r 'Vendor.Bad'
-    Assert-Equal "$($b.status) $($b.attempts) $($b.installMethod) $($b.localFallback.exitCode)" 'Succeeded 1 online 1603' 'one attempt: local 1603, then winget install'
-    Assert-Equal "$(@(Get-LocalRun 'Vendor.Bad').Count) $($script:Sim.Packages[0].InstallCalls)" '1 1' 'each ran once'
-    $rb = Get-Pkg $r 'Vendor.Reboot'
-    Assert-Equal "$($rb.status) $($rb.installMethod) $($script:Sim.Packages[1].InstallCalls)" 'RequiresRestart local 0' '3010 is rebootRequiredToFinish, as WinGet reads it'
+    $m = Get-Pkg $r 'Vendor.Moved'
+    Assert-Equal "$($moved.InstallCalls) $($moved.Reused) $($m.installMethod)" '1 False online' 'WinGet resolved another version and downloaded it'
+    Assert-True ($m.cacheFallback.message -match 'another version') "recorded: $($m.cacheFallback.message)"
+    Assert-False (Test-Path -LiteralPath (Join-Path $script:Sim.WinGetTemp 'Vendor.Moved.1.2.3')) 'the unused staged copy is gone'
+    $f = Get-Pkg $r 'Vendor.Flaky'
+    Assert-Equal "$($flaky.InstallCalls) $($flaky.ReuseCount) $($f.attempts) $($f.installMethod)" '2 2 2 cache' 'the retry used the verified download again (the cache is kept until the package is finished)'
+    Assert-Equal @($script:Sim.Downloads | Where-Object { $_.Id -eq 'Vendor.Flaky' }).Count 1 'downloaded once'
 }
 
 $tests['engine 1.8.0: downloads run concurrently up to the limit; installations never overlap'] = {
@@ -1630,7 +1622,7 @@ $tests['engine 1.8.0: downloads run concurrently up to the limit; installations 
     Assert-Equal $o[-1] 'Finished:Succeeded' 'all installed'
     Assert-Equal $script:Sim.MaxActiveDownloads 2 'never more than 2 downloads at once (and 2 were used)'
     Assert-Equal $script:Sim.MaxInstalling 1 'one installation at a time'
-    Assert-Equal $script:Sim.LocalRuns.Count 8 'all from the cache'
+    Assert-Equal $script:Sim.CacheInstalls 8 'all with their verified download'
     Assert-Equal $script:Sim.Downloads.Count 8 'each downloaded once'
     Assert-Equal (Get-WdaDownloadSettings @{ downloadFirst = @{ concurrentDownloads = 50; maxCacheGB = 0; reserveFreeGB = 1; downloadTimeoutMinutes = 9999 } }).concurrentDownloads 6 'clamped to 6'
     $s = Get-WdaDownloadSettings @{ downloadFirst = @{ concurrentDownloads = 0; maxCacheGB = 0; reserveFreeGB = 1; downloadTimeoutMinutes = 9999 } }
@@ -1646,14 +1638,14 @@ $tests['engine 1.8.0: installers downloaded while Windows Update runs are reused
     New-Item -ItemType Directory -Path (Join-Path $c.dataRoot 'Updates') -Force | Out-Null
     Set-Content -LiteralPath $c.coordination.windowsUpdate.stateFile -Value '{ "final": null, "starts": 1 }'
     Assert-Equal (Invoke-WdaMain $c) 'WaitingForUpdates' 'waits for Windows Update'
-    Assert-Equal "$($script:Sim.Downloads.Count) $($script:Sim.LocalRuns.Count) $($pk[0].InstallCalls)" '2 0 0' 'downloaded during the wait, nothing installed'
+    Assert-Equal "$($script:Sim.Downloads.Count) $($script:Sim.CacheInstalls) $($pk[0].InstallCalls)" '2 0 0' 'downloaded during the wait, nothing installed'
     Assert-Equal @(Get-CacheDirs $c).Count 2 'kept in the cache'
     $script:Sim.Boots++    # a restart by Windows Update
     $script:Sim.Now = $script:Sim.Now.AddHours(1)
     Set-Content -LiteralPath $c.coordination.windowsUpdate.stateFile -Value '{ "final": "Succeeded" }'
     $o = Invoke-Logons $c
     Assert-Equal $o[-1] 'Finished:Succeeded' 'installed'
-    Assert-Equal "$($script:Sim.Downloads.Count) $($script:Sim.LocalRuns.Count)" '2 2' 'installed from the cache, not downloaded again'
+    Assert-Equal "$($script:Sim.Downloads.Count) $($script:Sim.CacheInstalls)" '2 2' 'installed with the cached downloads, not downloaded again'
     $r = Get-Result $c
     Assert-Equal "$($r.runtime.phasesMinutes.downloading)" '0' 'prefetching while waiting used no runtime budget'
 }
@@ -1666,7 +1658,7 @@ $tests['engine 1.8.0: too little free space pauses downloads; the cache is fille
     $o = Invoke-Logons $c
     Assert-Equal $o[-1] 'Finished:Succeeded' 'all installed'
     Assert-True ($script:Sim.MaxCacheDirs -le 3) "never more in the cache than the free space allows (max $($script:Sim.MaxCacheDirs))"
-    Assert-Equal $script:Sim.LocalRuns.Count 6 'all from the cache, in batches'
+    Assert-Equal $script:Sim.CacheInstalls 6 'all with their verified download, in batches'
     $log = Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\logs\engine.log') -Raw
     Assert-True ($log -match 'Downloads paused: less than 2 GB free') 'the pause is logged with its reason'
     Assert-Equal @(Get-CacheDirs $c).Count 0 'installed packages left the cache'
@@ -1692,7 +1684,7 @@ $tests['engine 1.8.0: an interrupted download (left as .partial) is removed and 
     $o = Invoke-Logons $c
     Assert-Equal $o[-1] 'Finished:Succeeded' 'installed'
     Assert-True (-not (Test-Path -LiteralPath $partial) -and -not (Test-Path -LiteralPath $orphan)) 'the partial and orphan folders were removed'
-    Assert-Equal "$($script:Sim.Downloads.Count) $(@(Get-LocalRun 'Vendor.App').Count)" '1 1' 'downloaded again, then installed from the verified copy'
+    Assert-Equal "$($script:Sim.Downloads.Count) $($p.Reused)" '1 True' 'downloaded again, then installed with the verified copy'
     Assert-Equal (Get-Pkg (Get-Result $c) 'Vendor.App').download.attempts 2 'the interrupted download is counted'
 }
 
@@ -1710,7 +1702,7 @@ $tests['engine 1.8.0: recovery reopens what the runtime limit left and installs 
     Assert-Equal "$($rr.Outcome) $(@($rr.Accepted) -join ',')" 'Accepted app:winget:vendor.next' 'RetryFailed reopens it'
     $o = Invoke-Logons $c
     Assert-Equal $o[-1] 'Finished:Succeeded' 'finished by the recovery'
-    Assert-Equal "$(@($script:Sim.Downloads | Where-Object { $_.Id -eq 'Vendor.Next' }).Count) $(@(Get-LocalRun 'Vendor.Next').Count)" '1 1' 'installed from the cache, not downloaded again'
+    Assert-Equal "$(@($script:Sim.Downloads | Where-Object { $_.Id -eq 'Vendor.Next' }).Count) $($b.Reused)" '1 True' 'installed with the cached download, not downloaded again'
     $r = Get-Result $c
     Assert-True ([double] $r.recoveries[0].previousRuntime.usedMinutes -ge 60) 'the first run''s accounting is kept with the recovery'
     Assert-True ([double] $r.runtime.usedMinutes -lt 60) 'a fresh budget'
@@ -1740,7 +1732,7 @@ $tests['engine 1.8.0: download eligibility and arguments'] = {
     $q = $p.Clone(); $q.source = 'msstore'
     Assert-True ((Test-WdaDownloadEligible $q $cfg $st $paths) -match 'Microsoft Store') 'Store'
     $q = $p.Clone(); $q.method = 'portable'
-    Assert-True ((Test-WdaDownloadEligible $q $cfg $st $paths) -match 'portable') 'portable'
+    Assert-Equal (Test-WdaDownloadEligible $q $cfg $st $paths) '' 'portable: WinGet installs it with the same download step, so it is eligible'
     $q = $p.Clone(); $q.interaction = 'required'
     Assert-True ((Test-WdaDownloadEligible $q $cfg $st $paths) -match 'person') 'interaction'
     Assert-True ((Test-WdaDownloadEligible $p $cfg @{ bootstrap = @{ version = '1.7.10' } } $paths) -match '1.8') 'old WinGet'
@@ -1758,58 +1750,53 @@ $script:ManifestDir = Join-Path $PSScriptRoot 'fixtures\winget-manifests'
 
 $tests['engine 1.8.0: manifest samples: 7-Zip and Notepad++ (wix), Git (inno), VC++ (burn), Windows Terminal (msix with dependencies)'] = {
     $m = Read-WdaInstallerManifest (Join-Path $script:ManifestDir '7zip-wix.yaml')
-    Assert-Equal "$($m.Valid) $($m.PackageIdentifier) $($m.PackageVersion) $($m.InstallerType) $($m.Scope) $($m.ElevationRequirement) $($m.HasDependencies) $($m.InstallerCount)" 'True 7zip.7zip 26.06 wix machine elevatesSelf False 1' '7-Zip'
+    Assert-Equal "$($m.Valid) $($m.PackageIdentifier) $($m.PackageVersion) $($m.InstallerType) $($m.Scope) $($m.HasDependencies) $($m.InstallerCount)" 'True 7zip.7zip 26.06 wix machine False 1' '7-Zip'
     Assert-Equal $m.Sha256 '6DC822569E777D9A3ECD5FFCBC22B55600AF87E6C5D9810A64E8566CF5A4AF9F' 'hash'
-    Assert-Equal "$($m.Switches.Silent)|$($m.Switches.Log)|$($m.Switches.ContainsKey('Custom'))" '/quiet /norestart|/log "<LOGPATH>"|False' 'switches'
-    Assert-Equal "$($m.ReturnCodes[[int64] 3010]) $($m.ReturnCodes[[int64] 1638]) $($m.ReturnCodes[[int64] 1618])" 'rebootRequiredToFinish alreadyInstalled installInProgress' 'return codes'
-    $plan = Get-WdaLocalInstallPlan $m 'C:\c\7z.msi' 'C:\l\7z.log'
-    Assert-Equal "$($plan.Supported) $($plan.Arguments)" 'True /i "C:\c\7z.msi" /quiet /norestart /log "C:\l\7z.log"' '7-Zip plan'
-    Assert-Equal "$((ConvertFrom-WdaInstallerResult 1638 $m).Status) $((ConvertFrom-WdaInstallerResult 1618 $m).Class) $((ConvertFrom-WdaInstallerResult 1602 $m).Status) $((ConvertFrom-WdaInstallerResult 1603 $m).Class)" 'AlreadyInstalled Transient RequiresInteraction Installer' '7-Zip results'
-
     $g = Read-WdaInstallerManifest (Join-Path $script:ManifestDir 'git-inno.yaml')
-    Assert-Equal "$($g.InstallerType) $($g.Scope) $($g.ReturnCodes[[int64] 8])" 'inno user rebootRequiredForInstall' 'Git'
-    Assert-Equal (Get-WdaLocalInstallPlan $g 'C:\c\git.exe' 'C:\l\git.log').Arguments '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="C:\l\git.log"' 'Git plan'
-    $r8 = ConvertFrom-WdaInstallerResult 8 $g
-    Assert-Equal "$($r8.Status) $($r8.Restart) $($r8.Retry)" 'RequiresRestart now True' 'inno 8: a restart before it can install'
-
+    Assert-Equal "$($g.InstallerType) $($g.Scope) $($g.PackageVersion)" 'inno user 2.56.1' 'Git'
     $v = Read-WdaInstallerManifest (Join-Path $script:ManifestDir 'vcredist-burn.yaml')
-    Assert-Equal "$($v.Valid) $($v.InstallerType) $(@($v.SuccessCodes) -join ',')" 'True burn 3010' 'VC++ redistributable'
-    Assert-Equal "$((ConvertFrom-WdaInstallerResult 3010 $v).Status) $((ConvertFrom-WdaInstallerResult 1641 $v).Restart)" 'Succeeded initiated' 'a manifest success code wins'
-    Assert-Equal (Get-WdaLocalInstallPlan $v 'C:\c\Visual C++ (x64).exe' '').Arguments '/quiet /norestart' 'burn plan (no log path given)'
-
+    Assert-Equal "$($v.Valid) $($v.InstallerType) $($v.PackageIdentifier)" 'True burn Microsoft.VCRedist.2015+.x64' 'VC++ redistributable'
     $n = Read-WdaInstallerManifest (Join-Path $script:ManifestDir 'notepadplusplus-wix.yaml')
-    Assert-Equal "$($n.Valid) $($n.InstallerType) $($n.Switches.Silent)" 'True wix /quiet /norestart' 'Notepad++'
-
+    Assert-Equal "$($n.Valid) $($n.InstallerType)" 'True wix' 'Notepad++'
     $t = Read-WdaInstallerManifest (Join-Path $script:ManifestDir 'windowsterminal-msix.yaml')
     Assert-Equal "$($t.Valid) $($t.InstallerType) $($t.HasDependencies) $($t.Scope)" 'True msix True user' 'Windows Terminal'
-    Assert-Equal $t.ReturnCodes[[int64] 2147958011] 'alreadyInstalled' 'return codes above Int32 are read'
-    Assert-Equal (ConvertFrom-WdaInstallerResult 2147958011 $t).Status 'AlreadyInstalled' 'and mapped without overflow'
-    Assert-Equal (ConvertFrom-WdaInstallerResult 2147958999 $t).Class 'Installer' 'an unknown large code is an installer failure'
-    Assert-True ((Get-WdaLocalInstallPlan $t 'C:\c\t.msix' '').Reason -match 'msix') 'MSIX is installed by winget install'
+    # WinGet's folder names, as WinGet 1.30 created them on the development computer (winget download only).
+    $root = Get-WdaWinGetTempRoot
+    Assert-Equal (Split-Path -Leaf (Get-WdaWinGetStagePath $v.PackageIdentifier $v.PackageVersion)) 'Microsoft.VCRedist.2015+.x64.14.52.37029.0' 'VC++ folder'
+    Assert-Equal (Split-Path -Leaf (Get-WdaWinGetStagePath $n.PackageIdentifier $n.PackageVersion)) 'Notepad++.Notepad++.8.9.9.1' 'Notepad++ folder'
+    Assert-Equal (Split-Path -Parent (Get-WdaWinGetStagePath $m.PackageIdentifier $m.PackageVersion)) $root 'directly in WinGet''s temp folder'
+    Assert-Equal "$(Get-WdaWinGetStagePath '..\Windows' '1.0')|$(Get-WdaWinGetStagePath '7zip.7zip' '..\..')|$(Get-WdaWinGetStagePath '7zip.7zip' '')" '||' 'nothing that is not a plain WinGet path part'
 }
 
-$tests['engine 1.8.0: manifest edge cases: root-level defaults, several installers, archives, missing switches and unusable switches'] = {
+$tests['engine 1.8.0: manifest edge cases: root-level defaults, several installers, archives, missing hash; staging never follows a link'] = {
+    Reset-Sim @()
     $dir = Join-Path ([IO.Path]::GetTempPath()) ("wda-test-manifest-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir | Out-Null
     $w = { param($name, $text) $f = Join-Path $dir $name; [IO.File]::WriteAllText($f, $text); $f }
     $sha = 'ab' * 32
-    $root = & $w 'root.yaml' "PackageIdentifier: Vendor.Root`nPackageVersion: 2.0`nInstallerType: inno`nInstallerSwitches:`n  Silent: /VERYSILENT`n  Custom: /MERGETASKS=!desktopicon`nInstallers:`n- Architecture: x64`n  InstallerSha256: $sha`n  InstallerSwitches:`n    Silent: /SP- /VERYSILENT /NORESTART`nManifestType: merged`n"
+    $root = & $w 'root.yaml' "PackageIdentifier: Vendor.Root`nPackageVersion: 2.0`nInstallerType: inno`nInstallers:`n- Architecture: x64`n  InstallerSha256: $sha`nManifestType: merged`n"
     $m = Read-WdaInstallerManifest $root
     Assert-Equal "$($m.Valid) $($m.InstallerType)" 'True inno' 'the root InstallerType is the default'
-    Assert-Equal (Get-WdaLocalInstallPlan $m 'C:\c\r.exe' '').Arguments '/SP- /VERYSILENT /NORESTART /MERGETASKS=!desktopicon' 'the installer-level Silent replaces the root-level one; the root-level Custom stays (as WinGet merges them)'
     $two = & $w 'two.yaml' "PackageIdentifier: V.T`nInstallers:`n- Architecture: x64`n  InstallerType: exe`n  InstallerSha256: $sha`n- Architecture: x86`n  InstallerType: exe`n  InstallerSha256: $sha`n"
     Assert-True ((Read-WdaInstallerManifest $two).Reason -match '2 installers') 'exactly one installer'
     $zip = & $w 'zip.yaml' "PackageIdentifier: V.Z`nInstallers:`n- InstallerType: zip`n  NestedInstallerType: exe`n  NestedInstallerFiles:`n  - RelativeFilePath: setup.exe`n  InstallerSha256: $sha`n"
-    Assert-True ((Get-WdaLocalInstallPlan (Read-WdaInstallerManifest $zip) 'C:\c\z.zip' '').Supported -eq $false) 'archives go to winget install'
-    $exe = & $w 'exe.yaml' "PackageIdentifier: V.E`nInstallers:`n- InstallerType: exe`n  InstallerSha256: $sha`n"
-    Assert-True ((Get-WdaLocalInstallPlan (Read-WdaInstallerManifest $exe) 'C:\c\e.exe' '').Reason -match 'silent switch') 'an exe without a silent switch is never run directly'
-    $nul = & $w 'nul.yaml' "PackageIdentifier: V.N`nInstallers:`n- InstallerType: nullsoft`n  InstallerSha256: $sha`n  ElevationRequirement: elevationProhibited`n"
-    Assert-True ((Get-WdaLocalInstallPlan (Read-WdaInstallerManifest $nul) 'C:\c\n.exe' '').Reason -match 'administrator') 'installers that must not run elevated go to winget install'
-    $loc = & $w 'loc.yaml' "PackageIdentifier: V.L`nInstallers:`n- InstallerType: inno`n  InstallerSha256: $sha`n  InstallerSwitches:`n    Custom: /DIR=""<INSTALLPATH>""`n"
-    Assert-True ((Get-WdaLocalInstallPlan (Read-WdaInstallerManifest $loc) 'C:\c\l.exe' '').Supported -eq $false) 'a placeholder WinGet would fill in is never passed on unfilled'
+    Assert-Equal (Read-WdaInstallerManifest $zip).NestedInstallerType 'exe' 'archive with its nested installer type'
     $nohash = & $w 'nohash.yaml' "PackageIdentifier: V.H`nInstallers:`n- InstallerType: msi`n"
     Assert-True ((Read-WdaInstallerManifest $nohash).Reason -match 'SHA-256') 'a manifest without the hash is not usable'
+    # A link where WinGet's package folder would be: nothing is written through it.
+    $target = Join-Path $dir 'elsewhere'; New-Item -ItemType Directory -Path $target | Out-Null
+    New-Item -ItemType Directory -Path $script:Sim.WinGetTemp -Force | Out-Null
+    $link = Join-Path $script:Sim.WinGetTemp 'Vendor.Link.1.0'
+    cmd /c mklink /J "$link" "$target" | Out-Null
+    $inst = & $w 'setup.msi' 'MZ'
+    $st = Copy-WdaToWinGetStage @{ packageIdentifier = 'Vendor.Link'; version = '1.0'; sha256 = $sha.ToUpperInvariant(); installer = $inst }
+    Assert-True (-not $st.Ok -and $st.Reason -match 'link') "refused: $($st.Reason)"
+    Assert-Equal @(Get-ChildItem -LiteralPath $target).Count 0 'nothing written through the link'
+    [IO.Directory]::Delete($link)
+    $ok = Copy-WdaToWinGetStage @{ packageIdentifier = 'Vendor.Fine'; version = '1.0'; sha256 = $sha.ToUpperInvariant(); installer = $inst }
+    Assert-True ($ok.Ok -and (Split-Path -Leaf $ok.Path) -ceq $sha -and (Test-Path -LiteralPath $ok.Path)) "staged as WinGet names it (lower-case SHA-256): $($ok.Path)"
     Remove-Item -LiteralPath $dir -Recurse -Force
+    Remove-Item -LiteralPath $script:Sim.WinGetTemp -Recurse -Force
 }
 
 $tests['continue after a failure off: the queue stops, the rest stays outstanding, resume finishes it'] = {

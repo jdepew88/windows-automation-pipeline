@@ -57,7 +57,8 @@ export const OPERATION_OUTCOMES = [
 export const DEADLINE_STATES = ['notStarted', 'downloaded', 'interrupted', 'retry'] as const;
 /** Engine 1.8.0: download-first states of a package (Get-WdaDownload in ApplicationEngine.ps1). */
 export const DOWNLOAD_STATES = ['', 'Downloading', 'Verified', 'Failed', 'NotApplicable', 'Removed'] as const;
-export const INSTALL_METHODS = ['local', 'online'] as const;
+/** cache = winget install used the verified download (handed to WinGet's own download folder); online = winget install downloaded it. */
+export const INSTALL_METHODS = ['cache', 'online'] as const;
 /** Engine 1.8.0: runtime phases; only downloading, installing, verifying and retryWait count against the limit. */
 export const RUNTIME_PHASES = ['waiting', 'downloading', 'installing', 'verifying', 'retryWait', 'restarting'] as const;
 /** Evidence kinds, in the order the engine looks for them. */
@@ -177,7 +178,7 @@ export const PipelineSchema = z
     /** WinGet reports no sizes before a download, so this stays null. */
     remainingDownloadBytes: n0.nullable(),
     online: n0,
-    local: n0,
+    fromCache: n0,
     downloadBlocked: z.string(),
   })
   .strict();
@@ -203,8 +204,8 @@ const PackageResult = z
     /** Engine 1.8.0: installed from the verified download (local) or with winget install (online). */
     installMethod: z.enum(INSTALL_METHODS).optional(),
     deadlineState: z.enum(DEADLINE_STATES).optional(),
-    /** Engine 1.8.0: why the verified download was not used (or its unexpected exit code); winget install was used instead. */
-    localFallback: z.object({ atUtc: z.string(), message: z.string(), exitCode: z.string() }).strict().optional(),
+    /** Engine 1.8.0: why winget install did not use the verified download. */
+    cacheFallback: z.object({ atUtc: z.string(), message: z.string() }).strict().optional(),
     download: Download.optional(),
   })
   .strict();
@@ -427,9 +428,9 @@ export const RESULTS_JSON_SCHEMA = {
             required: ['packageIdentifier', 'source', 'version', 'message', 'occurrences', 'sourceUpdated', 'staleDownloadsRemoved', 'retried'],
             properties: { packageIdentifier: str, source: str, version: str, message: str, occurrences: { type: 'integer', minimum: 1 }, sourceUpdated: { type: 'boolean' }, staleDownloadsRemoved: { type: 'array', maxItems: 4, items: str }, retried: { type: 'boolean' } },
           },
-          installMethod: { enum: [...INSTALL_METHODS], description: "Engine 1.8.0: local = run from the verified download with WinGet's silent switches; online = winget install." },
+          installMethod: { enum: [...INSTALL_METHODS], description: 'Engine 1.8.0: cache = winget install used the verified download; online = winget install downloaded the installer itself.' },
           deadlineState: { enum: [...DEADLINE_STATES], description: 'Engine 1.8.0: what the runtime limit found a NotAttempted package doing.' },
-          localFallback: { type: 'object', additionalProperties: false, required: ['atUtc', 'message', 'exitCode'], properties: { atUtc: str, message: str, exitCode: str } },
+          cacheFallback: { type: 'object', additionalProperties: false, required: ['atUtc', 'message'], properties: { atUtc: str, message: str } },
           download: {
             type: 'object',
             additionalProperties: false,
@@ -521,11 +522,11 @@ export const RESULTS_JSON_SCHEMA = {
       type: 'object',
       description: 'Engine 1.8.0: download and installation progress, counted separately. remainingDownloadBytes stays null (WinGet reports no sizes before a download).',
       additionalProperties: false,
-      required: ['selected', 'alreadyInstalled', 'downloaded', 'downloading', 'installing', 'verified', 'pendingRestart', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'interrupted', 'downloadedBytes', 'remainingDownloadBytes', 'online', 'local', 'downloadBlocked'],
+      required: ['selected', 'alreadyInstalled', 'downloaded', 'downloading', 'installing', 'verified', 'pendingRestart', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'interrupted', 'downloadedBytes', 'remainingDownloadBytes', 'online', 'fromCache', 'downloadBlocked'],
       properties: {
         selected: int, alreadyInstalled: int, downloaded: int, downloading: int, installing: int, verified: int, pendingRestart: int, skipped: int, failed: int, needsPerson: int, notAttempted: int, interrupted: int, downloadedBytes: int,
         remainingDownloadBytes: { type: ['integer', 'null'], minimum: 0 },
-        online: int, local: int, downloadBlocked: str,
+        online: int, fromCache: int, downloadBlocked: str,
       },
     },
   },

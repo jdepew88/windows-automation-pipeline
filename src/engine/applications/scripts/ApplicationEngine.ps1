@@ -79,13 +79,14 @@
     but never count, and the used time is saved with the state, so a restart neither resets the clock
     nor counts its downtime. Packages left when it runs out are NotAttempted (outcome
     NotAttemptedDeadline, or InterruptedRetryable for an interrupted attempt or a pending retry),
-    never Failed; the recovery tool reopens them with a fresh budget. Supported WinGet packages are
+    never Failed; the recovery tool reopens them with a fresh budget. WinGet-source packages are
     downloaded ahead with "winget download" (a bounded number at a time, also while Windows Update
     runs) into a cache with a size limit and a free-space reserve; the SHA-256 is checked against
-    WinGet's manifest after the download and again before use. msi/wix/burn/inno/nullsoft installers
-    (and exe installers with documented silent switches) then run one at a time from the verified
-    file with exactly WinGet's silent switches; Microsoft Store, portable, MSIX, archives, packages
-    with dependencies and any unexpected local result use "winget install". One "winget export"
+    WinGet's manifest after the download and again before use. The engine never runs an installer
+    itself: before "winget install" it places the verified file where WinGet's install flow reuses
+    an installer downloaded separately (%TEMP%\WinGet\<Id>.<Version>\<sha256>; WinGet checks the
+    hash again), so every installer type installs exactly as WinGet installs it. Microsoft Store
+    packages and packages that need a person are never downloaded ahead. One "winget export"
     replaces the per-package "winget list" of the pre-installation check. See
     docs/application-engine/download-first.md.
     Modes:
@@ -304,7 +305,7 @@ function Get-WdaConfig {
         userContextFallback   = $true
         integrityRetryMinutes = 30
         # Engine 1.8.0: download-first pipeline (Get-WdaDownloadSettings clamps every value).
-        downloadFirst         = @{ enabled = $true; prefetchDuringUpdates = $true; localInstall = $true; concurrentDownloads = 3; maxCacheGB = 20; reserveFreeGB = 15; downloadTimeoutMinutes = 30 }
+        downloadFirst         = @{ enabled = $true; prefetchDuringUpdates = $true; installFromCache = $true; concurrentDownloads = 3; maxCacheGB = 20; reserveFreeGB = 15; downloadTimeoutMinutes = 30 }
         packages              = @()
         unresolved            = @()
         additionalSoftware    = @()
@@ -1734,16 +1735,16 @@ function Set-WdaDeadlineReached {
 }
 
 # ------------------------------------------------------------------------------------------------
-# Engine 1.8.0: download-first pipeline. Supported WinGet packages are downloaded ahead with
-# "winget download" (WinGet resolves the package, selects the installer with the same arguments as
-# "winget install" and verifies its SHA-256), a bounded number at a time, into a managed cache; the
-# engine checks the hash against WinGet's manifest again before every use. Installations stay one
-# at a time under the machine-wide install lock. An installer runs from the cache only when its
-# type has a documented WinGet silent mechanism (msi/wix through msiexec, burn, inno, nullsoft, and
-# exe with explicit silent switches in the manifest), with exactly the switches WinGet would use
-# (the manifest's Silent switch replaces the type's default, then Log, then Custom); everything
-# else (Microsoft Store, portable, MSIX, archives, packages with dependencies, installers that must
-# not run elevated) and every unexpected local failure uses "winget install" as before.
+# Engine 1.8.0: download-first pipeline. WinGet packages are downloaded ahead with "winget download"
+# (WinGet resolves the package, selects the installer with the same arguments as "winget install"
+# and verifies its SHA-256), a bounded number at a time, into a managed cache; the engine checks the
+# hash against WinGet's manifest again before every use. The engine never runs an installer itself:
+# before "winget install" it places the verified file where WinGet's own install flow looks for an
+# installer that was downloaded separately (DownloadFlow.cpp CheckForExistingInstaller:
+# %TEMP%\WinGet\<Id>.<Version>\<sha256>, hash checked again by WinGet). WinGet then installs it
+# exactly as it installs anything (switches, MsiInstallProduct, dependencies, exit codes, its own
+# records); when the file does not match (another version, another installer) WinGet simply
+# downloads again. Installations stay one at a time under the machine-wide install lock.
 # ------------------------------------------------------------------------------------------------
 
 $script:WdaDownloads = @{}
@@ -1752,23 +1753,6 @@ $script:WdaLastHeartbeat = [DateTime]::MinValue
 $script:WdaInstalledIndex = $null
 $script:WdaUseIndex = $false
 $script:SafePath = '^[A-Za-z]:\\[A-Za-z0-9._\\-]{1,220}$'
-$script:LocalInstallerTypes = @('msi', 'wix', 'burn', 'inno', 'nullsoft', 'exe')
-# WinGet's built-in switches (GetDefaultKnownSwitches, ManifestCommon.cpp) and known return codes (GetDefaultKnownReturnCodes).
-$script:DefaultSwitches = @{
-    msi      = @{ Silent = '/quiet /norestart'; SilentWithProgress = '/passive /norestart'; Log = '/log "<LOGPATH>"' }
-    wix      = @{ Silent = '/quiet /norestart'; SilentWithProgress = '/passive /norestart'; Log = '/log "<LOGPATH>"' }
-    burn     = @{ Silent = '/quiet /norestart'; SilentWithProgress = '/passive /norestart'; Log = '/log "<LOGPATH>"' }
-    inno     = @{ Silent = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART'; SilentWithProgress = '/SP- /SILENT /SUPPRESSMSGBOXES /NORESTART'; Log = '/LOG="<LOGPATH>"' }
-    nullsoft = @{ Silent = '/S'; SilentWithProgress = '/S' }
-    exe      = @{}
-}
-$script:DefaultReturnCodes = @{
-    msi  = @{ 3010 = 'rebootRequiredToFinish'; 1641 = 'rebootInitiated'; 1602 = 'cancelledByUser'; 1618 = 'installInProgress' }
-    wix  = @{ 3010 = 'rebootRequiredToFinish'; 1641 = 'rebootInitiated'; 1602 = 'cancelledByUser'; 1618 = 'installInProgress' }
-    burn = @{ 3010 = 'rebootRequiredToFinish'; 1641 = 'rebootInitiated'; 1602 = 'cancelledByUser'; 1618 = 'installInProgress' }
-    inno = @{ 2 = 'cancelledByUser'; 5 = 'cancelledByUser'; 8 = 'rebootRequiredForInstall' }
-}
-
 function Get-WdaDownloadSettings {
     param([hashtable] $Config)
     $d = $(if ($Config.ContainsKey('downloadFirst') -and $Config['downloadFirst'] -is [System.Collections.IDictionary]) { $Config['downloadFirst'] } else { @{} })
@@ -1777,7 +1761,7 @@ function Get-WdaDownloadSettings {
     @{
         enabled                = (& $flag 'enabled' $true)
         prefetchDuringUpdates  = (& $flag 'prefetchDuringUpdates' $true)
-        localInstall           = (& $flag 'localInstall' $true)
+        installFromCache       = (& $flag 'installFromCache' $true)
         concurrentDownloads    = [int] (& $num 'concurrentDownloads' 3 1 6)
         maxCacheGB             = (& $num 'maxCacheGB' 20 1 500)
         reserveFreeGB          = (& $num 'reserveFreeGB' 15 2 200)
@@ -1811,7 +1795,6 @@ function Test-WdaDownloadEligible {
     if (-not $s.enabled) { return 'download-first is turned off' }
     if ($P.source -eq 'msstore') { return 'Microsoft Store packages install online (winget download needs Microsoft Entra ID for Store packages)' }
     if ($P.source -ne 'winget') { return "source $($P.source) installs online" }
-    if ($P.method -eq 'portable') { return 'portable packages are installed by WinGet itself (it registers them)' }
     if ($P.interaction -eq 'required') { return 'needs a person' }
     $v = Get-WdaWinGetVersion $State
     if ($v -and $v -lt [version] '1.8') { return "WinGet $v has no download command (1.8 or later)" }
@@ -1921,17 +1904,16 @@ function Get-WdaYamlKeys {
 }
 
 <#
-    Reads the installer-related fields of a merged WinGet manifest: the single installer of a
-    download manifest, with root-level installer fields as defaults (the manifest schema allows
-    both). Returns @{ Valid; Reason; InstallerCount; PackageIdentifier; PackageVersion; InstallerType;
-    NestedInstallerType; Sha256; Scope; ElevationRequirement; InstallLocationRequired; Switches
-    (@{Silent; SilentWithProgress; Log; Custom}); SuccessCodes (int64[]); ReturnCodes (code -> response);
-    HasDependencies }.
+    Reads what the engine needs from the merged WinGet manifest "winget download" writes next to the
+    installer: identity and version (WinGet's folder name for the installer), the SHA-256 it verified,
+    and installer type, scope and dependencies (recorded). Root-level installer fields are defaults.
+    How the installer runs is never read from here: winget install decides that. Returns @{ Valid;
+    Reason; InstallerCount; PackageIdentifier; PackageVersion; InstallerType; NestedInstallerType;
+    Sha256; Scope; HasDependencies }.
 #>
 function Read-WdaInstallerManifest {
     param([string] $Path)
-    $m = @{ Valid = $false; Reason = ''; InstallerCount = 0; PackageIdentifier = ''; PackageVersion = ''; InstallerType = ''; NestedInstallerType = ''; Sha256 = ''; Scope = ''
-            ElevationRequirement = ''; InstallLocationRequired = $false; Switches = @{}; SuccessCodes = @(); ReturnCodes = @{}; HasDependencies = $false }
+    $m = @{ Valid = $false; Reason = ''; InstallerCount = 0; PackageIdentifier = ''; PackageVersion = ''; InstallerType = ''; NestedInstallerType = ''; Sha256 = ''; Scope = ''; HasDependencies = $false }
     try { $lines = @([IO.File]::ReadAllLines($Path, [Text.Encoding]::UTF8) | ForEach-Object { $_.TrimEnd() }) } catch { $m.Reason = "manifest unreadable: $($_.Exception.Message)"; return $m }
     $root = Get-WdaYamlKeys $lines 0
     if ($root.ContainsKey('PackageIdentifier')) { $m.PackageIdentifier = $root['PackageIdentifier'].Value }
@@ -1955,30 +1937,6 @@ function Read-WdaInstallerManifest {
     $m.NestedInstallerType = (& $scalar 'NestedInstallerType').ToLowerInvariant()
     $m.Sha256 = (& $scalar 'InstallerSha256').ToUpperInvariant()
     $m.Scope = (& $scalar 'Scope').ToLowerInvariant()
-    $m.ElevationRequirement = & $scalar 'ElevationRequirement'
-    $m.InstallLocationRequired = ((& $scalar 'InstallLocationRequired') -eq 'true')
-    # InstallerSwitches: WinGet copies the root-level switches into each installer and the installer's
-    # own switches then replace them one by one (ManifestYamlPopulator), so both levels are read in that order.
-    foreach ($sw in @($(if ($root.ContainsKey('InstallerSwitches')) { @{ Lines = $lines; At = $root['InstallerSwitches'] } }), $(if ($inst.ContainsKey('InstallerSwitches')) { @{ Lines = $item; At = $inst['InstallerSwitches'] } }))) {
-        if (-not $sw) { continue }
-        $kids = @(Get-WdaYamlChildren $sw.Lines $sw.At.Index)
-        if ($kids.Count) {
-            $ki = Get-WdaIndent $kids[0]
-            $k = Get-WdaYamlKeys $kids $ki
-            foreach ($n in 'Silent', 'SilentWithProgress', 'Log', 'Custom') { if ($k.ContainsKey($n) -and $k[$n].Value) { $m.Switches[$n] = [string] $k[$n].Value } }
-        }
-    }
-    $sc = & $field 'InstallerSuccessCodes'
-    if ($sc) { $m.SuccessCodes = @(Get-WdaYamlChildren $sc.Lines $sc.At.Index | ForEach-Object { if ($_.Trim() -match '^-\s*(-?\d+)$') { [int64] $Matches[1] -band [int64] 4294967295 } }) }
-    $rc = & $field 'ExpectedReturnCodes'
-    if ($rc) {
-        $code = $null
-        foreach ($l in @(Get-WdaYamlChildren $rc.Lines $rc.At.Index)) {
-            $t = $l.Trim()
-            if ($t -match '^-?\s*InstallerReturnCode:\s*(-?\d+)$') { $code = [int64] $Matches[1] -band [int64] 4294967295 }
-            elseif ($t -match '^-?\s*ReturnResponse:\s*([A-Za-z]+)$' -and $null -ne $code) { $m.ReturnCodes[[int64] $code] = $Matches[1]; $code = $null }
-        }
-    }
     $dep = & $field 'Dependencies'
     if ($dep -and @(Get-WdaYamlChildren $dep.Lines $dep.At.Index).Count) { $m.HasDependencies = $true }
     if (& $field 'NestedInstallerFiles') { if (-not $m.NestedInstallerType) { $m.NestedInstallerType = 'nested' } }
@@ -1986,64 +1944,6 @@ function Read-WdaInstallerManifest {
     if ($m.Sha256 -notmatch '^[0-9A-F]{64}$') { $m.Reason = 'the manifest has no valid installer SHA-256'; return $m }
     $m.Valid = $true
     return $m
-}
-
-<#
-    How WinGet itself would run this installer silently (ShellExecuteInstallerHandler.cpp,
-    GetInstallerArgsTemplate): the experience switch (the manifest's Silent, else the type's default
-    Silent, else SilentWithProgress), then Log (<LOGPATH> filled in), then Custom. No scope switch is
-    added (WinGet adds none). msi/wix run through msiexec /i (WinGet calls MsiInstallProduct with the
-    same switches). Returns @{ Supported; Reason; File; Arguments }.
-#>
-function Get-WdaLocalInstallPlan {
-    param([hashtable] $Manifest, [string] $InstallerPath, [string] $LogPath)
-    $no = { param($Why) @{ Supported = $false; Reason = $Why; File = ''; Arguments = '' } }
-    if (-not $Manifest.Valid) { return (& $no $Manifest.Reason) }
-    $t = $Manifest.InstallerType
-    if ($t -notin $script:LocalInstallerTypes) { return (& $no "installer type $t is installed by winget install") }
-    if ($Manifest.NestedInstallerType) { return (& $no 'archives with a nested installer are installed by winget install') }
-    if ($Manifest.HasDependencies) { return (& $no 'the package has dependencies; winget install installs them first') }
-    if ($Manifest.ElevationRequirement -eq 'elevationProhibited') { return (& $no 'the installer must not run with administrator rights') }
-    if ($Manifest.InstallLocationRequired) { return (& $no 'the installer requires an install location') }
-    $def = $script:DefaultSwitches[$t]
-    $sw = $Manifest.Switches
-    $exp = $(if ($sw.ContainsKey('Silent')) { $sw['Silent'] } elseif ($def.ContainsKey('Silent')) { $def['Silent'] } elseif ($sw.ContainsKey('SilentWithProgress')) { $sw['SilentWithProgress'] } elseif ($def.ContainsKey('SilentWithProgress')) { $def['SilentWithProgress'] } else { '' })
-    if (-not $exp) { return (& $no 'the manifest gives no silent switch for this installer') }
-    $parts = @($exp)
-    $log = $(if ($sw.ContainsKey('Log')) { $sw['Log'] } elseif ($def.ContainsKey('Log')) { $def['Log'] } else { '' })
-    if ($log -and $LogPath) { $parts += $log.Replace('<LOGPATH>', $LogPath) }
-    if ($sw.ContainsKey('Custom')) { $parts += $sw['Custom'] }
-    $argText = ($parts -join ' ').Trim()
-    if ($argText -match '[\x00-\x1F]' -or $argText.Contains('<INSTALLPATH>') -or $argText.Contains('<LOGPATH>')) { return (& $no 'the installer switches cannot be used as they are') }
-    if ($t -in 'msi', 'wix') { return @{ Supported = $true; Reason = ''; File = (Join-Path $env:SystemRoot 'System32\msiexec.exe'); Arguments = ('/i "{0}" {1}' -f $InstallerPath, $argText) } }
-    @{ Supported = $true; Reason = ''; File = $InstallerPath; Arguments = $argText }
-}
-
-<# The result of a locally run installer, read like WinGet reads it: success codes, then the manifest's and the type's known return codes. #>
-function ConvertFrom-WdaInstallerResult {
-    param($Code, [hashtable] $Manifest)
-    $u = [int64] $Code -band [int64] 4294967295
-    $hex = Format-WdaHResult $Code
-    $mk = { param($S, $R, $Rs, $Text, $C) @{ Status = $S; Retry = $R; Restart = $Rs; Message = $Text; Code = $hex; Class = $C } }
-    if ($u -eq 0 -or @($Manifest.SuccessCodes) -contains $u) { return (& $mk 'Succeeded' $false 'none' "Installed from the verified local installer (exit code $u)." 'Success') }
-    $resp = ''
-    if ($Manifest.ReturnCodes.ContainsKey($u)) { $resp = $Manifest.ReturnCodes[$u] }
-    elseif ($u -le [int]::MaxValue -and $script:DefaultReturnCodes.ContainsKey($Manifest.InstallerType) -and $script:DefaultReturnCodes[$Manifest.InstallerType].ContainsKey([int] $u)) { $resp = $script:DefaultReturnCodes[$Manifest.InstallerType][[int] $u] }
-    $t = "The installer exited with code $u"
-    switch ($resp) {
-        'rebootRequiredToFinish' { return (& $mk 'RequiresRestart' $false 'later' "${t}: installed; a restart is required to finish." 'RebootRequired') }
-        'rebootInitiated' { return (& $mk 'RequiresRestart' $false 'initiated' "${t}: the installer started a restart." 'RebootRequired') }
-        'rebootRequiredForInstall' { return (& $mk 'RequiresRestart' $true 'now' "${t}: a restart is required before it can install." 'RebootRequired') }
-        { $_ -in 'alreadyInstalled', 'downgrade' } { return (& $mk 'AlreadyInstalled' $false 'none' "${t}: already installed ($resp)." 'Success') }
-        { $_ -in 'packageInUse', 'packageInUseByApplication', 'fileInUse', 'installInProgress', 'missingDependency' } { return (& $mk 'Failed' $true 'none' "$t ($resp)." 'Transient') }
-        'diskFull' { return (& $mk 'Failed' $false 'none' "${t}: not enough disk space." 'Resource') }
-        'insufficientMemory' { return (& $mk 'Failed' $true 'none' "${t}: not enough memory." 'Resource') }
-        'noNetwork' { return (& $mk 'Failed' $true 'none' "${t}: no network." 'Network') }
-        'cancelledByUser' { return (& $mk 'RequiresInteraction' $false 'none' "${t}: cancelled or waiting for a person." 'User') }
-        'blockedByPolicy' { return (& $mk 'Failed' $false 'none' "${t}: blocked by policy." 'Blocked') }
-        'systemNotSupported' { return (& $mk 'Unavailable' $false 'none' "${t}: this system is not supported." 'Unavailable') }
-    }
-    (& $mk 'Failed' $true 'none' "$t$(if ($resp) { " ($resp)" })." 'Installer')
 }
 
 # --- System adapters of the pipeline (replaced by the tests) ----------------------------------------
@@ -2077,25 +1977,6 @@ function Stop-WdaDownloadProcess { param([hashtable] $Handle) try { if (-not $Ha
 function Get-WdaFreeBytes {
     param([string] $Path)
     try { return [int64] (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)))).AvailableFreeSpace } catch { return $null }
-}
-
-<# Runs a cached installer (no shell) with a time limit; the queue's background work continues meanwhile. #>
-function Invoke-WdaLocalInstaller {
-    param([hashtable] $Plan, [int] $TimeoutMinutes)
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Plan.File; $psi.Arguments = $Plan.Arguments
-    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-    $psi.WorkingDirectory = Split-Path -Parent $Plan.File
-    $proc = [System.Diagnostics.Process]::Start($psi)
-    $deadline = [DateTime]::UtcNow.AddMinutes($TimeoutMinutes)
-    $timedOut = $false
-    while (-not $proc.WaitForExit(5000)) {
-        Invoke-WdaBackgroundWork
-        if ([DateTime]::UtcNow -ge $deadline) { $timedOut = $true; break }
-    }
-    if ($timedOut) { try { $proc.Kill() } catch { } }
-    $proc.WaitForExit()
-    @{ ExitCode = $(if ($timedOut) { $null } else { $proc.ExitCode }); TimedOut = $timedOut; Output = '' }
 }
 
 <#
@@ -2156,6 +2037,7 @@ function Complete-WdaDownloadJob {
     if (-not $f) { & $fail 'The download folder does not hold exactly one installer and its manifest.'; return }
     $man = Read-WdaInstallerManifest $f.Manifest
     if (-not $man.Valid) { & $fail "WinGet's manifest is not usable: $($man.Reason)."; return }
+    if ($Entry['packageIdentifier'] -and $man.PackageIdentifier -ne [string] $Entry['packageIdentifier']) { & $fail "The manifest is for $($man.PackageIdentifier), not $($Entry['packageIdentifier'])."; return }
     $hash = Get-WdaFileHash $f.Installer
     if ($hash -ne $man.Sha256) { & $fail "The installer's SHA-256 ($hash) differs from WinGet's manifest ($($man.Sha256)); it was deleted and is never run."; return }
     Remove-WdaCacheFolder $Paths $Job.Final
@@ -2165,11 +2047,13 @@ function Complete-WdaDownloadJob {
     $dl.installer = Join-Path $Job.Final (Split-Path -Leaf $f.Installer)
     $dl.manifest = Join-Path $Job.Final (Split-Path -Leaf $f.Manifest)
     $dl.bytes = $f.Bytes; $dl.sha256 = $hash; $dl.installerType = $man.InstallerType; $dl.version = $man.PackageVersion; $dl.verifiedUtc = $now.ToString('o')
-    $plan = Get-WdaLocalInstallPlan $man $dl.installer ''
-    if ($plan.Supported -and $Settings.localInstall) { $dl.plan = 'local'; $dl.planReason = "verified $($man.InstallerType) installer from the cache" }
-    else { $dl.plan = 'online'; $dl.planReason = $(if (-not $Settings.localInstall) { 'installing from the cache is turned off' } else { $plan.Reason }) }
+    $dl.packageIdentifier = $man.PackageIdentifier; $dl.hasDependencies = [bool] $man.HasDependencies
+    $stage = Get-WdaWinGetStagePath $man.PackageIdentifier $man.PackageVersion
+    if (-not $Settings.installFromCache) { $dl.plan = 'online'; $dl.planReason = 'using the download for the installation is turned off' }
+    elseif (-not $stage) { $dl.plan = 'online'; $dl.planReason = 'its identifier or version cannot be used as a WinGet folder name' }
+    else { $dl.plan = 'cache'; $dl.planReason = "verified $($man.InstallerType) installer, handed to winget install" }
     $dl.message = "Downloaded and verified ($([Math]::Round($f.Bytes / 1MB, 1)) MB, $($man.InstallerType), SHA-256 matches WinGet's manifest)."
-    Write-WdaLog ("  downloaded {0} {1} ({2:N1} MB, {3}, {4} s); install: {5}" -f $Entry.name, $man.PackageVersion, ($f.Bytes / 1MB), $man.InstallerType, $dl.seconds, $(if ($dl.plan -eq 'local') { 'from the cache' } else { "winget install ($($dl.planReason))" }))
+    Write-WdaLog ("  downloaded {0} {1} ({2:N1} MB, {3}, {4} s); install: {5}" -f $Entry.name, $man.PackageVersion, ($f.Bytes / 1MB), $man.InstallerType, $dl.seconds, $(if ($dl.plan -eq 'cache') { 'winget install with the verified download' } else { "winget install ($($dl.planReason))" }))
 }
 
 <#
@@ -2316,6 +2200,38 @@ function Wait-WdaPumping {
     }
 }
 
+<#
+    WinGet's own download folder for one package version: %TEMP%\WinGet\<Id>.<Version>
+    (DownloadFlow.cpp GetInstallerBaseDownloadPath; Manifest.cpp GetPathPart). Only identifiers and
+    versions WinGet keeps unchanged as a path part are used; anything else returns $null.
+#>
+function Get-WdaWinGetStagePath {
+    param([string] $PackageIdentifier, [string] $Version)
+    if ($PackageIdentifier -cnotmatch $script:WingetId -or $Version -cnotmatch $script:VersionPattern) { return $null }
+    Join-Path (Get-WdaWinGetTempRoot) "$PackageIdentifier.$Version"
+}
+
+<#
+    Puts the verified installer where "winget install" looks for one downloaded separately
+    (CheckForExistingInstaller: <folder>\<sha256 in lower case>). WinGet checks the hash itself and
+    deletes a file that does not match. Returns @{ Ok; Path; Reason }. Never follows a link.
+#>
+function Copy-WdaToWinGetStage {
+    param([hashtable] $Download)
+    $dir = Get-WdaWinGetStagePath ([string] $Download['packageIdentifier']) ([string] $Download['version'])
+    if (-not $dir) { return @{ Ok = $false; Path = ''; Reason = 'its identifier or version cannot be used as a WinGet folder name' } }
+    try {
+        $root = Get-WdaWinGetTempRoot
+        foreach ($d in $root, $dir) {
+            if (Test-Path -LiteralPath $d) { if ((Get-Item -LiteralPath $d -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return @{ Ok = $false; Path = ''; Reason = "$d is a link" } } }
+            else { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+        }
+        $target = Join-Path $dir ([string] $Download.sha256).ToLowerInvariant()
+        Copy-Item -LiteralPath ([string] $Download.installer) -Destination $target -Force
+        return @{ Ok = $true; Path = $target; Reason = '' }
+    } catch { return @{ Ok = $false; Path = ''; Reason = "the download could not be handed to WinGet: $($_.Exception.Message)" } }
+}
+
 <# The cached installer is still exactly the verified one (checked again before every use). #>
 function Test-WdaCachedInstaller {
     param([hashtable] $Download)
@@ -2338,7 +2254,7 @@ function Invoke-WdaBackgroundWork {
 function Get-WdaPipeline {
     param([hashtable] $State)
     $p = [ordered]@{ selected = 0; alreadyInstalled = 0; downloaded = 0; downloading = 0; installing = 0; verified = 0; pendingRestart = 0; skipped = 0; failed = 0; needsPerson = 0
-                     notAttempted = 0; interrupted = 0; downloadedBytes = [int64] 0; remainingDownloadBytes = $null; online = 0; local = 0; downloadBlocked = [string] $State['downloadBlocked'] }
+                     notAttempted = 0; interrupted = 0; downloadedBytes = [int64] 0; remainingDownloadBytes = $null; online = 0; fromCache = 0; downloadBlocked = [string] $State['downloadBlocked'] }
     foreach ($e in @($State.packages.Values)) {
         if ($e -isnot [System.Collections.IDictionary] -or [string] $e['status'] -eq 'SkippedByUser') { continue }
         $p.selected++
@@ -2346,7 +2262,7 @@ function Get-WdaPipeline {
         $dl = $(if ($e['download'] -is [System.Collections.IDictionary]) { $e['download'] } else { @{} })
         if ($dl['status'] -eq 'Downloading') { $p.downloading++ }
         if ($dl['status'] -eq 'Verified' -and $st -in 'Pending', 'NotAttempted', 'Installing') { $p.downloaded++; $p.downloadedBytes += [int64] $dl['bytes'] }
-        if ([string] $e['installMethod'] -eq 'local') { $p.local++ } elseif ([string] $e['installMethod'] -eq 'online') { $p.online++ }
+        if ([string] $e['installMethod'] -eq 'cache') { $p.fromCache++ } elseif ([string] $e['installMethod'] -eq 'online') { $p.online++ }
         switch ($st) {
             'Installing' { $p.installing++ }
             'AlreadyInstalled' { if ((Get-WdaOutcome $e) -eq 'InstalledVerified') { $p.alreadyInstalled++ } }
@@ -2802,7 +2718,7 @@ function Complete-Wda {
         # Engine 1.8.0: how it was installed, what the runtime limit left, and its download (no local paths).
         if ([string] $_['installMethod']) { $o.installMethod = [string] $_['installMethod'] }
         if ([string] $_['deadlineState']) { $o.deadlineState = [string] $_['deadlineState'] }
-        if ($_['localFallback'] -is [System.Collections.IDictionary]) { $o.localFallback = [ordered]@{ atUtc = [string] $_['localFallback']['atUtc']; message = [string] $_['localFallback']['message']; exitCode = [string] $_['localFallback']['exitCode'] } }
+        if ($_['cacheFallback'] -is [System.Collections.IDictionary]) { $o.cacheFallback = [ordered]@{ atUtc = [string] $_['cacheFallback']['atUtc']; message = [string] $_['cacheFallback']['message'] } }
         if ($_['download'] -is [System.Collections.IDictionary] -and [string] $_['download']['status']) {
             $d = $_['download']
             $o.download = [ordered]@{ status = [string] $d['status']; plan = [string] $d['plan']; planReason = [string] $d['planReason']; installerType = [string] $d['installerType']; version = [string] $d['version']
@@ -2889,6 +2805,12 @@ function Complete-Wda {
         if ($e -isnot [hashtable] -or $e['download'] -isnot [System.Collections.IDictionary] -or $e.status -in 'Pending', 'NotAttempted') { continue }
         if ($e.download['dir']) { Remove-WdaCacheFolder $Paths ([string] $e.download['dir']) }
         if ($e.download['status'] -eq 'Verified') { $e.download.status = 'Removed' }
+        # What WinGet left in its own folder for a version the engine handed to it (after a failed
+        # installation WinGet keeps the file): exact folder names only, never a link (Remove-WdaStaleDownload).
+        if ($e.download['stagedDir'] -and $e.download['packageIdentifier'] -and $e.download['version']) {
+            [void] (Remove-WdaStaleDownload ([string] $e.download['packageIdentifier']) ([string] $e.download['version']))
+            $e.download.stagedDir = ''
+        }
     }
     # Engine 1.6.0: pending verifications keep the task (bounded) so the next sign-in or restart re-checks them.
     $reverify = (-not $KeepTask) -and (Test-WdaReverifyWanted $State)
@@ -3472,54 +3394,39 @@ function Invoke-WdaQueueCore {
                     Set-WdaStatus 'Installing' $p.name $State
                 }
                 Set-WdaRuntimePhase $State 'installing'
-                $localM = $null
                 $method = 'online'
-                if ($dl.status -eq 'Verified' -and $dl.plan -eq 'local' -and $dlSettings.localInstall -and -not $e['forceOnline']) {
+                $staged = ''
+                $e.cacheFallback = $null
+                if ($dl.status -eq 'Verified' -and $dl.plan -eq 'cache' -and $dlSettings.installFromCache -and -not $e['forceOnline']) {
                     $fallback = ''
-                    $fbCode = ''
                     if (-not (Test-WdaCachedInstaller $dl)) {
-                        $fallback = 'The cached installer no longer matches the SHA-256 verified at download; it was deleted and never run. winget install is used instead (WinGet checks the hash again).'
+                        $fallback = 'The cached installer no longer matches the SHA-256 verified at download; it was deleted and never used. winget install downloads it again (and checks the hash itself).'
                         Clear-WdaPackageCache $Paths $e $fallback
                         $dl.status = 'Failed'; $dl.plan = 'online'; $dl.planReason = 'the cached installer failed its re-check'
                     } else {
-                        $man = Read-WdaInstallerManifest ([string] $dl.manifest)
-                        $ilog = Join-Path $Paths.PackageLogs (($p.key -replace '[^A-Za-z0-9._+-]', '_') + '.installer.log')
-                        $plan = Get-WdaLocalInstallPlan $man ([string] $dl.installer) $ilog
-                        if (-not $plan.Supported) { $fallback = "The cached installer cannot be run directly ($($plan.Reason)); winget install is used instead." }
-                        elseif ($man.Sha256 -ne [string] $dl.sha256) { $fallback = "The cached manifest no longer names the verified installer; winget install is used instead." }
-                        else {
-                            Write-WdaLog ("  installing {0} ({1}:{2}) attempt {3}/{4} from the verified cache: {5} {6}" -f $p.name, $p.source, $p.packageIdentifier, $e.attempts, $policy.maxAttempts, (Split-Path -Leaf $plan.File), $plan.Arguments)
-                            $method = 'local'
-                            $lr = Invoke-WdaLocalInstaller $plan ([int] $Config.packageTimeoutMinutes)
-                            if ($lr.TimedOut) { $r = @{ ExitCode = $null; TimedOut = $true; Output = '' } }
-                            else {
-                                $localM = ConvertFrom-WdaInstallerResult $lr.ExitCode $man
-                                if ($localM.Class -eq 'Installer') {
-                                    # An unexpected result from the installer run directly: the same attempt continues with winget install.
-                                    $fbCode = [string] ([int64] $lr.ExitCode -band [int64] 4294967295)
-                                    $fallback = "The cached installer exited with code $fbCode, which WinGet does not document as a result for it; winget install is used instead in the same attempt."
-                                    $localM = $null; $method = 'online'
-                                } else {
-                                    $r = @{ ExitCode = $lr.ExitCode; TimedOut = $false; Output = $(if ($localM.Status -in 'Failed', 'RequiresInteraction', 'Unavailable') { "Installer failed with exit code: $([int64] $lr.ExitCode -band [int64] 4294967295)" } else { '' }) }
-                                }
-                            }
-                        }
+                        $st = Copy-WdaToWinGetStage $dl
+                        if ($st.Ok) { $staged = $st.Path; $method = 'cache' } else { $fallback = "The verified download was not used ($($st.Reason)); winget install downloads it." }
                     }
                     if ($fallback) {
-                        $e.forceOnline = $true
-                        $e.localFallback = @{ atUtc = (Get-WdaNow).ToString('o'); message = $fallback; exitCode = $fbCode }
+                        $e.cacheFallback = @{ atUtc = (Get-WdaNow).ToString('o'); message = $fallback }
                         Write-WdaLog "  $($p.name): $fallback" 'WARN'
                     }
                 }
-                if ($method -eq 'online') {
-                    Write-WdaLog ("  installing {0} ({1}:{2}) attempt {3}/{4}" -f $p.name, $p.source, $p.packageIdentifier, $e.attempts, $policy.maxAttempts)
-                    $r = Install-WdaPackage $p ([int] $Config.packageTimeoutMinutes) $log
+                Write-WdaLog ("  installing {0} ({1}:{2}) attempt {3}/{4}{5}" -f $p.name, $p.source, $p.packageIdentifier, $e.attempts, $policy.maxAttempts, $(if ($staged) { ' with its verified download (winget install)' } else { '' }))
+                $r = Install-WdaPackage $p ([int] $Config.packageTimeoutMinutes) $log
+                if ($staged) {
+                    # WinGet takes the file (renames it, and removes it after a successful installation).
+                    # Still there: WinGet resolved another version or installer and downloaded it itself.
+                    if (Test-Path -LiteralPath $staged) {
+                        $method = 'online'
+                        $e.cacheFallback = @{ atUtc = (Get-WdaNow).ToString('o'); message = 'WinGet did not use the verified download (the source now offers another version or installer); it downloaded the installer itself.' }
+                        try { Remove-Item -LiteralPath $staged -Force } catch { }
+                    }
+                    $dl.stagedDir = Split-Path -Parent $staged
                 }
                 $e.installMethod = $method
                 $script:WdaLastStatus = $null
-                if ($localM) {
-                    $m = $localM
-                } elseif ($r.TimedOut -and $p.interaction -eq 'mayPrompt') {
+                if ($r.TimedOut -and $p.interaction -eq 'mayPrompt') {
                     # An installer known to prompt that is still running after the timeout is most
                     # likely waiting for a person: another full timeout would not help.
                     $m = @{ Status = 'RequiresInteraction'; Retry = $false; Restart = 'none'; Message = "Did not finish within $($Config.packageTimeoutMinutes) min; this installer may wait for a person. Install it manually."; Code = 'timeout'; Class = 'User' }

@@ -128,7 +128,7 @@
     "downloadFirst": {
       "enabled": true,
       "prefetchDuringUpdates": true,
-      "localInstall": true,
+      "installFromCache": true,
       "concurrentDownloads": 3,
       "maxCacheGB": 20,
       "reserveFreeGB": 15,

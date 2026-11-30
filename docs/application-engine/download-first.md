@@ -79,7 +79,7 @@ Validation warns when the limit is below it.
 | --- | --- | --- |
 | `enabled` | true | |
 | `prefetchDuringUpdates` | true | download (never install) while the Windows Update stage runs |
-| `localInstall` | true | off: download ahead, install with `winget install` |
+| `installFromCache` | true | off: download ahead, but `winget install` downloads again |
 | `concurrentDownloads` | 3 | 1–6 |
 | `maxCacheGB` | 20 | 1–500 |
 | `reserveFreeGB` | 15 | 2–200 |
@@ -88,16 +88,70 @@ Validation warns when the limit is below it.
 Profiles written before this change have no `downloadFirst` block. The schema fills in the
 defaults, so the profile schema stays at version 13. The engine clamps every value again.
 
+### The engine never runs an installer itself
+
+Every installation is an ordinary `winget install`. What download-first changes is only where
+WinGet gets the installer file from.
+
+WinGet's install flow (`InstallSinglePackage` in `InstallFlow.cpp`) first looks for an installer
+that was downloaded separately (`CheckForExistingInstaller` in `DownloadFlow.cpp`), and only then
+downloads:
+
+- **Where it looks.** `%TEMP%\WinGet\<PackageId>.<Version>\<SHA-256 in lower case>`
+  (`GetInstallerBaseDownloadPath`, `GetPathPart`, `GetInstallerPreHashValidationFileName`).
+- **What it checks.** It recomputes the file's SHA-256 against its manifest. A file that matches is
+  used ("Existing installer file hash matches. Will use existing installer."). A file that does not
+  match is deleted, and WinGet downloads instead.
+- **After the installation.** It renames the file and runs it with its normal flow:
+  - its own switch template;
+  - `MsiInstallProduct` for msi/wix;
+  - dependencies;
+  - expected return codes and success codes;
+  - its installation records.
+
+  It removes the file after a successful installation and keeps it after a failed one.
+
+So before `winget install`, the engine:
+
+1. re-hashes the cached installer (`Test-WdaCachedInstaller`). A changed file is deleted and never
+   used, and WinGet downloads the installer itself;
+2. copies the verified file to that path (`Copy-WdaToWinGetStage`). Only identifiers and versions
+   that WinGet keeps unchanged as a folder name are used, and links are never followed;
+3. runs the usual `winget install` with the usual arguments. Every existing rule still applies:
+   timeout, elevation fallback, hash mismatch, network deferral and verification;
+4. checks afterwards whether WinGet took the file. If the staged copy is still there, WinGet resolved
+   another version or installer, for example because the source changed in the meantime, and
+   downloaded it itself. The copy is removed, and `installMethod` is `online` with a
+   `cacheFallback` reason.
+
+**How this was established**
+
+- **From WinGet's source.** I read the relevant files at winget-cli master 79d6f19:
+  `DownloadFlow.cpp`, `InstallFlow.cpp`, `ShellExecuteInstallerHandler.cpp`, `MsiInstallFlow.cpp`,
+  `MsiExecArguments.cpp`, `ManifestCommon.cpp`, `ManifestYamlPopulator.cpp` and `Runtime.cpp`.
+- **On the development computer, with WinGet 1.30.310.** `winget download` runs the same
+  `CheckForExistingInstaller` step. With 7-Zip's verified installer staged under its SHA-256,
+  WinGet logged the reuse and took the file in 0 s. Nothing was installed.
+- **Why not run installers directly.** An earlier draft did, approximating WinGet's rules. That was
+  dropped because exact equivalence could not be shown for every type. For example, WinGet installs
+  silent msi/wix packages with `MsiInstallProduct` and its own argument parser, not `msiexec`.
+
 ### Eligibility (`Test-WdaDownloadEligible`)
+
+The installer type no longer decides anything, because WinGet installs every type the same way
+with or without a prepared file. msi, wix, burn, inno, nullsoft, exe, MSIX, zip and portable are all
+eligible.
 
 A package is downloaded ahead only when all of these hold:
 
 - its source is `winget`;
-- it is not portable;
-- its `interaction` is not `required`;
+- its `interaction` is not `required` (such packages are never installed automatically);
 - WinGet is 1.8 or later;
 - the cache path is a plain absolute path. WinGet arguments are validated tokens, so a path with
   spaces is refused.
+
+These conditions are known from the configuration before anything is downloaded, so nothing is
+fetched that must install online anyway.
 
 **Microsoft Store packages always install online.** `winget download` of a Store ID fails
 (-1978335114, because it needs Microsoft Entra ID).
@@ -107,20 +161,23 @@ A package is downloaded ahead only when all of these hold:
 - **Where it runs.**
   - between packages;
   - at each package's turn;
-  - every 5 seconds while `winget install` or a local installer runs (`Invoke-WdaBackgroundWork`);
+  - every 5 seconds while `winget install` runs (`Invoke-WdaBackgroundWork`);
   - during retry pauses;
   - with `prefetchDuringUpdates`, while the stage waits for Windows Update.
 - **The download command.** `winget download --id <id> --exact --source winget [--version] [--scope]
   --download-directory <cache>\<key>.partial --skip-dependencies --accept-package-agreements
   --accept-source-agreements --disable-interactivity`.
-  - It passes the same `--version`/`--scope` as `winget install`. WinGet selects the installer the
-    same way for both, which matters because without `--scope` it chose Git's user-scope installer.
+  - It passes the same `--version`/`--scope` as `winget install`, so WinGet selects the same
+    installer. Without `--scope` it chose Git's user-scope installer.
   - WinGet verifies the installer hash itself. No option that skips the hash check exists in the
     engine.
-- **A finished download** must hold exactly one installer and its merged manifest. The engine reads
-  the manifest (`Read-WdaInstallerManifest`), recomputes the SHA-256 and compares it with the
-  manifest. Only then is the `.partial` folder moved into place.
-  - On a mismatch the files are deleted and never run, and the package installs online.
+  - `winget install` still installs dependencies itself.
+- **A finished download** must hold exactly one installer and its merged manifest, for the same
+  package. The engine reads the manifest (`Read-WdaInstallerManifest`: identity, version, type,
+  SHA-256, scope, dependencies), recomputes the SHA-256 and compares it with the manifest. Only then
+  is the `.partial` folder moved into place.
+  - On a mismatch the files are deleted and never used, and WinGet downloads the installer itself
+    during `winget install`.
   - The same applies to a timeout or a WinGet error.
 - **Concurrency and space.** A new download starts only when all of these hold:
   - fewer than `concurrentDownloads` downloads are running;
@@ -128,53 +185,9 @@ A package is downloaded ahead only when all of these hold:
   - the cache drive keeps `reserveFreeGB` free.
 
   Otherwise `downloadBlocked` records why, and the monitor shows it.
-- **Batches.** Installed (or finished) packages leave the cache at once, so a selection larger than
-  the cache is processed in batches.
+- **Batches.** Finished packages leave the cache at once, so a selection larger than the cache is
+  processed in batches.
 - **Installations stay one at a time**, under the machine-wide install lock.
-
-### Installing from the verified file
-
-Before each use, the engine re-hashes the cached installer (`Test-WdaCachedInstaller`). A changed
-file is deleted, and the package installs with `winget install`.
-
-`Get-WdaLocalInstallPlan` follows WinGet's own rules (`ShellExecuteInstallerHandler.cpp`,
-`ManifestCommon.cpp`, `MsiInstallFlow.cpp`):
-
-- **Installer types** that run locally:
-  - msi, wix: `msiexec.exe /i "<file>" <switches>` (WinGet calls `MsiInstallProduct` with the same
-    switches);
-  - burn, inno, nullsoft;
-  - exe, only when the manifest gives a Silent or SilentWithProgress switch.
-- **Switches**, in WinGet's order:
-  1. the experience switch: the manifest's `Silent` replaces the type default; if there is none,
-     `SilentWithProgress`;
-  2. `Log`, with `<LOGPATH>` set to `logs\packages\<key>.installer.log`;
-  3. `Custom`.
-  - **Root-level and installer-level switches** merge key by key: the root values are copied first
-    and the installer's own values then replace them, as WinGet's populator does.
-  - **Never added:** a scope switch (WinGet adds none) and the `InstallLocation` switch.
-- **Type defaults:**
-  - msi, wix, burn: `/quiet /norestart`, log `/log "<LOGPATH>"`;
-  - inno: `/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`, log `/LOG="<LOGPATH>"`;
-  - nullsoft: `/S`.
-- **Installed online instead:**
-  - MSIX, zip and other archives (nested installers);
-  - packages with `Dependencies`;
-  - `elevationProhibited` installers;
-  - `InstallLocationRequired`;
-  - a manifest with more than one installer;
-  - switches with control characters or an unfilled `<INSTALLPATH>`.
-- **Reading the result** (`ConvertFrom-WdaInstallerResult`), in this order: `0` and the manifest's
-  `InstallerSuccessCodes`; then its `ExpectedReturnCodes`; then WinGet's defaults:
-  - msi, wix, burn: 3010 restart to finish, 1641 restart initiated, 1602 cancelled, 1618 install in
-    progress;
-  - inno: 2 and 5 cancelled, 8 restart before installing.
-
-  Codes above 2^31 (MSIX HRESULTs) are read correctly.
-- **An undocumented exit code** (class `Installer`) makes the same attempt continue with
-  `winget install`. `localFallback` records why, and `installMethod` records which method was used.
-  The existing timeout, elevation fallback, hash-mismatch and network-deferral handling still
-  applies to the online path.
 
 ### Fewer WinGet calls
 
@@ -184,20 +197,30 @@ file is deleted, and the package installs with `winget install`.
 - **Unchanged.** Verification after an installation still runs a real `winget list`.
 - **No wasted downloads.** Packages the export already lists are not downloaded.
 
-### Cache life cycle
+### Cleanup and recovery
 
 - **At every start** (`Initialize-WdaDownloadCache`):
   - `.partial` folders are removed;
   - a download recorded as running starts again;
   - a verified download whose files are gone is forgotten;
-  - folders no package refers to are removed.
+  - cache folders no package refers to are removed.
 
   Verified downloads of packages still to install are kept, and re-hashed before use.
+- **During the run:**
+  - a finished package (installed, already installed, unavailable, failed or needing a person)
+    leaves the cache at once;
+  - a package waiting for an automatic retry keeps its download, so the retry reuses it;
+  - WinGet removes the file it took after a successful installation.
 - **At engine exit**, running downloads are stopped and their partial folders removed.
-- **At the end of the stage**, cache folders of finished packages are removed. Those of
-  `NotAttempted` packages stay for the recovery tool.
-- **Removal is bounded.** It only ever deletes a direct child folder of the cache, never a link and
-  never anything outside it.
+- **At the end of the stage:**
+  - cache folders of finished packages are removed;
+  - WinGet's own `%TEMP%\WinGet\<Id>.<Version>` folder of each version the engine handed to WinGet
+    is removed, using exact folder names only and never a link (`Remove-WdaStaleDownload`). That is
+    where WinGet keeps the file after a failed installation.
+- **Kept for the recovery tool:** the downloads of `NotAttempted` and `Pending` packages, and their
+  WinGet folders.
+- **Removal is bounded.** It only ever deletes a direct child folder of the cache or of
+  `%TEMP%\WinGet`, never a link and never anything outside.
 
 ## Status and monitor
 
@@ -206,18 +229,18 @@ file is deleted, and the package installs with `winget install`.
   - `runtime`;
   - `pipeline`: selected, alreadyInstalled, downloaded, downloading, installing, verified,
     pendingRestart, skipped, failed, needsPerson, notAttempted, interrupted, downloadedBytes,
-    remainingDownloadBytes, local, online and downloadBlocked;
+    remainingDownloadBytes, fromCache, online and downloadBlocked;
   - `breakdown.notAttempted`, `breakdown.downloading` and `breakdown.downloaded`.
 
   `remainingDownloadBytes` stays `null`, because WinGet reports no sizes before a download.
 - **`result.json`** adds:
   - `runtime`, `pipeline` and `counts.notAttempted`;
   - per package: `download` (status, plan, reason, type, version, bytes, seconds, attempts; no local
-    paths), `installMethod`, `deadlineState` and `localFallback`.
+    paths), `installMethod` (`cache` or `online`), `deadlineState` and `cacheFallback`.
 - **The LAN monitor and the progress window** show:
   - downloads apart from installations;
   - the download pause reason;
-  - local versus online installs;
+  - installations that used the verified download versus those WinGet downloaded;
   - runtime used against the limit;
   - not-attempted applications;
   - the current package with its elapsed time.
@@ -233,26 +256,33 @@ file is deleted, and the package installs with `winget install`.
 
 ## Tests
 
-`tests/powershell/Applications.Tests.ps1` simulates `winget download`, disk space, the export index
-and the local installer. It writes small files and real manifest text into the test's temporary
-data root, and runs nothing.
+`tests/powershell/Applications.Tests.ps1` simulates:
 
-The manifest parser is also tested against real manifests that `winget download` 1.30 wrote:
-7-Zip and Notepad++ (wix), Git (inno), VC++ (burn) and Windows Terminal (msix with dependencies).
-They are in `tests/powershell/fixtures/winget-manifests`.
+- `winget download`;
+- disk space;
+- the export index;
+- WinGet's reuse of a staged file, which takes the file only at its exact path.
+
+It writes small files and real manifest text into the test's temporary folders, and runs nothing.
+
+The manifest reader and WinGet's folder names are tested against real manifests that
+`winget download` 1.30 wrote: 7-Zip and Notepad++ (wix), Git (inno), VC++ (burn) and Windows
+Terminal (msix with dependencies). They are in `tests/powershell/fixtures/winget-manifests`.
 
 The scenarios cover:
 
 - the clock starting at the first package;
 - the clock surviving a restart;
 - deadline classification;
-- the exact local switches;
+- every installer type going through `winget install` with its verified download;
 - the tampered-cache fallback;
-- an undocumented exit code falling back online;
-- Microsoft Store packages installing online;
+- a source that has moved on;
+- a failed attempt reusing the download;
+- Microsoft Store packages never being downloaded;
 - concurrency and one installation at a time;
 - prefetch and cache reuse across a restart;
 - low-disk batching;
 - interrupted downloads;
 - recovery reusing the cache;
-- the export index.
+- the export index;
+- staging refusing a link.

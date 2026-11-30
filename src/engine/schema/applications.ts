@@ -151,7 +151,7 @@ export type Recovery = z.infer<typeof RecoverySchema>;
 export const DOWNLOAD_FIRST_DEFAULTS = {
   enabled: true,
   prefetchDuringUpdates: true,
-  localInstall: true,
+  installFromCache: true,
   concurrentDownloads: 3,
   maxCacheGB: 20,
   reserveFreeGB: 15,
@@ -163,8 +163,8 @@ export const DownloadFirstSchema = z
     enabled: z.boolean(),
     /** Download (never install) while the Windows Update stage still runs. */
     prefetchDuringUpdates: z.boolean(),
-    /** Run supported installers from the verified cache; off = download ahead, install with winget install. */
-    localInstall: z.boolean(),
+    /** Hand the verified download to winget install (WinGet's own reuse of a separately downloaded installer); off = winget install downloads again. */
+    installFromCache: z.boolean(),
     concurrentDownloads: z.number().int(),
     maxCacheGB: z.number().int(),
     reserveFreeGB: z.number().int(),

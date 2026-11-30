@@ -187,11 +187,11 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     {
       title: 'Download-first installation',
       description:
-        'Installers are downloaded and verified ahead, several at a time, and installed one at a time from the verified file. Faster on large selections; unsupported packages install with winget install as before.',
+        'Installers are downloaded and verified ahead, several at a time, then installed one at a time by "winget install" using the verified download. Faster on large selections; WinGet still decides how every installer runs.',
       paths: [
         'applications.downloadFirst.enabled',
         'applications.downloadFirst.prefetchDuringUpdates',
-        'applications.downloadFirst.localInstall',
+        'applications.downloadFirst.installFromCache',
         'applications.downloadFirst.concurrentDownloads',
         'applications.downloadFirst.maxCacheGB',
         'applications.downloadFirst.reserveFreeGB',

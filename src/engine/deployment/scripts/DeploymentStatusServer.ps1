@@ -276,7 +276,7 @@ function Get-WddMonitorStatus {
         $a.pipeline = $null
         if ($pl) {
             $a.pipeline = [ordered]@{}
-            foreach ($k in 'selected', 'alreadyInstalled', 'downloaded', 'downloading', 'installing', 'verified', 'pendingRestart', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'interrupted', 'local', 'online') { $a.pipeline[$k] = [int] $(if ($pl.ContainsKey($k) -and $null -ne $pl[$k]) { $pl[$k] } else { 0 }) }
+            foreach ($k in 'selected', 'alreadyInstalled', 'downloaded', 'downloading', 'installing', 'verified', 'pendingRestart', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'interrupted', 'fromCache', 'online') { $a.pipeline[$k] = [int] $(if ($pl.ContainsKey($k) -and $null -ne $pl[$k]) { $pl[$k] } else { 0 }) }
             $a.pipeline.downloadedBytes = [int64] $(if ($pl['downloadedBytes']) { $pl['downloadedBytes'] } else { 0 })
             $a.pipeline.remainingDownloadBytes = $(if ($null -ne $pl['remainingDownloadBytes']) { [int64] $pl['remainingDownloadBytes'] } else { $null })
             $a.pipeline.downloadBlocked = Protect-WddText ([string] $pl['downloadBlocked'])
@@ -640,10 +640,10 @@ $script:DashboardJs = @'
         kv(ap, [['Selected', a.selected], ['Installed', a.installed], ['Remaining', a.remaining], ['Failed', a.failed], ['Need a person', a.needsPerson]]);
       }
       var pl = a.pipeline;
-      if (pl && (pl.downloaded || pl.downloading || pl.local || pl.online)) {
+      if (pl && (pl.downloaded || pl.downloading || pl.fromCache || pl.online)) {
         kv(ap, [['Downloads', pl.downloading + ' running, ' + pl.downloaded + ' verified and waiting' + (pl.downloadedBytes ? ' (' + (pl.downloadedBytes / 1048576).toFixed(0) + ' MB)' : '')],
                 ['Remaining download size', pl.remainingDownloadBytes === null ? 'unknown (WinGet reports sizes only while downloading)' : (pl.remainingDownloadBytes / 1048576).toFixed(0) + ' MB'],
-                ['Installed from the download / online', pl.local + ' / ' + pl.online],
+                ['Installed with the verified download / downloaded by WinGet', pl.fromCache + ' / ' + pl.online],
                 ['Downloads paused', pl.downloadBlocked || '']]);
       }
       var rt = a.runtime;
