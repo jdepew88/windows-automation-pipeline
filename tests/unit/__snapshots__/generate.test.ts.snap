@@ -6912,7 +6912,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.8.0'
+$script:EngineVersion = '1.9.0'
 # Engine 1.8.0: runtime accounting phases; only the counted ones consume the application runtime limit.
 $script:RuntimePhases = @('waiting', 'downloading', 'installing', 'verifying', 'retryWait', 'restarting')
 $script:CountedPhases = @('downloading', 'installing', 'verifying', 'retryWait')
@@ -6933,6 +6933,20 @@ $script:SafeToken = '^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$|^--[a-z][a-z-]{1,40}$|^
 $script:PortableExe = '^[A-Za-z0-9][A-Za-z0-9._+*-]{0,79}\\.exe$'
 $script:ShortcutName = '^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,59}$'
 $script:CatalogKey = '^catalog:[a-z0-9][a-z0-9-]{0,47}$'
+# Engine 1.9.0: the configuration is data only. Package and Additional Software entries may carry
+# exactly these fields; an entry with any other field is refused (never installed, never run).
+$script:PackageFields = @('key', 'packageIdentifier', 'source', 'displayName', 'publisher', 'version', 'scope', 'interaction', 'after', 'method', 'portable', 'verify')
+$script:AdditionalFields = @('id', 'name', 'publisher', 'downloadUrl', 'installerType', 'fileName', 'sha256', 'silentArgs', 'interaction', 'execution', 'prerequisites', 'license')
+$script:InstallerFileName = '^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,119}\\.(exe|msi)$'
+# One installer argument: no quotes, no control characters, no shell metacharacters.
+$script:InstallerArgument = '^[^\\x00-\\x1F"\`$;|&amp;&lt;&gt;'']{1,200}$'
+# Engine 1.9.0: per-application activity (state changes only) and the audit view (allowlisted fields).
+$script:WdaEventLimit = 40
+$script:WdaAuditDirty = $false
+$script:WdaAuditAt = [datetime]::MinValue
+$script:WdaAuditIntervalSeconds = 15
+$script:AuditFormat = 'windows-deployment-builder/application-audit'
+$script:AuditSchemaVersion = 1
 # Engine 1.6.0: the catalog's verify block (catalog.ts VERIFY_FILE / VERIFY_REGISTRY_KEY / appx names), validated again here.
 $script:VerifyFile = '^%(ProgramFiles|ProgramFiles\\(x86\\)|ProgramData|LocalAppData|AppData)%(\\\\[A-Za-z0-9 ._()+-]{1,80}){1,6}$'
 $script:VerifyRegistryKey = '^HKLM\\\\SOFTWARE(\\\\[A-Za-z0-9 ._+-]{1,80}){1,8}$'
@@ -7125,6 +7139,9 @@ function Get-WdaPaths {
         State       = Join-Path $root 'state.json'
         Status      = Join-Path $root 'status.json'
         Result      = Join-Path $root 'result.json'
+        # Engine 1.9.0: the installation audit (what WinGet resolved, downloaded, verified and installed).
+        Audit       = Join-Path $root 'audit.json'
+        AuditText   = Join-Path $root 'audit.txt'
         FollowUp    = Join-Path $root 'follow-up.txt'
         Installers  = Join-Path $root 'installers'
         # Engine 1.8.0: verified downloads of packages still to install (one folder per package).
@@ -7404,6 +7421,164 @@ function Save-WdaState {
     # Engine 1.8.0: the used runtime is folded in at every save, so a crash or restart loses at most the time since the last save.
     if ($State['runtime'] -is [System.Collections.IDictionary] -and $State.runtime['segmentUtc']) { [void] (Update-WdaRuntimeClock $State) }
     Write-WdaJson $Paths.State $State -Backup
+    Write-WdaAudit $State $Paths
+}
+
+# ------------------------------------------------------------------------------------------------
+# Engine 1.9.0: installation audit (audit.json, schema docs/deployment-transparency/audit-schema.md,
+# and audit.txt). Built from allowlisted state fields only, so nothing else (no secret, no command
+# output, no user profile path) can reach it; text passes Protect-WdaText. Planned information
+# (the configuration) and observations (what WinGet downloaded and installed) are kept apart.
+# ------------------------------------------------------------------------------------------------
+
+&lt;# Where an application stands, in the words the progress views use. #&gt;
+function Get-WdaPhase {
+    param([hashtable] $E)
+    $st = [string] $E['status']; $v = [string] $E['verification']
+    $d = $(if ($E['download'] -is [System.Collections.IDictionary]) { $E['download'] } else { @{} })
+    switch ($st) {
+        { $_ -in 'Succeeded', 'AlreadyInstalled' } { if ($v -eq 'Verified' -or $v -eq 'NotApplicable') { return 'Installed and verified' } elseif ($v -eq 'Failed') { return 'Verification failed' } else { return 'Verification pending' } }
+        'RequiresRestart' { return 'Restart required' }
+        { $_ -in 'Failed', 'Unavailable' } { return 'Failed' }
+        'RequiresInteraction' { return 'Requires attention' }
+        'NotAttempted' { return 'Not attempted' }
+        { $_ -in 'SkippedByUser', 'Skipped' } { return 'Skipped' }
+        'Installing' { return 'Installing' }
+    }
+    switch ([string] $d['status']) {
+        'Downloading' { return 'Downloading' }
+        'Verified' { return 'Hash verified, waiting for installation' }
+        { $_ -in 'Failed', 'NotApplicable', 'Removed' } { return 'Waiting for installation' }
+    }
+    return 'Download not started'
+}
+
+function Get-WdaAuditEvents {
+    param([hashtable] $E)
+    @(@($E['events']) | Where-Object { $_ -is [System.Collections.IDictionary] } | ForEach-Object { [ordered]@{ atUtc = [string] $_['atUtc']; text = Protect-WdaText $_['text'] 300 } })
+}
+
+&lt;# The audit document (an ordered map; the same data audit.txt shows). #&gt;
+function Get-WdaAudit {
+    param([hashtable] $State, [hashtable] $Paths)
+    $pk = @(@($State.packages.Values) | Where-Object { $_ -is [hashtable] -and [string] $_['status'] -ne 'SkippedByUser' } | Sort-Object { [string] $_['updatedUtc'] })
+    # The engine's own release verification, as the orchestrator recorded it before starting it.
+    $ver = $null
+    try {
+        $ds = Read-WdaJson (Join-Path $Paths.MarkerDir 'deployment.json')
+        if ($ds -is [hashtable] -and $ds['stages'] -is [hashtable] -and $ds.stages['applications'] -is [hashtable] -and $ds.stages.applications['engineVerification'] -is [hashtable]) {
+            $x = $ds.stages.applications.engineVerification
+            $ver = [ordered]@{ status = Protect-WdaText $x['status'] 40; message = Protect-WdaText $x['message'] 400; releaseTag = Protect-WdaText $x['releaseTag'] 60; keyFingerprint = Protect-WdaText $x['keyFingerprint'] 80; atUtc = [string] $x['atUtc'] }
+        }
+    } catch { }
+    $packages = @(foreach ($e in $pk) {
+        $d = $(if ($e['download'] -is [System.Collections.IDictionary]) { $e['download'] } else { @{} })
+        $sig = $(if ($d['signature'] -is [System.Collections.IDictionary]) { $d['signature'] } else { $null })
+        $downloaded = [string] $d['status'] -in 'Verified', 'Removed' -or [string] $d['hashStatus']
+        [ordered]@{
+            key = Protect-WdaText $e['key'] 160; name = Protect-WdaText $e['name'] 120; publisher = Protect-WdaText $e['publisher'] 120
+            packageIdentifier = Protect-WdaText $e['packageIdentifier'] 130; source = Protect-WdaText $e['source'] 20
+            planned = [ordered]@{ version = $(if ([string] $e['requestedVersion']) { Protect-WdaText $e['requestedVersion'] 64 } else { 'latest' }); scope = Protect-WdaText $e['scope'] 10; method = Protect-WdaText $e['plannedMethod'] 20 }
+            status = [string] $e['status']; phase = Get-WdaPhase $e; verification = [string] $e['verification']
+            resolvedVersion = Protect-WdaText $(if ([string] $e['installedVersion']) { $e['installedVersion'] } else { $d['version'] }) 64
+            installMethod = Protect-WdaText $e['installMethod'] 20; attempts = [int] $e['attempts']; exitCode = Protect-WdaText $e['exitCode'] 20
+            message = Protect-WdaText $e['message'] 400; waitingReason = Protect-WdaText $(if ([string] $e['waitingFor']) { $e['waitingFor'] } else { $e['verificationWait'] }) 200
+            download = [ordered]@{
+                status = [string] $d['status']; recorded = [bool] $downloaded
+                installerUrl = [string] $d['installerUrl']; fileName = Protect-WdaText $d['fileName'] 160
+                cacheFile = $(if ([string] $d['installer']) { Protect-WdaText (Split-Path -Leaf ([string] $d['installer'])) 160 } else { '' })
+                bytes = $(if ($d['bytes']) { [int64] $d['bytes'] } else { $null })
+                expectedSha256 = $(if ([string] $d['expectedSha256'] -match '^[0-9A-F]{64}$') { [string] $d['expectedSha256'] } else { '' })
+                actualSha256 = $(if ([string] $d['actualSha256'] -match '^[0-9A-F]{64}$') { [string] $d['actualSha256'] } elseif ([string] $d['sha256'] -match '^[0-9A-F]{64}$') { [string] $d['sha256'] } else { '' })
+                hashStatus = $(if ([string] $d['hashStatus']) { [string] $d['hashStatus'] } elseif ([string] $d['status'] -in 'Verified', 'Removed') { 'Verified' } else { '' })
+                signature = $(if ($sig) { [ordered]@{ status = Protect-WdaText $sig['status'] 30; signer = Protect-WdaText $sig['signer'] 120 } } else { $null })
+                startedUtc = [string] $d['startedUtc']; endedUtc = [string] $d['endUtc']; seconds = $(if ($null -ne $d['seconds']) { [double] $d['seconds'] } else { $null })
+            }
+            install = [ordered]@{ startedUtc = [string] $e['installStartedUtc']; endedUtc = [string] $e['installEndedUtc']; seconds = $(if ($null -ne $e['installSeconds']) { [double] $e['installSeconds'] } else { $null }) }
+            events = @(Get-WdaAuditEvents $e)
+        }
+    })
+    $additional = @(foreach ($e in @($State.additional.Values | Where-Object { $_ -is [hashtable] })) {
+        [ordered]@{ id = Protect-WdaText $e['id'] 64; name = Protect-WdaText $e['name'] 120; status = [string] $e['status']; message = Protect-WdaText $e['message'] 400; events = @(Get-WdaAuditEvents $e) }
+    })
+    $count = { param([string[]] $Phases) @($packages | Where-Object { $_.phase -in $Phases }).Count }
+    [ordered]@{
+        format = $script:AuditFormat; schemaVersion = $script:AuditSchemaVersion; generatedUtc = (Get-WdaNow).ToString('o')
+        engine = [ordered]@{ component = 'application-engine'; version = $script:EngineVersion; verification = $ver }
+        summary = [ordered]@{
+            total = $packages.Count; installedAndVerified = (&amp; $count @('Installed and verified')); installing = (&amp; $count @('Installing'))
+            failed = (&amp; $count @('Failed', 'Verification failed')); attention = (&amp; $count @('Requires attention', 'Restart required', 'Verification pending'))
+            notAttempted = (&amp; $count @('Not attempted')); skipped = (&amp; $count @('Skipped'))
+            waiting = (&amp; $count @('Download not started', 'Downloading', 'Hash verified, waiting for installation', 'Waiting for installation'))
+            current = $(if ($script:WdaCurrent -is [hashtable]) { Protect-WdaText $script:WdaCurrent['name'] 120 } else { '' })
+        }
+        packages = $packages
+        additionalSoftware = $additional
+        notes = @(
+            'planned: what the deployment configuration asked for. Everything else was observed on this computer.',
+            "download: recorded for applications WDB downloaded first with 'winget download'; the URL and the expected SHA-256 come from WinGet's manifest, the actual SHA-256 from the downloaded file. Applications WinGet downloaded during the installation itself are checked by WinGet; WDB records no URL or hash for them.",
+            'signature: the publisher signature of exe and msi installers, recorded for information. Many legitimate installers are unsigned; the SHA-256 check is the integrity gate.'
+        )
+    }
+}
+
+&lt;# The audit as plain text (audit.txt). #&gt;
+function Format-WdaAuditText {
+    param($Audit)
+    $time = { param([string] $Utc) $t = ConvertTo-WdaDate $Utc; if ($t) { $t.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { '' } }
+    $l = New-Object System.Collections.Generic.List[string]
+    $s = $Audit.summary
+    $l.Add('Windows Deployment Builder - application installation report')
+    $l.Add('=============================================================')
+    $l.Add("Generated        : $(&amp; $time $Audit.generatedUtc)")
+    $ev = $Audit.engine.verification
+    $l.Add("Application engine: $($Audit.engine.version)$(if ($ev) { " - verification $($ev.status): $($ev.message)" } else { ' - release verification not recorded' })")
+    $l.Add("Applications     : $($s.total); installed and verified $($s.installedAndVerified), failed $($s.failed), installing $($s.installing), waiting $($s.waiting), need attention $($s.attention), not attempted $($s.notAttempted), skipped $($s.skipped)")
+    if ($s.current) { $l.Add("Installing now   : $($s.current)") }
+    $l.Add('')
+    $i = 0
+    foreach ($p in @($Audit.packages)) {
+        $i++
+        $d = $p.download
+        $l.Add("[$i/$($s.total)] $($p.name)")
+        $l.Add("  Package        : $($p.source) $($p.packageIdentifier)$(if ($p.publisher) { " (publisher $($p.publisher))" })")
+        $l.Add("  Planned        : version $($p.planned.version)$(if ($p.planned.scope) { ", scope $($p.planned.scope)" })")
+        $l.Add("  Status         : $($p.phase)$(if ($p.resolvedVersion) { ", version $($p.resolvedVersion)" })$(if ($p.attempts) { ", attempts $($p.attempts)" })$(if ($p.exitCode) { ", code $($p.exitCode)" })")
+        if ($p.waitingReason) { $l.Add("  Waiting for    : $($p.waitingReason)") }
+        if ($d.recorded) {
+            $l.Add("  Installer URL  : $(if ($d.installerUrl) { $d.installerUrl } else { 'not stated in the manifest' })")
+            $l.Add("  File           : $($d.fileName)$(if ($d.bytes) { " ($([Math]::Round([double] $d.bytes / 1MB, 1)) MB)" })$(if ($d.cacheFile) { ", cached as $($d.cacheFile)" })")
+            $l.Add("  SHA-256        : $($d.hashStatus); expected $(if ($d.expectedSha256) { $d.expectedSha256 } else { 'not recorded' }), actual $(if ($d.actualSha256) { $d.actualSha256 } else { 'not recorded' })")
+            if ($d.signature) { $l.Add("  Signature      : $($d.signature.status)$(if ($d.signature.signer) { " ($($d.signature.signer))" })") }
+        } elseif ($p.phase -notin 'Skipped', 'Download not started') {
+            $l.Add('  Installer      : downloaded by WinGet during the installation (WinGet checked its hash; WDB recorded no URL or hash)')
+        }
+        if ($p.installMethod) { $l.Add("  Method         : $(if ($p.installMethod -eq 'cache') { 'winget install with the verified download' } else { 'winget install (WinGet downloaded the installer)' })") }
+        if ($null -ne $d.seconds -or $null -ne $p.install.seconds) { $l.Add("  Timing         : $(if ($null -ne $d.seconds) { "download $($d.seconds) s" })$(if ($null -ne $d.seconds -and $null -ne $p.install.seconds) { ', ' })$(if ($null -ne $p.install.seconds) { "installation $($p.install.seconds) s" })") }
+        if ($p.message) { $l.Add("  Message        : $($p.message)") }
+        foreach ($x in @($p.events)) { $l.Add("    $(&amp; $time $x.atUtc)  $($x.text)") }
+        $l.Add('')
+    }
+    foreach ($a in @($Audit.additionalSoftware)) { $l.Add("Additional software: $($a.name) - $($a.status). $($a.message)") }
+    $l.Add('')
+    foreach ($n in @($Audit.notes)) { $l.Add("Note: $n") }
+    return ($l -join "\`r\`n") + "\`r\`n"
+}
+
+&lt;# Writes audit.json and audit.txt when something changed (at most every 15 s; about 0.5 s for 160 applications), or now with -Force. #&gt;
+function Write-WdaAudit {
+    param([hashtable] $State, [hashtable] $Paths, [switch] $Force)
+    if (-not $Paths.ContainsKey('Audit')) { return }
+    if (-not $Force -and (-not $script:WdaAuditDirty -or ((Get-WdaNow) - $script:WdaAuditAt).TotalSeconds -lt $script:WdaAuditIntervalSeconds)) { return }
+    try {
+        $a = Get-WdaAudit $State $Paths
+        Write-WdaJson $Paths.Audit $a
+        $tmp = "$($Paths.AuditText).tmp"
+        [IO.File]::WriteAllText($tmp, (Format-WdaAuditText $a), (New-Object System.Text.UTF8Encoding $true))
+        Move-Item -LiteralPath $tmp -Destination $Paths.AuditText -Force
+        $script:WdaAuditDirty = $false
+        $script:WdaAuditAt = Get-WdaNow
+    } catch { Write-WdaLog "The installation audit could not be written: $($_.Exception.Message)" 'WARN' }
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -7415,6 +7590,7 @@ function Get-WdaKey { param([string] $Source, [string] $Id) "$($Source.ToLowerIn
 
 function Test-WdaPackageSpec {
     param([hashtable] $P)
+    if ($P.ContainsKey('invalid') -and $P['invalid']) { return [string] $P['invalid'] }
     $source = [string] $P.source
     $id = [string] $P.packageIdentifier
     if ($source -eq 'winget') { if ($id -cnotmatch $script:WingetId) { return "Invalid winget identifier '$id'." } }
@@ -7462,15 +7638,22 @@ function Get-WdaQueue {
     $queue = @()
     $seen = @{}
     foreach ($p in @($Config.packages)) {
-        $k = Get-WdaKey $p.source $p.packageIdentifier
+        # Engine 1.9.0: every field is read by index (a missing optional field is empty, never an
+        # error), and an entry that is not a map is skipped: one malformed entry never stops the stage.
+        if ($p -isnot [hashtable]) { Write-WdaLog 'A package entry of the configuration is not an object; it is ignored.' 'WARN'; continue }
+        $k = Get-WdaKey ([string] $p['source']) ([string] $p['packageIdentifier'])
         if ($seen.ContainsKey($k)) { continue }
         $seen[$k] = $true
+        # Engine 1.9.0: an entry with fields the engine does not define is refused, not partly used.
+        $unknown = @(@($p.Keys) | Where-Object { $script:PackageFields -notcontains [string] $_ } | Select-Object -First 3)
         $queue += @{
-            key = $k; packageIdentifier = [string] $p.packageIdentifier; source = [string] $p.source
-            name = $(if ($p.displayName) { [string] $p.displayName } else { [string] $p.packageIdentifier })
-            version = [string] $p.version; scope = [string] $p.scope
-            interaction = $(if ($p.interaction) { [string] $p.interaction } else { 'unknown' })
-            after = @($p.after | Where-Object { $_ }); inNative = $nativeKeys.ContainsKey($k)
+            invalid = $(if ($unknown.Count) { "Unknown configuration field(s) $(($unknown | ForEach-Object { "'$(([string] $_) -replace '[^A-Za-z0-9_-]', '?')'" }) -join ', '); the entry is refused." } else { '' })
+            publisher = [string] $p['publisher']
+            key = $k; packageIdentifier = [string] $p['packageIdentifier']; source = [string] $p['source']
+            name = $(if ($p['displayName']) { [string] $p['displayName'] } else { [string] $p['packageIdentifier'] })
+            version = [string] $p['version']; scope = [string] $p['scope']
+            interaction = $(if ($p['interaction']) { [string] $p['interaction'] } else { 'unknown' })
+            after = @(@($p['after']) | Where-Object { $_ }); inNative = $nativeKeys.ContainsKey($k)
             # Optional since engine 1.1.0: configs written for 1.0.0 have neither key (StrictMode
             # throws on a missing hashtable key, so test for it first).
             method = $(if ($p.ContainsKey('method') -and $p.method) { [string] $p.method } else { [string] $p.source })
@@ -7484,7 +7667,7 @@ function Get-WdaQueue {
         $k = Get-WdaKey $n.source $n.packageIdentifier
         if ($seen.ContainsKey($k)) { continue }
         $seen[$k] = $true
-        $queue += @{ key = $k; packageIdentifier = $n.packageIdentifier; source = $n.source; name = $n.packageIdentifier
+        $queue += @{ key = $k; packageIdentifier = $n.packageIdentifier; source = $n.source; name = $n.packageIdentifier; invalid = ''; publisher = ''
                      version = $n.version; scope = $n.scope; interaction = 'unknown'; after = @(); inNative = $true; method = $n.source; portable = $null; verify = $null }
     }
     return , $queue
@@ -8175,6 +8358,10 @@ function Get-WdaVerificationWait {
 
 function Set-WdaVerification {
     param([hashtable] $Entry, [string] $Verification, [object[]] $Evidence = @(), [string] $Note = '', [string] $Wait = '', [string] $Version = '')
+    if ([string] $Entry['verification'] -ne $Verification) {
+        $what = @{ Verified = 'Installation verification passed'; Pending = 'Installation verification pending'; Failed = 'Installation verification failed'; NotApplicable = 'Installation verification not applicable' }
+        Add-WdaEvent $Entry "$(if ($what.ContainsKey($Verification)) { $what[$Verification] } else { "Verification: $Verification" })$(if ($Note) { ": $Note" })"
+    }
     $Entry.verification = $Verification
     $Entry.verificationEvidence = @(@($Evidence) | Where-Object { $_ -is [System.Collections.IDictionary] } | Select-Object -First 12 | ForEach-Object {
         $d = [string] $_['detail']; if ($d.Length -gt 500) { $d = $d.Substring(0, 500) }
@@ -8722,7 +8909,7 @@ function Get-WdaYamlKeys {
 #&gt;
 function Read-WdaInstallerManifest {
     param([string] $Path)
-    $m = @{ Valid = $false; Reason = ''; InstallerCount = 0; PackageIdentifier = ''; PackageVersion = ''; InstallerType = ''; NestedInstallerType = ''; Sha256 = ''; Scope = ''; HasDependencies = $false }
+    $m = @{ Valid = $false; Reason = ''; InstallerCount = 0; PackageIdentifier = ''; PackageVersion = ''; InstallerType = ''; NestedInstallerType = ''; Sha256 = ''; Scope = ''; HasDependencies = $false; InstallerUrl = '' }
     try { $lines = @([IO.File]::ReadAllLines($Path, [Text.Encoding]::UTF8) | ForEach-Object { $_.TrimEnd() }) } catch { $m.Reason = "manifest unreadable: $($_.Exception.Message)"; return $m }
     $root = Get-WdaYamlKeys $lines 0
     if ($root.ContainsKey('PackageIdentifier')) { $m.PackageIdentifier = $root['PackageIdentifier'].Value }
@@ -8745,6 +8932,8 @@ function Read-WdaInstallerManifest {
     $m.InstallerType = (&amp; $scalar 'InstallerType').ToLowerInvariant()
     $m.NestedInstallerType = (&amp; $scalar 'NestedInstallerType').ToLowerInvariant()
     $m.Sha256 = (&amp; $scalar 'InstallerSha256').ToUpperInvariant()
+    # Engine 1.9.0: where WinGet downloaded it from (the manifest's own record; for the audit only).
+    $m.InstallerUrl = ConvertTo-WdaSafeUrl (&amp; $scalar 'InstallerUrl')
     $m.Scope = (&amp; $scalar 'Scope').ToLowerInvariant()
     $dep = &amp; $field 'Dependencies'
     if ($dep -and @(Get-WdaYamlChildren $dep.Lines $dep.At.Index).Count) { $m.HasDependencies = $true }
@@ -8834,6 +9023,7 @@ function Complete-WdaDownloadJob {
         $dl.status = 'Failed'; $dl.plan = 'online'; $dl.planReason = 'the download did not complete'; $dl.message = $Why; $dl.exitCode = $Code
         Remove-WdaCacheFolder $Paths $Job.Partial
         Write-WdaLog "  download of $($Entry.name) failed: $Why It is installed with winget install instead." 'WARN'
+        Add-WdaEvent $Entry "Download failed: $Why WinGet downloads it again during the installation (and checks the hash itself)."
     }
     if ($Result['TimedOut']) { &amp; $fail "It did not finish within $($Settings.downloadTimeoutMinutes) min."; return }
     if ($null -eq $Result['ExitCode'] -or [int64] $Result.ExitCode -ne 0) {
@@ -8847,8 +9037,15 @@ function Complete-WdaDownloadJob {
     $man = Read-WdaInstallerManifest $f.Manifest
     if (-not $man.Valid) { &amp; $fail "WinGet's manifest is not usable: $($man.Reason)."; return }
     if ($Entry['packageIdentifier'] -and $man.PackageIdentifier -ne [string] $Entry['packageIdentifier']) { &amp; $fail "The manifest is for $($man.PackageIdentifier), not $($Entry['packageIdentifier'])."; return }
+    # Engine 1.9.0: what was downloaded, from where (the manifest's record), and both hashes.
+    $dl.installerUrl = $man.InstallerUrl
+    $dl.fileName = Protect-WdaText (Split-Path -Leaf $f.Installer) 160
+    $dl.expectedSha256 = $man.Sha256
     $hash = Get-WdaFileHash $f.Installer
-    if ($hash -ne $man.Sha256) { &amp; $fail "The installer's SHA-256 ($hash) differs from WinGet's manifest ($($man.Sha256)); it was deleted and is never run."; return }
+    $dl.actualSha256 = $hash
+    if ($hash -ne $man.Sha256) { $dl.hashStatus = 'Mismatch'; &amp; $fail "The installer's SHA-256 ($hash) differs from WinGet's manifest ($($man.Sha256)); it was deleted and is never run."; return }
+    $dl.hashStatus = 'Verified'
+    $dl.signature = Get-WdaInstallerSignature $f.Installer
     Remove-WdaCacheFolder $Paths $Job.Final
     try { Move-Item -LiteralPath $Job.Partial -Destination $Job.Final -Force } catch { &amp; $fail "The verified download could not be moved into the cache: $($_.Exception.Message)"; return }
     $dl.status = 'Verified'
@@ -8862,6 +9059,8 @@ function Complete-WdaDownloadJob {
     elseif (-not $stage) { $dl.plan = 'online'; $dl.planReason = 'its identifier or version cannot be used as a WinGet folder name' }
     else { $dl.plan = 'cache'; $dl.planReason = "verified $($man.InstallerType) installer, handed to winget install" }
     $dl.message = "Downloaded and verified ($([Math]::Round($f.Bytes / 1MB, 1)) MB, $($man.InstallerType), SHA-256 matches WinGet's manifest)."
+    Add-WdaEvent $Entry ("Download completed: {0} {1} ({2:N1} MB, {3} s)" -f $dl.fileName, $man.PackageVersion, ($f.Bytes / 1MB), $dl.seconds)
+    Add-WdaEvent $Entry "SHA-256 verified against WinGet's manifest ($hash)$(if ($dl.signature.status -eq 'Valid') { "; publisher signature valid ($($dl.signature.signer))" } elseif ($dl.signature.status -ne 'NotChecked') { "; publisher signature: $($dl.signature.status)" })"
     Write-WdaLog ("  downloaded {0} {1} ({2:N1} MB, {3}, {4} s); install: {5}" -f $Entry.name, $man.PackageVersion, ($f.Bytes / 1MB), $man.InstallerType, $dl.seconds, $(if ($dl.plan -eq 'cache') { 'winget install with the verified download' } else { "winget install ($($dl.planReason))" }))
 }
 
@@ -8922,6 +9121,7 @@ function Update-WdaDownloads {
         }
         $script:WdaDownloads[$p.key] = @{ Handle = $h; Started = (Get-WdaNow); Partial = $partial; Final = $final }
         $dl.status = 'Downloading'; $dl.startedUtc = (Get-WdaNow).ToString('o'); $dl.attempts = [int] $dl.attempts + 1; $dl.message = ''
+        Add-WdaEvent $e "Download started (winget download $($p.source):$($p.packageIdentifier))"
         $active++; $changed++
     }
     if ([string] $State['downloadBlocked'] -ne $blocked) {
@@ -9328,10 +9528,97 @@ function Exit-WdaMutex {
 
 function Set-WdaPackage {
     param([hashtable] $Entry, [string] $Status, [string] $Message = '', $Code = $null)
+    $before = $(if ($Entry.ContainsKey('status')) { [string] $Entry['status'] } else { '' })
     $Entry.status = $Status
     if ($Message) { $Entry.message = $Message }
     if ($null -ne $Code) { $Entry.exitCode = [string] $Code }
     $Entry.updatedUtc = (Get-WdaNow).ToString('o')
+    # Engine 1.9.0: the timeline records changes of state, never repeated heartbeats.
+    if ($before -ne $Status) {
+        $label = $(if ($script:StatusLabels.ContainsKey($Status)) { $script:StatusLabels[$Status] } else { $Status })
+        Add-WdaEvent $Entry ("$label$(if ($Message) { ": $Message" })$(if ($null -ne $Code -and "$Code" -ne '') { " (code $Code)" })")
+    }
+}
+
+$script:StatusLabels = @{
+    Pending = 'Waiting'; Installing = 'Installing'; Succeeded = 'Installed'; AlreadyInstalled = 'Already installed'; Failed = 'Failed'
+    Unavailable = 'Unavailable'; RequiresInteraction = 'Requires attention'; RequiresRestart = 'Restart required'; SkippedByUser = 'Left out by you'
+    Skipped = 'Skipped'; NotAttempted = 'Not attempted'; Deferred = 'Deferred'
+}
+
+&lt;# Text for logs, the audit and the monitor: one line, no control characters, secrets masked, bounded. #&gt;
+function Protect-WdaText {
+    param($Text, [int] $Max = 300)
+    if ($null -eq $Text) { return '' }
+    $t = ([string] $Text) -replace '[\\x00-\\x1F\\x7F]', ' '
+    $t = $t -replace '(?i)\\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey)\\b(\\s*[:=]\\s*)\\S+', '$1$2[hidden]'
+    $t = $t -replace '(?i)(https?://)[^/\\s@]+@', '$1'
+    $t = $t -replace '\\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\\b', '[product key hidden]'
+    $t = $t -replace '-----BEGIN [A-Z ]*PRIVATE KEY-----.*', '[private key hidden]'
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
+    return $t
+}
+
+&lt;#
+    An installer URL as recorded: http(s) only, without user name or password, credential-like query
+    parameters masked, at most 500 characters. Anything else is recorded as unknown ('').
+#&gt;
+function ConvertTo-WdaSafeUrl {
+    param([string] $Url)
+    if (-not $Url -or $Url -notmatch '^(?i)https?://[^\\s"&lt;&gt;\`\\x00-\\x1F]+$' -or $Url.Length -gt 2000) { return '' }
+    $u = $Url -replace '^(?i)(https?://)[^/?#@]*@', '$1'
+    $u = $u -replace '(?i)([?&amp;](?:[^=&amp;#]*(?:token|sig|signature|key|secret|password|pwd|auth|credential|session|x-amz-[a-z-]+))=)[^&amp;#]*', '$1[hidden]'
+    if ($u.Length -gt 500) { $u = $u.Substring(0, 497) + '...' }
+    return $u
+}
+
+&lt;# Adds one timestamped event to an application's timeline (bounded: the first 8 and the latest events). #&gt;
+function Add-WdaEvent {
+    param([hashtable] $Entry, [string] $Text)
+    if (-not $Entry) { return }
+    $list = New-Object System.Collections.ArrayList
+    if ($Entry.ContainsKey('events')) { foreach ($x in @($Entry['events'])) { if ($x -is [System.Collections.IDictionary]) { [void] $list.Add($x) } } }
+    [void] $list.Add(@{ atUtc = (Get-WdaNow).ToString('o'); text = (Protect-WdaText $Text 300) })
+    if ($list.Count -gt $script:WdaEventLimit) {
+        $keep = @($list[0..7]) + @($list[($list.Count - ($script:WdaEventLimit - 8))..($list.Count - 1)])
+        $list = New-Object System.Collections.ArrayList
+        foreach ($x in $keep) { [void] $list.Add($x) }
+    }
+    $Entry['events'] = @($list)
+    $script:WdaAuditDirty = $true
+}
+
+&lt;#
+    Publisher signature of a downloaded installer, for the record only: WinGet's SHA-256 check is the
+    integrity gate, and many legitimate installers are unsigned. exe and msi only. System adapter.
+#&gt;
+function Get-WdaInstallerSignature {
+    param([string] $Path)
+    if ($Path -notmatch '(?i)\\.(exe|msi)$') { return @{ status = 'NotChecked'; signer = '' } }
+    try {
+        $s = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+        $subject = $(if ($s.SignerCertificate) { [string] $s.SignerCertificate.Subject } else { '' })
+        $cn = $(if ($subject -match '(?:^|,\\s*)CN=("?)([^",]+)\\1') { $Matches[2] } else { '' })
+        return @{ status = [string] $s.Status; signer = (Protect-WdaText $cn 120) }
+    } catch { return @{ status = 'UnknownError'; signer = '' } }
+}
+
+&lt;# Engine 1.9.0: an Additional Software entry is data; $null when it may be used, else why it is refused. #&gt;
+function Test-WdaAdditionalSpec {
+    param([hashtable] $A)
+    $unknown = @(@($A.Keys) | Where-Object { $script:AdditionalFields -notcontains [string] $_ })
+    if ($unknown.Count) { return 'it has configuration fields the engine does not define' }
+    if ([string] $A['id'] -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') { return 'its identifier is not valid' }
+    if ([string] $A['execution'] -notin 'manual', 'automatic') { return 'its execution mode is not valid' }
+    if ([string] $A['execution'] -ne 'automatic') { return $null }
+    if ([string] $A['installerType'] -notin 'exe', 'msi') { return 'only exe and msi installers can run automatically' }
+    if ([string] $A['fileName'] -cnotmatch $script:InstallerFileName) { return 'its file name is not a plain installer name' }
+    if ([string] $A['sha256'] -notmatch '^[0-9A-Fa-f]{64}$') { return 'it has no valid SHA-256' }
+    $tokens = @(@($A['silentArgs']) | Where-Object { $null -ne $_ })
+    if ($tokens.Count -gt 32) { return 'it has too many installer arguments' }
+    foreach ($t in $tokens) { if ($t -isnot [string] -or $t -cnotmatch $script:InstallerArgument) { return 'an installer argument contains characters that are not allowed' } }
+    if ([string] $A['downloadUrl'] -and (ConvertTo-WdaSafeUrl ([string] $A['downloadUrl'])) -ne [string] $A['downloadUrl']) { return 'its download address is not a plain http(s) address' }
+    return $null
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -9418,9 +9705,16 @@ function Add-WdaAttempt {
 function Initialize-WdaEntries {
     param([hashtable] $Config, [hashtable] $State, [object[]] $Queue)
     foreach ($p in $Queue) {
-        if ($State.packages.ContainsKey($p.key)) { continue }
+        if ($State.packages.ContainsKey($p.key)) {
+            # Engine 1.9.0: the plan as configured, for the audit (also for state written by earlier engines).
+            $x = $State.packages[$p.key]
+            if ($x -is [hashtable]) { $x.publisher = [string] $p['publisher']; $x.requestedVersion = [string] $p.version; $x.scope = [string] $p.scope; $x.plannedMethod = [string] $p.method }
+            continue
+        }
         $e = @{ key = $p.key; name = $p.name; packageIdentifier = $p.packageIdentifier; source = $p.source; status = 'Pending'
-                attempts = 0; exitCode = ''; message = ''; updatedUtc = (Get-WdaNow).ToString('o'); restart = ''; restartBoot = ''; interrupted = $false }
+                attempts = 0; exitCode = ''; message = ''; updatedUtc = (Get-WdaNow).ToString('o'); restart = ''; restartBoot = ''; interrupted = $false
+                publisher = [string] $p['publisher']; requestedVersion = [string] $p.version; scope = [string] $p.scope; plannedMethod = [string] $p.method }
+        Add-WdaEvent $e "Queued: $($p.source) package $($p.packageIdentifier)$(if ($p.version) { " version $($p.version)" } else { ' (latest available version)' })"
         $bad = Test-WdaPackageSpec $p
         if ($bad) { Set-WdaPackage $e 'Unavailable' "Not installed: $bad" }
         $State.packages[$p.key] = $e
@@ -9686,6 +9980,8 @@ function Complete-Wda {
         $result.settingsBackup = [ordered]@{ status = $(if ($State.backup) { [string] $State.backup['status'] } else { 'NotSearched' }); message = $(if ($State.backup) { [string] $State.backup['message'] } else { '' }) }
     }
     Write-WdaJson $Paths.Result $result
+    # Engine 1.9.0: the final installation audit, whatever changed last.
+    Write-WdaAudit $State $Paths -Force
     if (@(Get-WdaSettingsPlan $Config).Count -or ($Config.ContainsKey('migration') -and $Config['migration'] -is [hashtable])) {
         try { Write-WdaJson $Paths.Restoration (Get-WdaRestoration $Config $State $Status $packages $settings) } catch { Write-WdaLog "Could not write restoration.json: $($_.Exception.Message)" 'WARN' }
     }
@@ -9890,6 +10186,13 @@ function Invoke-WdaAdditional {
     foreach ($a in @($Config.additionalSoftware)) {
         $e = $State.additional[$a.id]
         if ($e.status -in $script:Terminal) { continue }
+        # Engine 1.9.0: validated as data before anything is used; a refused entry is never run.
+        $bad = $(if ($a -is [hashtable]) { Test-WdaAdditionalSpec $a } else { 'it is not a configuration entry' })
+        if ($bad) {
+            $e.failureClass = 'Integrity'
+            Set-WdaPackage $e 'Failed' "Refused: $bad; nothing was downloaded or run."
+            continue
+        }
         if ($a.execution -ne 'automatic') {
             $where = $(if ($a.downloadUrl) { "official download $($a.downloadUrl)" } else { 'the publisher' })
             $hash = $(if ($a.sha256) { "; verify SHA-256 $($a.sha256)" } else { '' })
@@ -10201,7 +10504,10 @@ function Invoke-WdaQueueCore {
             }
             # Engine 1.8.0: the runtime clock starts with the first package actually processed; waiting for the lock does not count.
             Start-WdaRuntime $Config $State 'waiting'
+            $lockFrom = Get-WdaNow
             $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)
+            $lockWait = ((Get-WdaNow) - $lockFrom).TotalSeconds
+            if ($lockWait -ge 5) { Add-WdaEvent $e ("Waited {0:N0} s for the installation lock (another installation was running)" -f $lockWait) }
             if (-not $lock) {
                 Save-WdaState $State $Paths
                 Write-WdaLog 'Another installation holds the install lock; trying again later.' 'WARN'
@@ -10304,7 +10610,9 @@ function Invoke-WdaQueueCore {
                 }
                 Write-WdaLog ("  installing {0} ({1}:{2}) attempt {3}/{4}{5}" -f $p.name, $p.source, $p.packageIdentifier, $e.attempts, $policy.maxAttempts, $(if ($staged) { ' with its verified download (winget install)' } else { '' }))
                 $instStart = Get-WdaNow
+                Add-WdaEvent $e "WinGet installation started$(if ($staged) { ' with the verified download' } else { ' (WinGet downloads the installer itself and checks its hash)' })"
                 $r = Install-WdaPackage $p ([int] $Config.packageTimeoutMinutes) $log
+                Add-WdaEvent $e ("WinGet installation ended: {0} after {1:N0} s" -f $(if ($r.TimedOut) { 'time limit reached' } elseif ($null -ne $r.ExitCode) { "exit code $($r.ExitCode)" } else { 'no exit code' }), [Math]::Max(0.0, ((Get-WdaNow) - $instStart).TotalSeconds))
                 # Engine 1.8.0 (timing): seconds spent in winget install, over all attempts.
                 $e.installSeconds = [Math]::Round([double] $e['installSeconds'] + [Math]::Max(0.0, ((Get-WdaNow) - $instStart).TotalSeconds), 1)
                 if (-not $e['installStartedUtc']) { $e.installStartedUtc = $instStart.ToString('o') }
@@ -11442,7 +11750,7 @@ exit 1
 		<File path="C:\\Windows\\Setup\\Scripts\\Applications\\applications-config.json">
 {
   "schemaVersion": 1,
-  "engineVersion": "1.8.0",
+  "engineVersion": "1.9.0",
   "dataRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder",
   "taskPath": "\\\\WindowsDeploymentBuilder\\\\",
   "taskName": "Applications",
@@ -11499,6 +11807,7 @@ exit 1
       "packageIdentifier": "Google.Chrome",
       "source": "winget",
       "displayName": "Google Chrome",
+      "publisher": "Google LLC",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -11511,6 +11820,7 @@ exit 1
       "packageIdentifier": "7zip.7zip",
       "source": "winget",
       "displayName": "7-Zip",
+      "publisher": "Igor Pavlov",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -11523,6 +11833,7 @@ exit 1
       "packageIdentifier": "VideoLAN.VLC",
       "source": "winget",
       "displayName": "VLC media player",
+      "publisher": "VideoLAN",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -11535,6 +11846,7 @@ exit 1
       "packageIdentifier": "Notepad++.Notepad++",
       "source": "winget",
       "displayName": "Notepad++",
+      "publisher": "Notepad++ Team",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -11547,6 +11859,7 @@ exit 1
       "packageIdentifier": "Bitwarden.Bitwarden",
       "source": "winget",
       "displayName": "Bitwarden",
+      "publisher": "Bitwarden Inc.",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -11563,6 +11876,7 @@ exit 1
       "packageIdentifier": "SumatraPDF.SumatraPDF",
       "source": "winget",
       "displayName": "SumatraPDF",
+      "publisher": "Krzysztof Kowalczyk",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -11582,6 +11896,7 @@ exit 1
       "packageIdentifier": "DuongDieuPhap.ImageGlass",
       "source": "winget",
       "displayName": "ImageGlass",
+      "publisher": "Duong Dieu Phap",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -11598,6 +11913,7 @@ exit 1
       "packageIdentifier": "Microsoft.VCRedist.2015+.x64",
       "source": "winget",
       "displayName": "Visual C++ Redistributable 2015-2026 (x64)",
+      "publisher": "Microsoft Corporation",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -11619,6 +11935,7 @@ exit 1
       "packageIdentifier": "Microsoft.VCRedist.2015+.x86",
       "source": "winget",
       "displayName": "Visual C++ Redistributable 2015-2026 (x86)",
+      "publisher": "Microsoft Corporation",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -11980,6 +12297,9 @@ function Get-WddPaths {
     $reports = Join-Path $DataRoot 'reports'
     @{
         Root          = $DataRoot
+        # Application engine 1.9.0: the installation audit the engine writes (read through Get-WddApplicationAudit).
+        AppAudit      = Join-Path $DataRoot 'Applications\\audit.json'
+        AppAuditText  = Join-Path $DataRoot 'Applications\\audit.txt'
         Package       = Join-Path $DataRoot 'Package'
         Deployment    = $deployment
         Logs          = Join-Path $deployment 'logs'
@@ -12210,6 +12530,205 @@ function Get-WddTextHash {
     $text = $encoding.GetString($bytes, $start, $bytes.Length - $start)
     $text = $text.Replace("\`r\`n", "\`n").Replace("\`r", "\`n").Trim()
     Get-WddSha256 ((New-Object System.Text.UTF8Encoding($false)).GetBytes($text))
+}
+
+# ------------------------------------------------------------------------------------------------
+# Application engine 1.9.0: the installation audit, read for the progress window and the deployment
+# monitor (one reader, so both show the same). Only known fields are taken over, every text is
+# cleaned again and bounded, and nothing else from the file reaches a viewer.
+# ------------------------------------------------------------------------------------------------
+
+function Protect-WddAuditText {
+    param($Text, [int] $Max = 300)
+    if ($null -eq $Text) { return '' }
+    $t = ([string] $Text) -replace '[\\x00-\\x1F\\x7F]', ' '
+    $t = $t -replace '(?i)\\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey)\\b(\\s*[:=]\\s*)\\S+', '$1$2[hidden]'
+    $t = $t -replace '(?i)(https?://)[^/\\s@]+@', '$1'
+    $t = $t -replace '\\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\\b', '[product key hidden]'
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
+    return $t
+}
+
+&lt;# The audit with allowlisted fields only, or $null when the application engine has written none yet. #&gt;
+function Get-WddApplicationAudit {
+    param([hashtable] $Paths, [int] $MaxPackages = 600)
+    $doc = $null
+    try { $doc = Read-WddJson $Paths.AppAudit } catch { return $null }
+    if ($doc -isnot [hashtable] -or [string] $doc['format'] -ne 'windows-deployment-builder/application-audit' -or [int] $doc['schemaVersion'] -ne 1) { return $null }
+    $txt = { param($v, [int] $m = 300) Protect-WddAuditText $v $m }
+    $sha = { param($v) if ([string] $v -match '^[0-9A-F]{64}$') { [string] $v } else { '' } }
+    $num = { param($v) if ($null -ne $v -and "$v" -match '^-?\\d+(\\.\\d+)?$') { [double] $v } else { $null } }
+    $url = { param($v) $u = [string] $v; if ($u -match '^(?i)https?://[^\\s"&lt;&gt;@]+$' -and $u.Length -le 500) { $u } else { '' } }
+    $map = { param($v) if ($v -is [hashtable]) { $v } else { @{} } }
+    $packages = @(@($doc['packages']) | Where-Object { $_ -is [hashtable] } | Select-Object -First $MaxPackages | ForEach-Object {
+        $p = $_; $d = &amp; $map $p['download']; $pl = &amp; $map $p['planned']; $in = &amp; $map $p['install']; $sg = $d['signature']
+        [ordered]@{
+            key = &amp; $txt $p['key'] 160; name = &amp; $txt $p['name'] 120; publisher = &amp; $txt $p['publisher'] 120
+            packageIdentifier = &amp; $txt $p['packageIdentifier'] 130; source = &amp; $txt $p['source'] 20
+            planned = [ordered]@{ version = &amp; $txt $pl['version'] 64; scope = &amp; $txt $pl['scope'] 10; method = &amp; $txt $pl['method'] 20 }
+            status = &amp; $txt $p['status'] 40; phase = &amp; $txt $p['phase'] 60; verification = &amp; $txt $p['verification'] 40
+            resolvedVersion = &amp; $txt $p['resolvedVersion'] 64; installMethod = &amp; $txt $p['installMethod'] 20
+            attempts = [int] (&amp; $num $p['attempts']); exitCode = &amp; $txt $p['exitCode'] 20; message = &amp; $txt $p['message'] 400; waitingReason = &amp; $txt $p['waitingReason'] 200
+            download = [ordered]@{
+                status = &amp; $txt $d['status'] 30; recorded = [bool] $d['recorded']; installerUrl = &amp; $url $d['installerUrl']; fileName = &amp; $txt $d['fileName'] 160; cacheFile = &amp; $txt $d['cacheFile'] 160
+                bytes = &amp; $num $d['bytes']; expectedSha256 = &amp; $sha $d['expectedSha256']; actualSha256 = &amp; $sha $d['actualSha256']; hashStatus = &amp; $txt $d['hashStatus'] 20
+                signature = $(if ($sg -is [hashtable]) { [ordered]@{ status = &amp; $txt $sg['status'] 30; signer = &amp; $txt $sg['signer'] 120 } } else { $null })
+                startedUtc = &amp; $txt $d['startedUtc'] 40; endedUtc = &amp; $txt $d['endedUtc'] 40; seconds = &amp; $num $d['seconds']
+            }
+            install = [ordered]@{ startedUtc = &amp; $txt $in['startedUtc'] 40; endedUtc = &amp; $txt $in['endedUtc'] 40; seconds = &amp; $num $in['seconds'] }
+            events = @(@($p['events']) | Where-Object { $_ -is [hashtable] } | Select-Object -Last 60 | ForEach-Object { [ordered]@{ atUtc = &amp; $txt $_['atUtc'] 40; text = &amp; $txt $_['text'] 300 } })
+        }
+    })
+    $s = &amp; $map $doc['summary']; $e = &amp; $map $doc['engine']; $v = $e['verification']
+    [ordered]@{
+        format = 'windows-deployment-builder/application-audit'; schemaVersion = 1; generatedUtc = &amp; $txt $doc['generatedUtc'] 40
+        engine = [ordered]@{ version = &amp; $txt $e['version'] 20; verification = $(if ($v -is [hashtable]) { [ordered]@{ status = &amp; $txt $v['status'] 30; message = &amp; $txt $v['message'] 400; releaseTag = &amp; $txt $v['releaseTag'] 60; keyFingerprint = &amp; $txt $v['keyFingerprint'] 80 } } else { $null }) }
+        summary = [ordered]@{ total = [int] (&amp; $num $s['total']); installedAndVerified = [int] (&amp; $num $s['installedAndVerified']); installing = [int] (&amp; $num $s['installing']); failed = [int] (&amp; $num $s['failed'])
+                              attention = [int] (&amp; $num $s['attention']); notAttempted = [int] (&amp; $num $s['notAttempted']); skipped = [int] (&amp; $num $s['skipped']); waiting = [int] (&amp; $num $s['waiting']); current = &amp; $txt $s['current'] 120 }
+        packages = $packages
+        notes = @(@($doc['notes']) | Select-Object -First 5 | ForEach-Object { &amp; $txt $_ 400 })
+    }
+}
+
+&lt;# The engine's audit.txt, every line cleaned again (at most 5 MB), or $null when there is none yet. #&gt;
+function Get-WddApplicationAuditText {
+    param([hashtable] $Paths)
+    if (-not (Test-Path -LiteralPath $Paths.AppAuditText -PathType Leaf)) { return $null }
+    if ((Get-Item -LiteralPath $Paths.AppAuditText).Length -gt 5MB) { return $null }
+    try { $lines = [System.IO.File]::ReadAllLines($Paths.AppAuditText, [System.Text.Encoding]::UTF8) } catch { return $null }
+    return (@($lines | ForEach-Object { Protect-WddAuditText $_ 600 }) -join "\`r\`n") + "\`r\`n"
+}
+
+# ------------------------------------------------------------------------------------------------
+# Application engine 1.9.0: the signed engine release (docs/deployment-transparency/README.md).
+# Before the application engine starts (first launch, relaunch, recovery), the release manifest's
+# signature is checked with Windows' own ssh-keygen.exe (Microsoft-signed, not taken from this
+# package) and every engine file against the signed SHA-256 digests. An engine that fails is never
+# run, and there is no bypass. The public key is the one this package carries: the check detects an
+# engine that was changed, damaged, replaced by another release or signed with another key; a
+# package replaced as a whole is detected by checking the published key independently (VERIFY.txt).
+# ------------------------------------------------------------------------------------------------
+
+$script:WddReleaseNamespace = 'wdb-engine-release'
+$script:WddReleasePrincipal = 'wdb-release'
+$script:WddReleaseHelp = 'Do not run this package. Download the deployment again from the website, or verify it as described in WindowsDeployment\\release\\VERIFY.txt.'
+
+&lt;# Windows' own OpenSSH ssh-keygen.exe when present and signed by Microsoft. System adapter. #&gt;
+function Get-WddSshKeygen {
+    $p = Join-Path $env:SystemRoot 'System32\\OpenSSH\\ssh-keygen.exe'
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ Path = $null; Reason = 'the Windows OpenSSH client (ssh-keygen.exe) is not installed. Add it under Settings &gt; System &gt; Optional features &gt; OpenSSH Client, then run the recovery tool' } }
+    try { $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction Stop } catch { return @{ Path = $null; Reason = "the signature of ssh-keygen.exe could not be read ($($_.Exception.Message))" } }
+    if ($s.Status -ne 'Valid' -or [string] $s.SignerCertificate.Subject -notmatch '(^|,\\s*)O=Microsoft Corporation(,|$)') { return @{ Path = $null; Reason = "ssh-keygen.exe is not signed by Microsoft (signature $($s.Status))" } }
+    return @{ Path = $p; Reason = '' }
+}
+
+&lt;#
+    ssh-keygen -Y verify on the exact bytes (sent to its standard input, no shell, no text conversion).
+    Returns @{ ExitCode; Output }. System adapter.
+#&gt;
+function Invoke-WddSignatureCheck {
+    param([string] $Tool, [string] $AllowedSigners, [string] $RevokedKeys, [string] $Signature, [byte[]] $Message)
+    foreach ($f in $AllowedSigners, $Signature, $RevokedKeys) { if ($f -and $f -match '["\\x00-\\x1F]') { return @{ ExitCode = $null; Output = 'unsafe path' } } }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Tool
+    $a = @('-Y', 'verify', '-f', "\`"$AllowedSigners\`"", '-I', $script:WddReleasePrincipal, '-n', $script:WddReleaseNamespace, '-s', "\`"$Signature\`"")
+    if ($RevokedKeys) { $a += @('-r', "\`"$RevokedKeys\`"") }
+    $psi.Arguments = $a -join ' '
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
+        $p.StandardInput.BaseStream.Write($Message, 0, $Message.Length)
+        $p.StandardInput.Close()
+        if (-not $p.WaitForExit(60000)) { try { $p.Kill() } catch { }; return @{ ExitCode = $null; Output = 'ssh-keygen did not finish within 60 seconds' } }
+        return @{ ExitCode = $p.ExitCode; Output = ("$($out.Result)\`n$($err.Result)").Trim() }
+    } finally { $p.Dispose() }
+}
+
+&lt;#
+    Verifies the signed application engine release of the package at $PackageRoot (the folder with
+    deployment-manifest.json). Returns @{ Ok; Status (Verified | NotPinned | Failed); Reason; Message;
+    Version; ReleaseTag; KeyFingerprint; AtUtc }. Reasons: MissingFiles, VerifierUnavailable,
+    ManifestReplaced, SignatureInvalid, UntrustedKey, VersionMismatch, EngineModified, InvalidPin.
+#&gt;
+function Test-WddEngineRelease {
+    param([string] $PackageRoot)
+    $r = @{ Ok = $false; Status = 'Failed'; Reason = ''; Message = ''; Version = ''; ReleaseTag = ''; KeyFingerprint = ''; AtUtc = (Get-WddNow).ToString('o') }
+    $fail = { param([string] $Reason, [string] $Text) $r.Reason = $Reason; $r.Message = "$Text $script:WddReleaseHelp"; $r }
+    try { $m = Read-WddManifest (Join-Path $PackageRoot 'deployment-manifest.json') } catch { return (&amp; $fail 'MissingFiles' "The deployment manifest could not be read: $($_.Exception.Message)") }
+    $pin = $m['engineRelease']
+    if ($pin -isnot [hashtable]) {
+        $r.Ok = $true; $r.Status = 'NotPinned'
+        $r.Message = 'This package was built before signed engine releases (application engine 1.9.0); there is no release to verify.'
+        return $r
+    }
+    $r.Version = [string] $pin['version']; $r.ReleaseTag = [string] $pin['releaseTag']; $r.KeyFingerprint = [string] $pin['keyFingerprint']
+    $files = $pin['files']
+    if ($r.Version -notmatch '^\\d+\\.\\d+\\.\\d+$' -or $r.ReleaseTag -cne "app-engine-$($r.Version)" -or $r.KeyFingerprint -notmatch '^SHA256:[A-Za-z0-9+/]{43}$' -or [string] $pin['manifestSha256'] -notmatch '^[0-9A-F]{64}$' -or
+        [string] $pin['component'] -ne 'application-engine' -or [string] $pin['principal'] -cne $script:WddReleasePrincipal -or [string] $pin['namespace'] -cne $script:WddReleaseNamespace -or $files -isnot [hashtable]) {
+        return (&amp; $fail 'InvalidPin' 'The package does not name a valid signed engine release.')
+    }
+    $path = @{}
+    foreach ($k in 'manifest', 'signature', 'allowedSigners', 'revokedKeys') {
+        $rel = [string] $files[$k]
+        if (-not $rel -and $k -eq 'revokedKeys') { $path[$k] = ''; continue }
+        if (-not (Test-WddRelativePath $rel) -or $rel -notmatch '^release[\\\\/]') { return (&amp; $fail 'InvalidPin' "The package names an invalid release file ($k).") }
+        $path[$k] = Join-Path $PackageRoot ($rel -replace '/', '\\')
+        if (-not (Test-Path -LiteralPath $path[$k] -PathType Leaf)) { return (&amp; $fail 'MissingFiles' "The release file $rel is missing, so the application engine cannot be verified.") }
+    }
+    # The release files are signed as ASCII with LF line ends and no surrounding whitespace. The copy
+    # extracted from the answer file has CRLF line ends (XmlDocument keeps them): only line ends are
+    # canonicalised back, so exactly the signed bytes are checked (any other change fails).
+    $canon = { param([string] $Path) ([System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::ASCII)).Replace("\`r\`n", "\`n").Replace("\`r", "\`n").Trim() }
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes((&amp; $canon $path.manifest))
+    if ((Get-WddSha256 $bytes) -ne [string] $pin['manifestSha256']) { return (&amp; $fail 'ManifestReplaced' 'The release manifest is not the one this package was built with.') }
+    $tool = Get-WddSshKeygen
+    if (-not $tool.Path) { return (&amp; $fail 'VerifierUnavailable' "The application engine cannot be verified: $($tool.Reason).") }
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('wdb-engine-verify-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $work -Force | Out-Null
+        $copy = @{}
+        foreach ($k in 'signature', 'allowedSigners', 'revokedKeys') {
+            if (-not $path[$k]) { $copy[$k] = ''; continue }
+            $copy[$k] = Join-Path $work "$k.txt"
+            [System.IO.File]::WriteAllText($copy[$k], (&amp; $canon $path[$k]) + "\`n", (New-Object System.Text.ASCIIEncoding))
+        }
+        $check = Invoke-WddSignatureCheck $tool.Path $copy.allowedSigners $copy.revokedKeys $copy.signature $bytes
+    } catch {
+        $check = @{ ExitCode = $null; Output = $_.Exception.Message }
+    } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    $good = [regex]::Match([string] $check.Output, '(?m)^Good "wdb-engine-release" signature for wdb-release with ED25519 key (SHA256:[A-Za-z0-9+/]{43})')
+    if ($check.ExitCode -ne 0 -or -not $good.Success) {
+        $why = (([string] $check.Output) -replace '[\\x00-\\x1F]', ' ').Trim()
+        if ($why.Length -gt 200) { $why = $why.Substring(0, 200) }
+        return (&amp; $fail 'SignatureInvalid' "The signature of the application engine release is not valid ($why).")
+    }
+    if ($good.Groups[1].Value -cne $r.KeyFingerprint) { return (&amp; $fail 'UntrustedKey' "The release was signed with key $($good.Groups[1].Value), not the WDB release key $($r.KeyFingerprint).") }
+    try { $rel = ConvertTo-WddHashtable ([System.Text.Encoding]::ASCII.GetString($bytes) | ConvertFrom-Json) } catch { return (&amp; $fail 'SignatureInvalid' 'The signed release manifest is not valid JSON.') }
+    if ($rel -isnot [hashtable] -or [string] $rel['format'] -ne 'windows-deployment-builder/engine-release' -or [int] $rel['formatVersion'] -ne 1 -or [string] $rel['component'] -ne 'application-engine' -or
+        [string] $rel['version'] -cne $r.Version -or [string] $rel['releaseTag'] -cne $r.ReleaseTag -or [int] $rel['configSchemaVersion'] -ne [int] $pin['configSchemaVersion'] -or
+        $rel['signer'] -isnot [hashtable] -or [string] $rel['signer']['keyFingerprint'] -cne $r.KeyFingerprint) {
+        return (&amp; $fail 'VersionMismatch' "The signed release is not application engine $($r.Version) ($($r.ReleaseTag)) as this package expects.")
+    }
+    $listed = @(@($rel['files']) | Where-Object { $_ -is [hashtable] })
+    if (-not @($listed | Where-Object { $_['name'] -eq 'ApplicationEngine.ps1' }).Count -or -not @($listed | Where-Object { $_['name'] -eq 'Install-ApplicationEngine.ps1' }).Count) { return (&amp; $fail 'VersionMismatch' 'The signed release does not list the application engine.') }
+    foreach ($f in $listed) {
+        $rp = [string] $f['packagePath']
+        if (-not (Test-WddRelativePath $rp) -or $rp -notmatch '^scripts/applications/[^/\\\\]+\\.ps1$' -or [string] $f['textSha256'] -notmatch '^[0-9A-F]{64}$') { return (&amp; $fail 'VersionMismatch' 'The signed release lists an invalid file.') }
+        $fp = Join-Path $PackageRoot ($rp -replace '/', '\\')
+        if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) { return (&amp; $fail 'MissingFiles' "The engine file $rp is missing.") }
+        if ((Get-WddTextHash $fp) -ne [string] $f['textSha256']) { return (&amp; $fail 'EngineModified' "The engine file $rp is not the signed one (its SHA-256 differs from release $($r.ReleaseTag)).") }
+    }
+    # The configuration must be the schema this engine release reads (the configuration is data only).
+    $cfgPath = Join-Path $PackageRoot 'scripts\\applications\\applications-config.json'
+    if (Test-Path -LiteralPath $cfgPath) {
+        try { $cfg = ConvertTo-WddHashtable (Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return (&amp; $fail 'VersionMismatch' 'The application configuration is not valid JSON.') }
+        if ($cfg -isnot [hashtable] -or [int] $cfg['schemaVersion'] -ne [int] $rel['configSchemaVersion']) { return (&amp; $fail 'VersionMismatch' "The application configuration is not schema $($rel['configSchemaVersion']), which engine $($r.Version) reads.") }
+    }
+    $r.Ok = $true; $r.Status = 'Verified'
+    $r.Message = "Application engine $($r.Version) verified: release $($r.ReleaseTag), $($listed.Count) file(s), signed by $script:WddReleasePrincipal with key $($r.KeyFingerprint)."
+    return $r
 }
 
 &lt;#
@@ -13835,6 +14354,22 @@ function Invoke-WddLaunchStage {
         return $rec
     }
     $installer = Join-Path $Paths.Package ($Stage.launcher -replace '/', '\\')
+    # Application engine 1.9.0: the engine starts only as the signed release this package pins.
+    # A failure is final for this launch path (no retry, no fallback); the reason is recorded.
+    if ($Stage.id -eq 'applications') {
+        $v = Test-WddEngineRelease $Paths.Package
+        $rec.engineVerification = @{ status = $v.Status; reason = $v.Reason; message = $v.Message; version = $v.Version; releaseTag = $v.ReleaseTag; keyFingerprint = $v.KeyFingerprint; atUtc = $v.AtUtc }
+        if (-not $v.Ok) {
+            $rec.launchResult = 'LaunchFailed'
+            $rec.attempts = [Math]::Max([int] $rec.attempts, $MaxAttempts)
+            $rec.message = "The application engine was not started: $($v.Message)"
+            Add-WddActivity $Paths "Applications: engine verification failed ($($v.Reason)); the engine was not run." 'error'
+            Write-WddLog "Stage $($Stage.id): $($rec.message)" 'ERROR'
+            Save-WddState $Paths $State
+            return $rec
+        }
+        Write-WddLog $v.Message
+    }
     $rec.attempts = [int] $rec.attempts + 1
     $rec.launchResult = 'Launching'
     $rec.launchedUtc = (Get-WddNow).ToString('o')
@@ -14698,6 +15233,13 @@ function Format-WddStatus {
         $what = $(if ($st.Contains('activity') -and $st.activity) { $st.activity } else { "$($st.status) $($st.detail)".Trim() })
         $l.Add(('{0,-22} {1,-16} {2}' -f $st.name, $c, $what))
         if ($st.id -eq 'applications') {
+            # Application engine 1.9.0: the plain summary first ("Installing applications - 80 of 160").
+            if ($st.Contains('counts') -and $st.counts.Contains('breakdown') -and $st.counts['breakdown'] -is [System.Collections.IDictionary] -and [int] $st.counts['breakdown']['total']) {
+                $hb = $st.counts['breakdown']
+                $open = [int] $hb['pending'] + [int] $hb['installing'] + [int] $hb['waitingDependency']
+                $pos = [Math]::Min([int] $hb['total'], [int] $hb['total'] - $open + $(if ([int] $hb['installing']) { 1 } else { 0 }))
+                $l.Add("  $(if ($st.current) { 'Installing applications' } else { 'Applications' }) - $pos of $([int] $hb['total']): current $(if ($st.current) { $st.current } else { '-' }); verified $([int] $hb['installed']), failed $([int] $hb['failed']), waiting $([int] $hb['pending'] + [int] $hb['waitingDependency'])")
+            }
             if ($st.current) { $l.Add("  installing now: $($st.current) (progress unavailable: WinGet does not report it)") }
             if ($null -ne $st.total -and [int] $st.total -gt 0) { $l.Add("  applications: $($st.done) of $($st.total) done, $([int] $st.total - [int] $st.done) remaining$(if ($st.Contains('counts') -and $st.counts.Contains('failed') -and [int] $st.counts.failed) { ", $($st.counts.failed) failed" })") }
             # Application engine 1.7.0: the groups add up to the number of applications.
@@ -14745,7 +15287,66 @@ function Format-WddStatus {
     if ($State -and $State.status -in 'StagingFailed', 'IntegrityFailed') { $l.Add("FAILED: $($State.message)"); $l.Add('') }
     if (Test-Path -LiteralPath $Paths.ReportText) { $l.Add("Report: $($Paths.ReportText)") }
     $l.Add("Logs  : $($Paths.Log)")
+    # Application engine 1.9.0: per-application details on request (D), the installation report path.
+    if ($script:WddShowDetails) { foreach ($x in @(Format-WddApplicationDetails $Paths)) { $l.Add($x) } }
+    if (Test-Path -LiteralPath $Paths.AppAuditText) { $l.Add("Installation report: $($Paths.AppAuditText)") }
     [pscustomobject]@{ Text = ($l -join "\`r\`n"); Done = [bool] ($State -and $State.status -in 'Completed', 'StagingFailed', 'IntegrityFailed') }
+}
+
+$script:WddShowDetails = $false
+
+&lt;# The applications that changed most recently, with their evidence and latest events (the full list is in the saved report). #&gt;
+function Format-WddApplicationDetails {
+    param([hashtable] $Paths, [int] $Count = 6)
+    $a = Get-WddApplicationAudit $Paths
+    $l = New-Object System.Collections.Generic.List[string]
+    $l.Add('')
+    $l.Add('APPLICATION DETAILS (D hides them; L saves the full report to the desktop)')
+    if (-not $a) { $l.Add('  The application engine has not written its installation report yet.'); return $l }
+    $v = $a.engine.verification
+    $l.Add("  Application engine $($a.engine.version)$(if ($v) { ": $($v.message)" })")
+    $latest = { param($p) $t = @($p.events | ForEach-Object { $_.atUtc }) | Sort-Object | Select-Object -Last 1; [string] $t }
+    $index = @{}; $i = 0; foreach ($p in @($a.packages)) { $i++; $index[$p.key] = $i }
+    foreach ($p in @($a.packages | Sort-Object { &amp; $latest $_ } -Descending | Select-Object -First $Count)) {
+        $d = $p.download
+        $l.Add("  [$($index[$p.key])/$($a.summary.total)] $($p.name) - $($p.phase)")
+        $l.Add("      $($p.source) $($p.packageIdentifier)$(if ($p.publisher) { ", $($p.publisher)" }); requested $($p.planned.version)$(if ($p.resolvedVersion) { ", resolved $($p.resolvedVersion)" })")
+        if ($d.recorded) {
+            $l.Add("      URL $(if ($d.installerUrl) { $d.installerUrl } else { 'not stated in the manifest' })")
+            $l.Add("      file $($d.fileName); SHA-256 $($d.hashStatus) $($d.actualSha256)$(if ($d.signature) { "; signature $($d.signature.status)" })")
+        }
+        foreach ($e in @($p.events | Select-Object -Last 4)) { $t = ConvertTo-WddDate $e.atUtc; $l.Add("      $(if ($t) { $t.ToLocalTime().ToString('HH:mm:ss') } else { '--:--:--' })  $($e.text)") }
+    }
+    return $l
+}
+
+&lt;# Copies the installation report (TXT and JSON) to the desktop. Returns what happened, in one line. #&gt;
+function Save-WddApplicationReport {
+    param([hashtable] $Paths)
+    $t = Get-WddApplicationAuditText $Paths
+    $a = Get-WddApplicationAudit $Paths
+    if (-not $t -or -not $a) { return 'The application engine has not written its installation report yet.' }
+    $desk = [Environment]::GetFolderPath('Desktop')
+    $name = "Installation report $((Get-Date).ToString('yyyy-MM-dd HHmmss'))"
+    try {
+        [System.IO.File]::WriteAllText((Join-Path $desk "$name.txt"), $t, (New-Object System.Text.UTF8Encoding $true))
+        [System.IO.File]::WriteAllText((Join-Path $desk "$name.json"), ($a | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding $false))
+        return "Saved to the desktop: $name.txt and $name.json"
+    } catch { return "The report could not be saved: $($_.Exception.Message)" }
+}
+
+&lt;# Waits for the next refresh; D toggles the details, L saves the report (an interactive console only). #&gt;
+function Wait-WddRefresh {
+    param([hashtable] $Paths, [int] $Seconds)
+    $until = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $until) {
+        $key = $null
+        try { if ([Console]::KeyAvailable) { $key = [Console]::ReadKey($true).Key } } catch { Start-Sleep -Seconds ([Math]::Max(1, [int] ($until - (Get-Date)).TotalSeconds)); return '' }
+        if ($key -eq [ConsoleKey]::D) { $script:WddShowDetails = -not $script:WddShowDetails; return '' }
+        if ($key -eq [ConsoleKey]::L) { return (Save-WddApplicationReport $Paths) }
+        Start-Sleep -Milliseconds 250
+    }
+    return ''
 }
 
 &lt;# Phase 9: the technician report, once it has been written for the finished deployment. #&gt;
@@ -14792,6 +15393,7 @@ if ($script:ShowMain) {
         if (-not $window) { Write-Output 'The deployment progress window is already open.'; exit 0 }
         try { $Host.UI.RawUI.WindowTitle = 'Deployment Progress - Windows Deployment Builder' } catch { }
     }
+    $saved = ''
     try {
         do {
             $state = (Read-WddDeploymentState $paths).State
@@ -14800,8 +15402,9 @@ if ($script:ShowMain) {
             Write-Output $out.Text
             if (-not $script:ShowArgs.Watch -or $out.Done) { break }
             Write-Output ''
-            Write-Output "Refreshing every $($script:ShowArgs.Interval) s ($((Get-Date).ToString('HH:mm:ss'))). You can close this window; the deployment continues."
-            Start-Sleep -Seconds $script:ShowArgs.Interval
+            if ($saved) { Write-Output $saved; $saved = '' }
+            Write-Output "Refreshing every $($script:ShowArgs.Interval) s ($((Get-Date).ToString('HH:mm:ss'))). D: $(if ($script:WddShowDetails) { 'hide' } else { 'show' }) application details. L: save the detailed log to the desktop. You can close this window; the deployment continues."
+            $saved = Wait-WddRefresh $paths $script:ShowArgs.Interval
         } while ($true)
         if ($script:ShowArgs.Watch -and $state -and $state.status -eq 'Completed') {
             # Verification runs right after completion: wait for its report (at most 5 minutes), open it once.
@@ -15344,6 +15947,10 @@ function New-WddReport {
         recoveryCommands   = $(if ($hasTool) { $recoveryCommands } else { $null })
         restoration        = $restorationReport
     }
+    # Application engine 1.9.0: the verification of the signed engine release and the installation audit.
+    $ev = $(if ($State.ContainsKey('stages') -and $State.stages['applications'] -is [hashtable] -and $State.stages.applications['engineVerification'] -is [hashtable]) { $State.stages.applications.engineVerification } else { $null })
+    if ($ev) { $report.engineVerification = [ordered]@{ status = [string] $ev['status']; reason = [string] $ev['reason']; message = [string] $ev['message']; releaseTag = [string] $ev['releaseTag']; keyFingerprint = [string] $ev['keyFingerprint'] } }
+    if (Test-Path -LiteralPath $Paths.AppAuditText) { $report.logs['installationReport'] = $Paths.AppAuditText; $report.logs['installationReportJson'] = $Paths.AppAudit }
     if ($officeReport) { $report.office = $officeReport; $report.logs['office'] = (Join-Path $Paths.Root 'Office\\logs\\engine.log') }
     if ($activationReport) { $report.activation = $activationReport; $report.logs['activation'] = $activationReport.log }
     if ($overrides.power) { $report.power = $overrides.power }
@@ -15398,6 +16005,8 @@ function Format-WddReport {
     if ($Report.applications) {
         $a = $Report.applications
         $l.Add("  Result: $($a.status) ($($a.state)). $($a.reason)")
+        if ($Report.Contains('engineVerification') -and $Report.engineVerification) { $l.Add("  Engine: $($Report.engineVerification.message)") }
+        if ($Report.logs.Contains('installationReport')) { $l.Add("  Installation report (URLs, SHA-256 values, timeline per application): $($Report.logs['installationReport'])") }
         $l.Add("  Restarts: $($a.reboots)")
         if ($a.Contains('verification') -and $a.verification) { $l.Add('  Confirmation: ' + (($a.verification.Keys | Where-Object { [int] $a.verification[$_] } | ForEach-Object { "$_ $($a.verification[$_])" }) -join ', ')) }
         foreach ($p in @($a.packages)) {
@@ -16489,6 +17098,27 @@ function Invoke-WddMonitorRequest {
             }
             return New-WddResponse 200 'application/json; charset=utf-8' ($model | ConvertTo-Json -Depth 8 -Compress)
         }
+        # Application engine 1.9.0: per-application details (fetched only while "Show details" is open)
+        # and the installation report as files. Same token as the status; allowlisted fields only.
+        { $_ -in '/api/applications', '/api/audit.json', '/api/audit.txt' } {
+            $auth = $(if ($Headers -and $Headers.ContainsKey('Authorization')) { [string] $Headers['Authorization'] } else { '' })
+            $given = $(if ($auth -match '^Bearer\\s+(\\S+)$') { $Matches[1] } else { '' })
+            if (-not (Test-WddMonitorToken $given ([string] $Context.Token))) {
+                return New-WddResponse 401 'application/json; charset=utf-8' '{"error":"unauthorized"}' @{ 'WWW-Authenticate' = 'Bearer realm="deployment-monitor"' }
+            }
+            $audit = Get-WddApplicationAudit $Context.Paths
+            if (-not $audit) { return New-WddResponse 404 'application/json; charset=utf-8' '{"error":"none","message":"The application engine has not written its installation report yet."}' }
+            $stamp = (Get-WddNow).ToString('yyyyMMdd-HHmmss')
+            switch ($p) {
+                '/api/applications' { return New-WddResponse 200 'application/json; charset=utf-8' ($audit | ConvertTo-Json -Depth 10 -Compress) }
+                '/api/audit.json' { return New-WddResponse 200 'application/json; charset=utf-8' ($audit | ConvertTo-Json -Depth 10) @{ 'Content-Disposition' = "attachment; filename=\`"installation-report-$stamp.json\`"" } }
+                '/api/audit.txt' {
+                    $t = Get-WddApplicationAuditText $Context.Paths
+                    if (-not $t) { return New-WddResponse 404 'text/plain; charset=utf-8' 'The installation report has not been written yet.' }
+                    return New-WddResponse 200 'text/plain; charset=utf-8' $t @{ 'Content-Disposition' = "attachment; filename=\`"installation-report-$stamp.txt\`"" }
+                }
+            }
+        }
     }
     return New-WddResponse 404 'text/plain; charset=utf-8' 'Not found.'
 }
@@ -16610,6 +17240,10 @@ $script:DashboardHtml = @'
   &lt;/section&gt;
   &lt;section class="card" aria-labelledby="wu-h"&gt;&lt;h2 id="wu-h"&gt;Windows Update&lt;/h2&gt;&lt;div id="wu"&gt;&lt;/div&gt;&lt;/section&gt;
   &lt;section class="card" aria-labelledby="apps-h"&gt;&lt;h2 id="apps-h"&gt;Applications&lt;/h2&gt;&lt;div id="apps"&gt;&lt;/div&gt;&lt;/section&gt;
+  &lt;section id="appDetailsCard" class="card wide" aria-labelledby="appd-h"&gt;&lt;h2 id="appd-h"&gt;Application details&lt;/h2&gt;
+    &lt;div class="row"&gt;&lt;button type="button" id="detailsBtn" aria-expanded="false" aria-controls="appDetails"&gt;Show details&lt;/button&gt;&lt;button type="button" id="saveTxt"&gt;Save detailed log (TXT)&lt;/button&gt;&lt;button type="button" id="saveJson"&gt;Save detailed log (JSON)&lt;/button&gt;&lt;span id="detailsNote" class="muted"&gt;&lt;/span&gt;&lt;/div&gt;
+    &lt;div id="appDetails" hidden&gt;&lt;/div&gt;
+  &lt;/section&gt;
   &lt;section class="card" aria-labelledby="drv-h"&gt;&lt;h2 id="drv-h"&gt;Drivers and devices&lt;/h2&gt;&lt;div id="drv"&gt;&lt;/div&gt;&lt;/section&gt;
   &lt;section id="officeCard" class="card" hidden aria-labelledby="off-h"&gt;&lt;h2 id="off-h"&gt;Microsoft Office&lt;/h2&gt;&lt;div id="off"&gt;&lt;/div&gt;&lt;/section&gt;
   &lt;section id="activationCard" class="card" hidden aria-labelledby="actv-h"&gt;&lt;h2 id="actv-h"&gt;Activation&lt;/h2&gt;&lt;div id="actv"&gt;&lt;/div&gt;&lt;/section&gt;
@@ -16651,6 +17285,18 @@ main { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(
 .activity time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .activity .warning { color: var(--wait); } .activity .error { color: var(--bad); }
 ul.plain { margin: 6px 0 0; padding-left: 18px; }
+button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; }
+button:hover { border-color: var(--act); }
+.muted { color: var(--muted); font-size: .9rem; }
+.headline { margin: 0 0 4px; font-weight: 600; }
+#appDetails { margin-top: 10px; }
+details.pkg { border-top: 1px solid var(--line); padding: 6px 0; }
+details.pkg summary { cursor: pointer; }
+details.pkg .kv { font-size: .92rem; }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: .85rem; overflow-wrap: anywhere; }
+ol.timeline { list-style: none; margin: 8px 0 0; padding: 0; font-size: .9rem; }
+ol.timeline li { display: grid; grid-template-columns: max-content 1fr; gap: 10px; padding: 2px 0; }
+ol.timeline time { color: var(--muted); font-variant-numeric: tabular-nums; }
 '@
 
 $script:DashboardJs = @'
@@ -16715,6 +17361,14 @@ $script:DashboardJs = @'
     var ap = $('apps'); clear(ap);
     if (s.applications) {
       var a = s.applications;
+      // Engine 1.9.0: the plain summary first ("Installing applications - 80 of 160").
+      var hb = a.breakdown;
+      if (hb &amp;&amp; hb.total) {
+        var open = (hb.pending || 0) + (hb.installing || 0) + (hb.waitingDependency || 0);
+        var pos = Math.min(hb.total, hb.total - open + (hb.installing ? 1 : 0));
+        ap.appendChild(el('p', 'headline', (a.current ? 'Installing applications - ' : 'Applications - ') + pos + ' of ' + hb.total));
+        kv(ap, [['Current application', a.current || ''], ['Status', a.current ? 'Installing' : ''], ['Verified', hb.installed], ['Failed', hb.failed], ['Waiting', (hb.pending || 0) + (hb.waitingDependency || 0)]]);
+      }
       if (a.current) { text(ap, 'Installing ' + a.current + (a.currentStartedUtc ? ' since ' + when(a.currentStartedUtc) : '') + ' - progress unavailable'); }
       text(ap, a.activity);
       var b = a.breakdown;
@@ -16789,6 +17443,68 @@ $script:DashboardJs = @'
     if (!(s.activity || []).length) { act.appendChild(el('li', null, 'No activity recorded yet.')); }
   }
 
+  // Engine 1.9.0: per-application details (loaded only while open) and the installation report as files.
+  var detailsOpen = false;
+  function authGet(path, onok, onerr) {
+    if (!token) { onerr('No access token.'); return; }
+    var x = new XMLHttpRequest();
+    x.open('GET', path, true);
+    x.setRequestHeader('Authorization', 'Bearer ' + token);
+    x.timeout = 20000;
+    x.onload = function () { if (x.status === 200) { onok(x); } else { onerr(x.status === 404 ? 'The application engine has not written its installation report yet.' : 'The monitor answered ' + x.status + '.'); } };
+    x.onerror = x.ontimeout = function () { onerr('The computer did not answer.'); };
+    x.send();
+  }
+  function mb(n) { return (n === null || n === undefined) ? '' : (n / 1048576).toFixed(1) + ' MB'; }
+  function secs(n) { return (n === null || n === undefined) ? '' : Math.round(n) + ' s'; }
+  function renderDetails(a) {
+    var box = $('appDetails');
+    var keep = {};
+    Array.prototype.forEach.call(box.querySelectorAll('details[open]'), function (d) { keep[d.getAttribute('data-key')] = true; });
+    clear(box);
+    var v = a.engine &amp;&amp; a.engine.verification;
+    text(box, 'Application engine ' + (a.engine ? a.engine.version : '?') + (v ? ' - ' + v.message : ' - release verification not recorded'), 'muted');
+    (a.packages || []).forEach(function (p, i) {
+      var d = el('details', 'pkg'); d.setAttribute('data-key', p.key); if (keep[p.key]) { d.open = true; }
+      d.appendChild(el('summary', null, (i + 1) + '. ' + p.name + ' - ' + p.phase));
+      var dl = p.download || {}; var sg = dl.signature;
+      kv(d, [['Publisher', p.publisher], ['Package', p.source + ' ' + p.packageIdentifier], ['Requested version', p.planned ? p.planned.version : ''], ['Resolved version', p.resolvedVersion],
+             ['Status', p.phase + (p.verification ? ' (verification: ' + p.verification + ')' : '')],
+             ['Installer URL', dl.recorded ? (dl.installerUrl || 'not stated in the manifest') : 'not recorded: WinGet downloads it during the installation and checks its hash'],
+             ['Downloaded file', dl.fileName], ['Cache file', dl.cacheFile], ['Size', mb(dl.bytes)], ['Expected SHA-256', dl.expectedSha256], ['Actual SHA-256', dl.actualSha256], ['Hash check', dl.hashStatus],
+             ['Publisher signature', sg ? sg.status + (sg.signer ? ' (' + sg.signer + ')' : '') : ''],
+             ['Installation method', p.installMethod === 'cache' ? 'winget install with the verified download' : (p.installMethod ? 'winget install (WinGet downloaded the installer)' : '')],
+             ['Download time', secs(dl.seconds)], ['Installation time', p.install ? secs(p.install.seconds) : ''], ['Waiting for', p.waitingReason],
+             ['Result', (p.exitCode ? 'code ' + p.exitCode + '. ' : '') + (p.message || '')], ['Attempts', p.attempts || '']]);
+      if (p.events &amp;&amp; p.events.length) {
+        var ol = el('ol', 'timeline');
+        p.events.forEach(function (e) { var li = el('li'); var t = new Date(e.atUtc); li.appendChild(el('time', null, isNaN(t.getTime()) ? '' : t.toLocaleTimeString())); li.appendChild(el('span', null, e.text)); ol.appendChild(li); });
+        d.appendChild(ol);
+      }
+      box.appendChild(d);
+    });
+  }
+  function loadDetails() { authGet('/api/applications', function (x) { try { renderDetails(JSON.parse(x.responseText)); $('detailsNote').textContent = ''; } catch (e) { $('detailsNote').textContent = 'The details could not be read.'; } }, function (m) { $('detailsNote').textContent = m; }); }
+  function save(path, fallback) {
+    authGet(path, function (x) {
+      var m = /filename="([^"]+)"/.exec(x.getResponseHeader('Content-Disposition') || '');
+      var url = URL.createObjectURL(new Blob([x.responseText], { type: x.getResponseHeader('Content-Type') || 'text/plain' }));
+      var a = document.createElement('a'); a.href = url; a.download = m ? m[1] : fallback; document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); a.parentNode.removeChild(a); }, 1000);
+    }, function (m) { $('detailsNote').textContent = m; });
+  }
+  function wire() {
+    $('detailsBtn').addEventListener('click', function () {
+      detailsOpen = !detailsOpen;
+      $('appDetails').hidden = !detailsOpen;
+      this.setAttribute('aria-expanded', String(detailsOpen));
+      this.textContent = detailsOpen ? 'Hide details' : 'Show details';
+      if (detailsOpen) { loadDetails(); }
+    });
+    $('saveTxt').addEventListener('click', function () { save('/api/audit.txt', 'installation-report.txt'); });
+    $('saveJson').addEventListener('click', function () { save('/api/audit.json', 'installation-report.json'); });
+  }
+
   function schedule() { if (timer) { clearTimeout(timer); } timer = setTimeout(poll, refresh * 1000); }
 
   function poll() {
@@ -16800,6 +17516,7 @@ $script:DashboardJs = @'
     xhr.onload = function () {
       if (xhr.status === 200) {
         try { lastOk = new Date(); $('lastContact').textContent = lastOk.toLocaleTimeString(); render(JSON.parse(xhr.responseText)); } catch (e) { badge('offline', 'The answer could not be read; trying again.'); }
+        if (detailsOpen) { loadDetails(); }
       } else if (xhr.status === 401) {
         try { sessionStorage.removeItem(KEY); } catch (e) { }
         token = ''; badge('attention', 'The access token was not accepted. Open the full address shown in the Deployment Progress window again.'); return;
@@ -16812,7 +17529,7 @@ $script:DashboardJs = @'
     };
     xhr.send();
   }
-  document.addEventListener('DOMContentLoaded', poll);
+  document.addEventListener('DOMContentLoaded', function () { wire(); poll(); });
 }());
 '@
 
@@ -16947,8 +17664,13 @@ $script:RecoveryArgs = @{ Action = $Action; Target = $Target; BackupPath = $Back
 . (Join-Path $PSScriptRoot '..\\bootstrap\\Initialize-Deployment.ps1')
 . (Join-Path $PSScriptRoot '..\\orchestrator\\Show-DeploymentStatus.ps1')
 # The application engine's own functions (Retry mode, lifecycle); present when the stage is part of the package.
+# Engine 1.9.0: loaded only after the signed release has been verified (an engine that fails is never loaded or run).
 $script:AppEngineScript = Join-Path $PSScriptRoot '..\\applications\\ApplicationEngine.ps1'
-if (Test-Path -LiteralPath $script:AppEngineScript) { . $script:AppEngineScript }
+$script:AppEngineVerification = $null
+if (Test-Path -LiteralPath $script:AppEngineScript) {
+    $script:AppEngineVerification = Test-WddEngineRelease ([System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\\..')))
+    if ($script:AppEngineVerification.Ok) { . $script:AppEngineScript }
+}
 # Phase 8: the driver engine's own functions (Retry, technician packages), when the stage is part of the package.
 $script:DriverEngineScript = Join-Path $PSScriptRoot '..\\drivers\\DriverEngine.ps1'
 if (Test-Path -LiteralPath $script:DriverEngineScript) { . $script:DriverEngineScript -Mode Library }
@@ -17189,8 +17911,14 @@ function Invoke-WdrRecovery {
         # Applications: the engine's own Retry logic decides what may run again.
         $appStage = Get-WddStage $Manifest 'applications'
         if ($appStage -and $appStage.enabled) {
-            $cfg = Get-WdrAppConfig $Paths
-            if (-not $cfg) { $notes += 'The application engine is not part of the staged package.' }
+            # Engine 1.9.0: the engine's code is used here only after its signed release verified (when this tool loaded).
+            $appVerified = Test-WddEngineRelease $Paths.Package
+            $cfg = $(if ($appVerified.Ok) { Get-WdrAppConfig $Paths } else { $null })
+            if (-not $appVerified.Ok) {
+                $refused += @{ operationId = 'stage:applications'; reason = "the application engine failed verification and is not run: $($appVerified.Message)" }
+                Add-WddActivity $Paths "Recovery ($Mode): engine verification failed ($($appVerified.Reason)); the application engine was not run." 'error'
+            }
+            elseif (-not $cfg) { $notes += 'The application engine is not part of the staged package.' }
             elseif ($Mode -ne 'Retry' -or $appOps.Count) {
                 # Phase 9: never silently move per-user installations into another administrator's profile.
                 $intended = Get-WdrDeploymentUser $Paths $state
@@ -17553,6 +18281,9 @@ function Invoke-WdrAction {
             $engine = Join-Path $Paths.Package 'scripts\\applications\\ApplicationEngine.ps1'
             $config = Join-Path $Paths.Package 'scripts\\applications\\applications-config.json'
             if (-not (Test-Path -LiteralPath $engine) -or -not (Test-Path -LiteralPath $config)) { return @{ Text = 'Application verification is not part of this deployment package (no application stage).'; Exit = 1 } }
+            # Engine 1.9.0: the engine runs (even read-only) only when its signed release verifies.
+            $v = Test-WddEngineRelease $Paths.Package
+            if (-not $v.Ok) { return @{ Text = "The application engine was not run: $($v.Message)"; Exit = 1 } }
             $out = Invoke-WdrAppVerifyTool $engine $config
             $what = switch ($out.Exit) {
                 0 { 'Every selected application was verified (evidence found on this computer).' }
@@ -21313,6 +22044,58 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 &lt;/body&gt;
 &lt;/html&gt;
 		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\wdb-engine-release.json">
+{
+  "format": "windows-deployment-builder/engine-release",
+  "formatVersion": 1,
+  "component": "application-engine",
+  "version": "1.9.0",
+  "releaseTag": "app-engine-1.9.0",
+  "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
+  "sourceCommit": "fe2cbd09140b2ff81a03dd5c81ebcd489c2c1f2f",
+  "configSchemaVersion": 1,
+  "createdUtc": "2026-12-01T05:59:37Z",
+  "signer": {
+    "principal": "wdb-release",
+    "namespace": "wdb-engine-release",
+    "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs"
+  },
+  "files": [
+    {
+      "name": "ApplicationEngine.ps1",
+      "packagePath": "scripts/applications/ApplicationEngine.ps1",
+      "size": 306392,
+      "sha256": "FD113E93AED912CA5F9B222B8B2141D0323AB2EFB82858B9FA24D44F618CAFDB",
+      "textSha256": "9C5F672416DB29B0CE1A58ED4AB777D598AC409F438AAD29C63AC55F024719C1"
+    },
+    {
+      "name": "WinGetBootstrap.ps1",
+      "packagePath": "scripts/applications/WinGetBootstrap.ps1",
+      "size": 12556,
+      "sha256": "CB63E91371AFFAE95F8999699D3E66F38AE2CF1AE77C555F521F65937A1CC4D4",
+      "textSha256": "9BA37DA96A3B1A077578BFA66D02865A194D35FA9CE1C1D979F2F2BC7D74BBFE"
+    },
+    {
+      "name": "Install-ApplicationEngine.ps1",
+      "packagePath": "scripts/applications/Install-ApplicationEngine.ps1",
+      "size": 9923,
+      "sha256": "B8908826C950E683B99697914FB94CBC7AAEC685D6E2E93DAB4DF93F6D1FADB6",
+      "textSha256": "5137FE95BFC939A9C11B4CCC65EFADE3B82ADBDF42F1EC5360925064DFFE99E4"
+    }
+  ]
+}
+		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\wdb-engine-release.json.sig">
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg64S6CDs0oGXLfVtw5PyPreI9bL
+YW/Z4D8sKOW2tFUbgAAAASd2RiLWVuZ2luZS1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABT
+AAAAC3NzaC1lZDI1NTE5AAAAQN3sFiPn1/atT0QPYh5OIPB3W+LcqI6jtFu0KTY0Pi6Agn
+A3lpWepopNEvW1tJHmfMcRR/LdqDJUJSAbI8obbwY=
+-----END SSH SIGNATURE-----
+		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\allowed_signers">
+wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOuEugg7NKBly31bcOT8j63iPWy2Fv2eA/LCjltrRVG4
+		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\config\\orchestration.json">
 {
   "schemaVersion": 1,
@@ -21416,15 +22199,36 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "8546A22E7C71A0F5",
+  "packageId": "99F7D54676BE77F5",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
     "orchestrator": "1.3.0",
     "windowsUpdateEngine": "2.2.0",
-    "applicationEngine": "1.8.0",
+    "applicationEngine": "1.9.0",
     "driverEngine": "1.0.0",
     "healthEngine": "1.2.0"
+  },
+  "engineRelease": {
+    "component": "application-engine",
+    "version": "1.9.0",
+    "releaseTag": "app-engine-1.9.0",
+    "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
+    "sourceCommit": "fe2cbd09140b2ff81a03dd5c81ebcd489c2c1f2f",
+    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/fe2cbd09140b2ff81a03dd5c81ebcd489c2c1f2f/src/engine/applications/scripts",
+    "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.9.0",
+    "configSchemaVersion": 1,
+    "principal": "wdb-release",
+    "namespace": "wdb-engine-release",
+    "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs",
+    "manifestSha256": "68A64496B38E4C11E93EEAE42F554C2B0236BB968EE69CAF2C0419079BFE257C",
+    "files": {
+      "manifest": "release/wdb-engine-release.json",
+      "signature": "release/wdb-engine-release.json.sig",
+      "allowedSigners": "release/allowed_signers",
+      "revokedKeys": ""
+    },
+    "required": true
   },
   "dataRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder",
   "packageFolder": "WindowsDeployment",
@@ -21926,9 +22730,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/common/DeploymentCommon.ps1",
       "role": "orchestrator",
-      "size": 79149,
-      "sha256": "1B8CBCB30A786419A7F5A2F1D7DFB88C806F6A74FD1B60A46DB57F459E23C15A",
-      "textSha256": "989DE74F6DE00E3D185B95A677A81AC71C7C2DA6019F27D7647317DB8870FF89",
+      "size": 96723,
+      "sha256": "4D6CBD670F8421CF824BCECCDA0C618477EB91AE0FB979AE0A333E13035396B8",
+      "textSha256": "8DBA4D921C9209EF17019E1651CAD8789EBDE0DB4130738D10E4730AA2823475",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentCommon.ps1"
     },
     {
@@ -21950,9 +22754,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/bootstrap/Initialize-Deployment.ps1",
       "role": "orchestrator",
-      "size": 28217,
-      "sha256": "3ED2210BEC2A9FA4BE7E3B6CDF51F40A9BF083C86EB83D117C2A6C7B856C4B60",
-      "textSha256": "C68B4F96DDFCFE62A57C36574355EA6AC4B609172D73548D6B3015D5ECB7CA9E",
+      "size": 29258,
+      "sha256": "659097F174761CFD729D7FF8481E5CC91CBA991570367897FC52011F317804AC",
+      "textSha256": "463434770D23A79E7CCE0D6A748516C3C757840D4B4ABE3388E4A20C1CBAF247",
       "embedded": "Deployment\\\\scripts\\\\bootstrap\\\\Initialize-Deployment.ps1"
     },
     {
@@ -21966,9 +22770,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/orchestrator/Show-DeploymentStatus.ps1",
       "role": "orchestrator",
-      "size": 17055,
-      "sha256": "EE7C7BB57199932A4599C4DC8F6FE460A74DC4F3BD0FB92803129FE3D9D4FEF9",
-      "textSha256": "AE7C1ABB4B6CCE0F01E3ECF12B4C8DB2786D21CADA9B0F7943B83DE230593E03",
+      "size": 22061,
+      "sha256": "797C48A72FE260E57E4664F63BB1C93FFFF28B925601ACAA0C3DAA9AA5108128",
+      "textSha256": "D9A4793C4D8412590D8FF40061351E93F1D9A0BE6A1FD45A90CD37F8E4B7DB73",
       "embedded": "Deployment\\\\scripts\\\\orchestrator\\\\Show-DeploymentStatus.ps1"
     },
     {
@@ -21982,9 +22786,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 67069,
-      "sha256": "9827A1820F716C228A3341F4A6CD51B2187D9EC183B6E45E6996438E35C7ED58",
-      "textSha256": "BD33F4BB6347CEF81DE1AB7DA15D885DBC7D2D9E9C528BE328011DDC30D716D9",
+      "size": 68162,
+      "sha256": "E2CA1E1FCA6B84DDFEA80B97D5D628B2ECBE7253D8A2B03BA172D5D4CB8150F6",
+      "textSha256": "F97280355C128802ACB9C425681768F359C5E00B880CB7F0CCF9328E905414DC",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -22006,17 +22810,17 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/monitor/DeploymentStatusServer.ps1",
       "role": "orchestrator",
-      "size": 55465,
-      "sha256": "657B346E851DECFD94EC2ED0C0F7EB041B9EB4827619C33A3040A650A04E5519",
-      "textSha256": "1D08A397CE00AAC262B527F92114CF64C20E4D4CE1A83659C86A583F1CC34248",
+      "size": 64274,
+      "sha256": "4E505FF693980A99347E89A3AFFF1E37C5265243A0687A263D5C0F6CA5DB3633",
+      "textSha256": "7FF0842E46C531F9B0597BA862C872DD2940C2767BB55D74EA86571875BF899E",
       "embedded": "Deployment\\\\scripts\\\\monitor\\\\DeploymentStatusServer.ps1"
     },
     {
       "path": "scripts/recovery/DeploymentRecovery.ps1",
       "role": "orchestrator",
-      "size": 71178,
-      "sha256": "9869B5BE806A7E8AF51309A957D8D86E1667B83B2A45711CC87B229ADC7601B2",
-      "textSha256": "C185A75DCD12E2F6AEB68BEBDC7ED823CC584588521E332891C497FCEB0B463F",
+      "size": 72393,
+      "sha256": "C89E9AFDC89A66079A5CB768B0911BF07B5A748344A2A77BBAA3AF7C5CE68D50",
+      "textSha256": "5134E229A754F3DD1C170AEB3ECA2904148566F6CE3C013CF16094DB19920F9B",
       "embedded": "Deployment\\\\scripts\\\\recovery\\\\DeploymentRecovery.ps1"
     },
     {
@@ -22102,9 +22906,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 281917,
-      "sha256": "F52FFEBC45A1E81F1C0C3C8C2DC8E7D68919513B9DC0913D8560A8C99F27B68D",
-      "textSha256": "B9C1DF0EE27630904F8F7B5246DA576EF43FFB5D6049A7D7E93C84133EB3D7A0",
+      "size": 306392,
+      "sha256": "FD113E93AED912CA5F9B222B8B2141D0323AB2EFB82858B9FA24D44F618CAFDB",
+      "textSha256": "9C5F672416DB29B0CE1A58ED4AB777D598AC409F438AAD29C63AC55F024719C1",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -22126,9 +22930,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/applications/applications-config.json",
       "role": "configuration",
-      "size": 5536,
-      "sha256": "2630BFB60B2439CAABCB7A790FD0C48562F4435734005EE88794FE508E5E7496",
-      "textSha256": "80576B60C9978D842EBAEF59C6C770AAC1E92CDFF60679FD872091C4DCFC1C03",
+      "size": 5885,
+      "sha256": "DC9DC95C38D1E040CDCD9C1117CC3A020D0529618F6EB8BD3B34CFE49134EC89",
+      "textSha256": "D3E146240AF7CFADC21EEE0A11C3797E82CACFE8519FC4984A75594D4D66E81B",
       "embedded": "Applications\\\\applications-config.json"
     },
     {
@@ -22138,6 +22942,30 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
       "sha256": "97CA0B8B2C940880FCA585CEC926017B581ED9EFC4B6ECAEA4FBA97582D40183",
       "textSha256": "FA428A6385DB95AE7108EA6F6C62AF8F818716332C2D21D6408717582B7BDF26",
       "embedded": "Applications\\\\winget-packages.json"
+    },
+    {
+      "path": "release/wdb-engine-release.json",
+      "role": "release",
+      "size": 1514,
+      "sha256": "68A64496B38E4C11E93EEAE42F554C2B0236BB968EE69CAF2C0419079BFE257C",
+      "textSha256": "68A64496B38E4C11E93EEAE42F554C2B0236BB968EE69CAF2C0419079BFE257C",
+      "embedded": "Deployment\\\\release\\\\wdb-engine-release.json"
+    },
+    {
+      "path": "release/wdb-engine-release.json.sig",
+      "role": "release",
+      "size": 313,
+      "sha256": "72002E828FF2734B05B4B19FC373DEDF91F5C5C6EC25A54CBD41A33FA7A4D7C5",
+      "textSha256": "72002E828FF2734B05B4B19FC373DEDF91F5C5C6EC25A54CBD41A33FA7A4D7C5",
+      "embedded": "Deployment\\\\release\\\\wdb-engine-release.json.sig"
+    },
+    {
+      "path": "release/allowed_signers",
+      "role": "release",
+      "size": 124,
+      "sha256": "1E8C0D32FA10E765A32A744221A9F5C6AB56B99EB1194A866DE34BE775A0E71B",
+      "textSha256": "1E8C0D32FA10E765A32A744221A9F5C6AB56B99EB1194A866DE34BE775A0E71B",
+      "embedded": "Deployment\\\\release\\\\allowed_signers"
     },
     {
       "path": "config/orchestration.json",
@@ -29196,7 +30024,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.8.0'
+$script:EngineVersion = '1.9.0'
 # Engine 1.8.0: runtime accounting phases; only the counted ones consume the application runtime limit.
 $script:RuntimePhases = @('waiting', 'downloading', 'installing', 'verifying', 'retryWait', 'restarting')
 $script:CountedPhases = @('downloading', 'installing', 'verifying', 'retryWait')
@@ -29217,6 +30045,20 @@ $script:SafeToken = '^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$|^--[a-z][a-z-]{1,40}$|^
 $script:PortableExe = '^[A-Za-z0-9][A-Za-z0-9._+*-]{0,79}\\.exe$'
 $script:ShortcutName = '^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,59}$'
 $script:CatalogKey = '^catalog:[a-z0-9][a-z0-9-]{0,47}$'
+# Engine 1.9.0: the configuration is data only. Package and Additional Software entries may carry
+# exactly these fields; an entry with any other field is refused (never installed, never run).
+$script:PackageFields = @('key', 'packageIdentifier', 'source', 'displayName', 'publisher', 'version', 'scope', 'interaction', 'after', 'method', 'portable', 'verify')
+$script:AdditionalFields = @('id', 'name', 'publisher', 'downloadUrl', 'installerType', 'fileName', 'sha256', 'silentArgs', 'interaction', 'execution', 'prerequisites', 'license')
+$script:InstallerFileName = '^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,119}\\.(exe|msi)$'
+# One installer argument: no quotes, no control characters, no shell metacharacters.
+$script:InstallerArgument = '^[^\\x00-\\x1F"\`$;|&amp;&lt;&gt;'']{1,200}$'
+# Engine 1.9.0: per-application activity (state changes only) and the audit view (allowlisted fields).
+$script:WdaEventLimit = 40
+$script:WdaAuditDirty = $false
+$script:WdaAuditAt = [datetime]::MinValue
+$script:WdaAuditIntervalSeconds = 15
+$script:AuditFormat = 'windows-deployment-builder/application-audit'
+$script:AuditSchemaVersion = 1
 # Engine 1.6.0: the catalog's verify block (catalog.ts VERIFY_FILE / VERIFY_REGISTRY_KEY / appx names), validated again here.
 $script:VerifyFile = '^%(ProgramFiles|ProgramFiles\\(x86\\)|ProgramData|LocalAppData|AppData)%(\\\\[A-Za-z0-9 ._()+-]{1,80}){1,6}$'
 $script:VerifyRegistryKey = '^HKLM\\\\SOFTWARE(\\\\[A-Za-z0-9 ._+-]{1,80}){1,8}$'
@@ -29409,6 +30251,9 @@ function Get-WdaPaths {
         State       = Join-Path $root 'state.json'
         Status      = Join-Path $root 'status.json'
         Result      = Join-Path $root 'result.json'
+        # Engine 1.9.0: the installation audit (what WinGet resolved, downloaded, verified and installed).
+        Audit       = Join-Path $root 'audit.json'
+        AuditText   = Join-Path $root 'audit.txt'
         FollowUp    = Join-Path $root 'follow-up.txt'
         Installers  = Join-Path $root 'installers'
         # Engine 1.8.0: verified downloads of packages still to install (one folder per package).
@@ -29688,6 +30533,164 @@ function Save-WdaState {
     # Engine 1.8.0: the used runtime is folded in at every save, so a crash or restart loses at most the time since the last save.
     if ($State['runtime'] -is [System.Collections.IDictionary] -and $State.runtime['segmentUtc']) { [void] (Update-WdaRuntimeClock $State) }
     Write-WdaJson $Paths.State $State -Backup
+    Write-WdaAudit $State $Paths
+}
+
+# ------------------------------------------------------------------------------------------------
+# Engine 1.9.0: installation audit (audit.json, schema docs/deployment-transparency/audit-schema.md,
+# and audit.txt). Built from allowlisted state fields only, so nothing else (no secret, no command
+# output, no user profile path) can reach it; text passes Protect-WdaText. Planned information
+# (the configuration) and observations (what WinGet downloaded and installed) are kept apart.
+# ------------------------------------------------------------------------------------------------
+
+&lt;# Where an application stands, in the words the progress views use. #&gt;
+function Get-WdaPhase {
+    param([hashtable] $E)
+    $st = [string] $E['status']; $v = [string] $E['verification']
+    $d = $(if ($E['download'] -is [System.Collections.IDictionary]) { $E['download'] } else { @{} })
+    switch ($st) {
+        { $_ -in 'Succeeded', 'AlreadyInstalled' } { if ($v -eq 'Verified' -or $v -eq 'NotApplicable') { return 'Installed and verified' } elseif ($v -eq 'Failed') { return 'Verification failed' } else { return 'Verification pending' } }
+        'RequiresRestart' { return 'Restart required' }
+        { $_ -in 'Failed', 'Unavailable' } { return 'Failed' }
+        'RequiresInteraction' { return 'Requires attention' }
+        'NotAttempted' { return 'Not attempted' }
+        { $_ -in 'SkippedByUser', 'Skipped' } { return 'Skipped' }
+        'Installing' { return 'Installing' }
+    }
+    switch ([string] $d['status']) {
+        'Downloading' { return 'Downloading' }
+        'Verified' { return 'Hash verified, waiting for installation' }
+        { $_ -in 'Failed', 'NotApplicable', 'Removed' } { return 'Waiting for installation' }
+    }
+    return 'Download not started'
+}
+
+function Get-WdaAuditEvents {
+    param([hashtable] $E)
+    @(@($E['events']) | Where-Object { $_ -is [System.Collections.IDictionary] } | ForEach-Object { [ordered]@{ atUtc = [string] $_['atUtc']; text = Protect-WdaText $_['text'] 300 } })
+}
+
+&lt;# The audit document (an ordered map; the same data audit.txt shows). #&gt;
+function Get-WdaAudit {
+    param([hashtable] $State, [hashtable] $Paths)
+    $pk = @(@($State.packages.Values) | Where-Object { $_ -is [hashtable] -and [string] $_['status'] -ne 'SkippedByUser' } | Sort-Object { [string] $_['updatedUtc'] })
+    # The engine's own release verification, as the orchestrator recorded it before starting it.
+    $ver = $null
+    try {
+        $ds = Read-WdaJson (Join-Path $Paths.MarkerDir 'deployment.json')
+        if ($ds -is [hashtable] -and $ds['stages'] -is [hashtable] -and $ds.stages['applications'] -is [hashtable] -and $ds.stages.applications['engineVerification'] -is [hashtable]) {
+            $x = $ds.stages.applications.engineVerification
+            $ver = [ordered]@{ status = Protect-WdaText $x['status'] 40; message = Protect-WdaText $x['message'] 400; releaseTag = Protect-WdaText $x['releaseTag'] 60; keyFingerprint = Protect-WdaText $x['keyFingerprint'] 80; atUtc = [string] $x['atUtc'] }
+        }
+    } catch { }
+    $packages = @(foreach ($e in $pk) {
+        $d = $(if ($e['download'] -is [System.Collections.IDictionary]) { $e['download'] } else { @{} })
+        $sig = $(if ($d['signature'] -is [System.Collections.IDictionary]) { $d['signature'] } else { $null })
+        $downloaded = [string] $d['status'] -in 'Verified', 'Removed' -or [string] $d['hashStatus']
+        [ordered]@{
+            key = Protect-WdaText $e['key'] 160; name = Protect-WdaText $e['name'] 120; publisher = Protect-WdaText $e['publisher'] 120
+            packageIdentifier = Protect-WdaText $e['packageIdentifier'] 130; source = Protect-WdaText $e['source'] 20
+            planned = [ordered]@{ version = $(if ([string] $e['requestedVersion']) { Protect-WdaText $e['requestedVersion'] 64 } else { 'latest' }); scope = Protect-WdaText $e['scope'] 10; method = Protect-WdaText $e['plannedMethod'] 20 }
+            status = [string] $e['status']; phase = Get-WdaPhase $e; verification = [string] $e['verification']
+            resolvedVersion = Protect-WdaText $(if ([string] $e['installedVersion']) { $e['installedVersion'] } else { $d['version'] }) 64
+            installMethod = Protect-WdaText $e['installMethod'] 20; attempts = [int] $e['attempts']; exitCode = Protect-WdaText $e['exitCode'] 20
+            message = Protect-WdaText $e['message'] 400; waitingReason = Protect-WdaText $(if ([string] $e['waitingFor']) { $e['waitingFor'] } else { $e['verificationWait'] }) 200
+            download = [ordered]@{
+                status = [string] $d['status']; recorded = [bool] $downloaded
+                installerUrl = [string] $d['installerUrl']; fileName = Protect-WdaText $d['fileName'] 160
+                cacheFile = $(if ([string] $d['installer']) { Protect-WdaText (Split-Path -Leaf ([string] $d['installer'])) 160 } else { '' })
+                bytes = $(if ($d['bytes']) { [int64] $d['bytes'] } else { $null })
+                expectedSha256 = $(if ([string] $d['expectedSha256'] -match '^[0-9A-F]{64}$') { [string] $d['expectedSha256'] } else { '' })
+                actualSha256 = $(if ([string] $d['actualSha256'] -match '^[0-9A-F]{64}$') { [string] $d['actualSha256'] } elseif ([string] $d['sha256'] -match '^[0-9A-F]{64}$') { [string] $d['sha256'] } else { '' })
+                hashStatus = $(if ([string] $d['hashStatus']) { [string] $d['hashStatus'] } elseif ([string] $d['status'] -in 'Verified', 'Removed') { 'Verified' } else { '' })
+                signature = $(if ($sig) { [ordered]@{ status = Protect-WdaText $sig['status'] 30; signer = Protect-WdaText $sig['signer'] 120 } } else { $null })
+                startedUtc = [string] $d['startedUtc']; endedUtc = [string] $d['endUtc']; seconds = $(if ($null -ne $d['seconds']) { [double] $d['seconds'] } else { $null })
+            }
+            install = [ordered]@{ startedUtc = [string] $e['installStartedUtc']; endedUtc = [string] $e['installEndedUtc']; seconds = $(if ($null -ne $e['installSeconds']) { [double] $e['installSeconds'] } else { $null }) }
+            events = @(Get-WdaAuditEvents $e)
+        }
+    })
+    $additional = @(foreach ($e in @($State.additional.Values | Where-Object { $_ -is [hashtable] })) {
+        [ordered]@{ id = Protect-WdaText $e['id'] 64; name = Protect-WdaText $e['name'] 120; status = [string] $e['status']; message = Protect-WdaText $e['message'] 400; events = @(Get-WdaAuditEvents $e) }
+    })
+    $count = { param([string[]] $Phases) @($packages | Where-Object { $_.phase -in $Phases }).Count }
+    [ordered]@{
+        format = $script:AuditFormat; schemaVersion = $script:AuditSchemaVersion; generatedUtc = (Get-WdaNow).ToString('o')
+        engine = [ordered]@{ component = 'application-engine'; version = $script:EngineVersion; verification = $ver }
+        summary = [ordered]@{
+            total = $packages.Count; installedAndVerified = (&amp; $count @('Installed and verified')); installing = (&amp; $count @('Installing'))
+            failed = (&amp; $count @('Failed', 'Verification failed')); attention = (&amp; $count @('Requires attention', 'Restart required', 'Verification pending'))
+            notAttempted = (&amp; $count @('Not attempted')); skipped = (&amp; $count @('Skipped'))
+            waiting = (&amp; $count @('Download not started', 'Downloading', 'Hash verified, waiting for installation', 'Waiting for installation'))
+            current = $(if ($script:WdaCurrent -is [hashtable]) { Protect-WdaText $script:WdaCurrent['name'] 120 } else { '' })
+        }
+        packages = $packages
+        additionalSoftware = $additional
+        notes = @(
+            'planned: what the deployment configuration asked for. Everything else was observed on this computer.',
+            "download: recorded for applications WDB downloaded first with 'winget download'; the URL and the expected SHA-256 come from WinGet's manifest, the actual SHA-256 from the downloaded file. Applications WinGet downloaded during the installation itself are checked by WinGet; WDB records no URL or hash for them.",
+            'signature: the publisher signature of exe and msi installers, recorded for information. Many legitimate installers are unsigned; the SHA-256 check is the integrity gate.'
+        )
+    }
+}
+
+&lt;# The audit as plain text (audit.txt). #&gt;
+function Format-WdaAuditText {
+    param($Audit)
+    $time = { param([string] $Utc) $t = ConvertTo-WdaDate $Utc; if ($t) { $t.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { '' } }
+    $l = New-Object System.Collections.Generic.List[string]
+    $s = $Audit.summary
+    $l.Add('Windows Deployment Builder - application installation report')
+    $l.Add('=============================================================')
+    $l.Add("Generated        : $(&amp; $time $Audit.generatedUtc)")
+    $ev = $Audit.engine.verification
+    $l.Add("Application engine: $($Audit.engine.version)$(if ($ev) { " - verification $($ev.status): $($ev.message)" } else { ' - release verification not recorded' })")
+    $l.Add("Applications     : $($s.total); installed and verified $($s.installedAndVerified), failed $($s.failed), installing $($s.installing), waiting $($s.waiting), need attention $($s.attention), not attempted $($s.notAttempted), skipped $($s.skipped)")
+    if ($s.current) { $l.Add("Installing now   : $($s.current)") }
+    $l.Add('')
+    $i = 0
+    foreach ($p in @($Audit.packages)) {
+        $i++
+        $d = $p.download
+        $l.Add("[$i/$($s.total)] $($p.name)")
+        $l.Add("  Package        : $($p.source) $($p.packageIdentifier)$(if ($p.publisher) { " (publisher $($p.publisher))" })")
+        $l.Add("  Planned        : version $($p.planned.version)$(if ($p.planned.scope) { ", scope $($p.planned.scope)" })")
+        $l.Add("  Status         : $($p.phase)$(if ($p.resolvedVersion) { ", version $($p.resolvedVersion)" })$(if ($p.attempts) { ", attempts $($p.attempts)" })$(if ($p.exitCode) { ", code $($p.exitCode)" })")
+        if ($p.waitingReason) { $l.Add("  Waiting for    : $($p.waitingReason)") }
+        if ($d.recorded) {
+            $l.Add("  Installer URL  : $(if ($d.installerUrl) { $d.installerUrl } else { 'not stated in the manifest' })")
+            $l.Add("  File           : $($d.fileName)$(if ($d.bytes) { " ($([Math]::Round([double] $d.bytes / 1MB, 1)) MB)" })$(if ($d.cacheFile) { ", cached as $($d.cacheFile)" })")
+            $l.Add("  SHA-256        : $($d.hashStatus); expected $(if ($d.expectedSha256) { $d.expectedSha256 } else { 'not recorded' }), actual $(if ($d.actualSha256) { $d.actualSha256 } else { 'not recorded' })")
+            if ($d.signature) { $l.Add("  Signature      : $($d.signature.status)$(if ($d.signature.signer) { " ($($d.signature.signer))" })") }
+        } elseif ($p.phase -notin 'Skipped', 'Download not started') {
+            $l.Add('  Installer      : downloaded by WinGet during the installation (WinGet checked its hash; WDB recorded no URL or hash)')
+        }
+        if ($p.installMethod) { $l.Add("  Method         : $(if ($p.installMethod -eq 'cache') { 'winget install with the verified download' } else { 'winget install (WinGet downloaded the installer)' })") }
+        if ($null -ne $d.seconds -or $null -ne $p.install.seconds) { $l.Add("  Timing         : $(if ($null -ne $d.seconds) { "download $($d.seconds) s" })$(if ($null -ne $d.seconds -and $null -ne $p.install.seconds) { ', ' })$(if ($null -ne $p.install.seconds) { "installation $($p.install.seconds) s" })") }
+        if ($p.message) { $l.Add("  Message        : $($p.message)") }
+        foreach ($x in @($p.events)) { $l.Add("    $(&amp; $time $x.atUtc)  $($x.text)") }
+        $l.Add('')
+    }
+    foreach ($a in @($Audit.additionalSoftware)) { $l.Add("Additional software: $($a.name) - $($a.status). $($a.message)") }
+    $l.Add('')
+    foreach ($n in @($Audit.notes)) { $l.Add("Note: $n") }
+    return ($l -join "\`r\`n") + "\`r\`n"
+}
+
+&lt;# Writes audit.json and audit.txt when something changed (at most every 15 s; about 0.5 s for 160 applications), or now with -Force. #&gt;
+function Write-WdaAudit {
+    param([hashtable] $State, [hashtable] $Paths, [switch] $Force)
+    if (-not $Paths.ContainsKey('Audit')) { return }
+    if (-not $Force -and (-not $script:WdaAuditDirty -or ((Get-WdaNow) - $script:WdaAuditAt).TotalSeconds -lt $script:WdaAuditIntervalSeconds)) { return }
+    try {
+        $a = Get-WdaAudit $State $Paths
+        Write-WdaJson $Paths.Audit $a
+        $tmp = "$($Paths.AuditText).tmp"
+        [IO.File]::WriteAllText($tmp, (Format-WdaAuditText $a), (New-Object System.Text.UTF8Encoding $true))
+        Move-Item -LiteralPath $tmp -Destination $Paths.AuditText -Force
+        $script:WdaAuditDirty = $false
+        $script:WdaAuditAt = Get-WdaNow
+    } catch { Write-WdaLog "The installation audit could not be written: $($_.Exception.Message)" 'WARN' }
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -29699,6 +30702,7 @@ function Get-WdaKey { param([string] $Source, [string] $Id) "$($Source.ToLowerIn
 
 function Test-WdaPackageSpec {
     param([hashtable] $P)
+    if ($P.ContainsKey('invalid') -and $P['invalid']) { return [string] $P['invalid'] }
     $source = [string] $P.source
     $id = [string] $P.packageIdentifier
     if ($source -eq 'winget') { if ($id -cnotmatch $script:WingetId) { return "Invalid winget identifier '$id'." } }
@@ -29746,15 +30750,22 @@ function Get-WdaQueue {
     $queue = @()
     $seen = @{}
     foreach ($p in @($Config.packages)) {
-        $k = Get-WdaKey $p.source $p.packageIdentifier
+        # Engine 1.9.0: every field is read by index (a missing optional field is empty, never an
+        # error), and an entry that is not a map is skipped: one malformed entry never stops the stage.
+        if ($p -isnot [hashtable]) { Write-WdaLog 'A package entry of the configuration is not an object; it is ignored.' 'WARN'; continue }
+        $k = Get-WdaKey ([string] $p['source']) ([string] $p['packageIdentifier'])
         if ($seen.ContainsKey($k)) { continue }
         $seen[$k] = $true
+        # Engine 1.9.0: an entry with fields the engine does not define is refused, not partly used.
+        $unknown = @(@($p.Keys) | Where-Object { $script:PackageFields -notcontains [string] $_ } | Select-Object -First 3)
         $queue += @{
-            key = $k; packageIdentifier = [string] $p.packageIdentifier; source = [string] $p.source
-            name = $(if ($p.displayName) { [string] $p.displayName } else { [string] $p.packageIdentifier })
-            version = [string] $p.version; scope = [string] $p.scope
-            interaction = $(if ($p.interaction) { [string] $p.interaction } else { 'unknown' })
-            after = @($p.after | Where-Object { $_ }); inNative = $nativeKeys.ContainsKey($k)
+            invalid = $(if ($unknown.Count) { "Unknown configuration field(s) $(($unknown | ForEach-Object { "'$(([string] $_) -replace '[^A-Za-z0-9_-]', '?')'" }) -join ', '); the entry is refused." } else { '' })
+            publisher = [string] $p['publisher']
+            key = $k; packageIdentifier = [string] $p['packageIdentifier']; source = [string] $p['source']
+            name = $(if ($p['displayName']) { [string] $p['displayName'] } else { [string] $p['packageIdentifier'] })
+            version = [string] $p['version']; scope = [string] $p['scope']
+            interaction = $(if ($p['interaction']) { [string] $p['interaction'] } else { 'unknown' })
+            after = @(@($p['after']) | Where-Object { $_ }); inNative = $nativeKeys.ContainsKey($k)
             # Optional since engine 1.1.0: configs written for 1.0.0 have neither key (StrictMode
             # throws on a missing hashtable key, so test for it first).
             method = $(if ($p.ContainsKey('method') -and $p.method) { [string] $p.method } else { [string] $p.source })
@@ -29768,7 +30779,7 @@ function Get-WdaQueue {
         $k = Get-WdaKey $n.source $n.packageIdentifier
         if ($seen.ContainsKey($k)) { continue }
         $seen[$k] = $true
-        $queue += @{ key = $k; packageIdentifier = $n.packageIdentifier; source = $n.source; name = $n.packageIdentifier
+        $queue += @{ key = $k; packageIdentifier = $n.packageIdentifier; source = $n.source; name = $n.packageIdentifier; invalid = ''; publisher = ''
                      version = $n.version; scope = $n.scope; interaction = 'unknown'; after = @(); inNative = $true; method = $n.source; portable = $null; verify = $null }
     }
     return , $queue
@@ -30459,6 +31470,10 @@ function Get-WdaVerificationWait {
 
 function Set-WdaVerification {
     param([hashtable] $Entry, [string] $Verification, [object[]] $Evidence = @(), [string] $Note = '', [string] $Wait = '', [string] $Version = '')
+    if ([string] $Entry['verification'] -ne $Verification) {
+        $what = @{ Verified = 'Installation verification passed'; Pending = 'Installation verification pending'; Failed = 'Installation verification failed'; NotApplicable = 'Installation verification not applicable' }
+        Add-WdaEvent $Entry "$(if ($what.ContainsKey($Verification)) { $what[$Verification] } else { "Verification: $Verification" })$(if ($Note) { ": $Note" })"
+    }
     $Entry.verification = $Verification
     $Entry.verificationEvidence = @(@($Evidence) | Where-Object { $_ -is [System.Collections.IDictionary] } | Select-Object -First 12 | ForEach-Object {
         $d = [string] $_['detail']; if ($d.Length -gt 500) { $d = $d.Substring(0, 500) }
@@ -31006,7 +32021,7 @@ function Get-WdaYamlKeys {
 #&gt;
 function Read-WdaInstallerManifest {
     param([string] $Path)
-    $m = @{ Valid = $false; Reason = ''; InstallerCount = 0; PackageIdentifier = ''; PackageVersion = ''; InstallerType = ''; NestedInstallerType = ''; Sha256 = ''; Scope = ''; HasDependencies = $false }
+    $m = @{ Valid = $false; Reason = ''; InstallerCount = 0; PackageIdentifier = ''; PackageVersion = ''; InstallerType = ''; NestedInstallerType = ''; Sha256 = ''; Scope = ''; HasDependencies = $false; InstallerUrl = '' }
     try { $lines = @([IO.File]::ReadAllLines($Path, [Text.Encoding]::UTF8) | ForEach-Object { $_.TrimEnd() }) } catch { $m.Reason = "manifest unreadable: $($_.Exception.Message)"; return $m }
     $root = Get-WdaYamlKeys $lines 0
     if ($root.ContainsKey('PackageIdentifier')) { $m.PackageIdentifier = $root['PackageIdentifier'].Value }
@@ -31029,6 +32044,8 @@ function Read-WdaInstallerManifest {
     $m.InstallerType = (&amp; $scalar 'InstallerType').ToLowerInvariant()
     $m.NestedInstallerType = (&amp; $scalar 'NestedInstallerType').ToLowerInvariant()
     $m.Sha256 = (&amp; $scalar 'InstallerSha256').ToUpperInvariant()
+    # Engine 1.9.0: where WinGet downloaded it from (the manifest's own record; for the audit only).
+    $m.InstallerUrl = ConvertTo-WdaSafeUrl (&amp; $scalar 'InstallerUrl')
     $m.Scope = (&amp; $scalar 'Scope').ToLowerInvariant()
     $dep = &amp; $field 'Dependencies'
     if ($dep -and @(Get-WdaYamlChildren $dep.Lines $dep.At.Index).Count) { $m.HasDependencies = $true }
@@ -31118,6 +32135,7 @@ function Complete-WdaDownloadJob {
         $dl.status = 'Failed'; $dl.plan = 'online'; $dl.planReason = 'the download did not complete'; $dl.message = $Why; $dl.exitCode = $Code
         Remove-WdaCacheFolder $Paths $Job.Partial
         Write-WdaLog "  download of $($Entry.name) failed: $Why It is installed with winget install instead." 'WARN'
+        Add-WdaEvent $Entry "Download failed: $Why WinGet downloads it again during the installation (and checks the hash itself)."
     }
     if ($Result['TimedOut']) { &amp; $fail "It did not finish within $($Settings.downloadTimeoutMinutes) min."; return }
     if ($null -eq $Result['ExitCode'] -or [int64] $Result.ExitCode -ne 0) {
@@ -31131,8 +32149,15 @@ function Complete-WdaDownloadJob {
     $man = Read-WdaInstallerManifest $f.Manifest
     if (-not $man.Valid) { &amp; $fail "WinGet's manifest is not usable: $($man.Reason)."; return }
     if ($Entry['packageIdentifier'] -and $man.PackageIdentifier -ne [string] $Entry['packageIdentifier']) { &amp; $fail "The manifest is for $($man.PackageIdentifier), not $($Entry['packageIdentifier'])."; return }
+    # Engine 1.9.0: what was downloaded, from where (the manifest's record), and both hashes.
+    $dl.installerUrl = $man.InstallerUrl
+    $dl.fileName = Protect-WdaText (Split-Path -Leaf $f.Installer) 160
+    $dl.expectedSha256 = $man.Sha256
     $hash = Get-WdaFileHash $f.Installer
-    if ($hash -ne $man.Sha256) { &amp; $fail "The installer's SHA-256 ($hash) differs from WinGet's manifest ($($man.Sha256)); it was deleted and is never run."; return }
+    $dl.actualSha256 = $hash
+    if ($hash -ne $man.Sha256) { $dl.hashStatus = 'Mismatch'; &amp; $fail "The installer's SHA-256 ($hash) differs from WinGet's manifest ($($man.Sha256)); it was deleted and is never run."; return }
+    $dl.hashStatus = 'Verified'
+    $dl.signature = Get-WdaInstallerSignature $f.Installer
     Remove-WdaCacheFolder $Paths $Job.Final
     try { Move-Item -LiteralPath $Job.Partial -Destination $Job.Final -Force } catch { &amp; $fail "The verified download could not be moved into the cache: $($_.Exception.Message)"; return }
     $dl.status = 'Verified'
@@ -31146,6 +32171,8 @@ function Complete-WdaDownloadJob {
     elseif (-not $stage) { $dl.plan = 'online'; $dl.planReason = 'its identifier or version cannot be used as a WinGet folder name' }
     else { $dl.plan = 'cache'; $dl.planReason = "verified $($man.InstallerType) installer, handed to winget install" }
     $dl.message = "Downloaded and verified ($([Math]::Round($f.Bytes / 1MB, 1)) MB, $($man.InstallerType), SHA-256 matches WinGet's manifest)."
+    Add-WdaEvent $Entry ("Download completed: {0} {1} ({2:N1} MB, {3} s)" -f $dl.fileName, $man.PackageVersion, ($f.Bytes / 1MB), $dl.seconds)
+    Add-WdaEvent $Entry "SHA-256 verified against WinGet's manifest ($hash)$(if ($dl.signature.status -eq 'Valid') { "; publisher signature valid ($($dl.signature.signer))" } elseif ($dl.signature.status -ne 'NotChecked') { "; publisher signature: $($dl.signature.status)" })"
     Write-WdaLog ("  downloaded {0} {1} ({2:N1} MB, {3}, {4} s); install: {5}" -f $Entry.name, $man.PackageVersion, ($f.Bytes / 1MB), $man.InstallerType, $dl.seconds, $(if ($dl.plan -eq 'cache') { 'winget install with the verified download' } else { "winget install ($($dl.planReason))" }))
 }
 
@@ -31206,6 +32233,7 @@ function Update-WdaDownloads {
         }
         $script:WdaDownloads[$p.key] = @{ Handle = $h; Started = (Get-WdaNow); Partial = $partial; Final = $final }
         $dl.status = 'Downloading'; $dl.startedUtc = (Get-WdaNow).ToString('o'); $dl.attempts = [int] $dl.attempts + 1; $dl.message = ''
+        Add-WdaEvent $e "Download started (winget download $($p.source):$($p.packageIdentifier))"
         $active++; $changed++
     }
     if ([string] $State['downloadBlocked'] -ne $blocked) {
@@ -31612,10 +32640,97 @@ function Exit-WdaMutex {
 
 function Set-WdaPackage {
     param([hashtable] $Entry, [string] $Status, [string] $Message = '', $Code = $null)
+    $before = $(if ($Entry.ContainsKey('status')) { [string] $Entry['status'] } else { '' })
     $Entry.status = $Status
     if ($Message) { $Entry.message = $Message }
     if ($null -ne $Code) { $Entry.exitCode = [string] $Code }
     $Entry.updatedUtc = (Get-WdaNow).ToString('o')
+    # Engine 1.9.0: the timeline records changes of state, never repeated heartbeats.
+    if ($before -ne $Status) {
+        $label = $(if ($script:StatusLabels.ContainsKey($Status)) { $script:StatusLabels[$Status] } else { $Status })
+        Add-WdaEvent $Entry ("$label$(if ($Message) { ": $Message" })$(if ($null -ne $Code -and "$Code" -ne '') { " (code $Code)" })")
+    }
+}
+
+$script:StatusLabels = @{
+    Pending = 'Waiting'; Installing = 'Installing'; Succeeded = 'Installed'; AlreadyInstalled = 'Already installed'; Failed = 'Failed'
+    Unavailable = 'Unavailable'; RequiresInteraction = 'Requires attention'; RequiresRestart = 'Restart required'; SkippedByUser = 'Left out by you'
+    Skipped = 'Skipped'; NotAttempted = 'Not attempted'; Deferred = 'Deferred'
+}
+
+&lt;# Text for logs, the audit and the monitor: one line, no control characters, secrets masked, bounded. #&gt;
+function Protect-WdaText {
+    param($Text, [int] $Max = 300)
+    if ($null -eq $Text) { return '' }
+    $t = ([string] $Text) -replace '[\\x00-\\x1F\\x7F]', ' '
+    $t = $t -replace '(?i)\\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey)\\b(\\s*[:=]\\s*)\\S+', '$1$2[hidden]'
+    $t = $t -replace '(?i)(https?://)[^/\\s@]+@', '$1'
+    $t = $t -replace '\\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\\b', '[product key hidden]'
+    $t = $t -replace '-----BEGIN [A-Z ]*PRIVATE KEY-----.*', '[private key hidden]'
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
+    return $t
+}
+
+&lt;#
+    An installer URL as recorded: http(s) only, without user name or password, credential-like query
+    parameters masked, at most 500 characters. Anything else is recorded as unknown ('').
+#&gt;
+function ConvertTo-WdaSafeUrl {
+    param([string] $Url)
+    if (-not $Url -or $Url -notmatch '^(?i)https?://[^\\s"&lt;&gt;\`\\x00-\\x1F]+$' -or $Url.Length -gt 2000) { return '' }
+    $u = $Url -replace '^(?i)(https?://)[^/?#@]*@', '$1'
+    $u = $u -replace '(?i)([?&amp;](?:[^=&amp;#]*(?:token|sig|signature|key|secret|password|pwd|auth|credential|session|x-amz-[a-z-]+))=)[^&amp;#]*', '$1[hidden]'
+    if ($u.Length -gt 500) { $u = $u.Substring(0, 497) + '...' }
+    return $u
+}
+
+&lt;# Adds one timestamped event to an application's timeline (bounded: the first 8 and the latest events). #&gt;
+function Add-WdaEvent {
+    param([hashtable] $Entry, [string] $Text)
+    if (-not $Entry) { return }
+    $list = New-Object System.Collections.ArrayList
+    if ($Entry.ContainsKey('events')) { foreach ($x in @($Entry['events'])) { if ($x -is [System.Collections.IDictionary]) { [void] $list.Add($x) } } }
+    [void] $list.Add(@{ atUtc = (Get-WdaNow).ToString('o'); text = (Protect-WdaText $Text 300) })
+    if ($list.Count -gt $script:WdaEventLimit) {
+        $keep = @($list[0..7]) + @($list[($list.Count - ($script:WdaEventLimit - 8))..($list.Count - 1)])
+        $list = New-Object System.Collections.ArrayList
+        foreach ($x in $keep) { [void] $list.Add($x) }
+    }
+    $Entry['events'] = @($list)
+    $script:WdaAuditDirty = $true
+}
+
+&lt;#
+    Publisher signature of a downloaded installer, for the record only: WinGet's SHA-256 check is the
+    integrity gate, and many legitimate installers are unsigned. exe and msi only. System adapter.
+#&gt;
+function Get-WdaInstallerSignature {
+    param([string] $Path)
+    if ($Path -notmatch '(?i)\\.(exe|msi)$') { return @{ status = 'NotChecked'; signer = '' } }
+    try {
+        $s = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+        $subject = $(if ($s.SignerCertificate) { [string] $s.SignerCertificate.Subject } else { '' })
+        $cn = $(if ($subject -match '(?:^|,\\s*)CN=("?)([^",]+)\\1') { $Matches[2] } else { '' })
+        return @{ status = [string] $s.Status; signer = (Protect-WdaText $cn 120) }
+    } catch { return @{ status = 'UnknownError'; signer = '' } }
+}
+
+&lt;# Engine 1.9.0: an Additional Software entry is data; $null when it may be used, else why it is refused. #&gt;
+function Test-WdaAdditionalSpec {
+    param([hashtable] $A)
+    $unknown = @(@($A.Keys) | Where-Object { $script:AdditionalFields -notcontains [string] $_ })
+    if ($unknown.Count) { return 'it has configuration fields the engine does not define' }
+    if ([string] $A['id'] -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') { return 'its identifier is not valid' }
+    if ([string] $A['execution'] -notin 'manual', 'automatic') { return 'its execution mode is not valid' }
+    if ([string] $A['execution'] -ne 'automatic') { return $null }
+    if ([string] $A['installerType'] -notin 'exe', 'msi') { return 'only exe and msi installers can run automatically' }
+    if ([string] $A['fileName'] -cnotmatch $script:InstallerFileName) { return 'its file name is not a plain installer name' }
+    if ([string] $A['sha256'] -notmatch '^[0-9A-Fa-f]{64}$') { return 'it has no valid SHA-256' }
+    $tokens = @(@($A['silentArgs']) | Where-Object { $null -ne $_ })
+    if ($tokens.Count -gt 32) { return 'it has too many installer arguments' }
+    foreach ($t in $tokens) { if ($t -isnot [string] -or $t -cnotmatch $script:InstallerArgument) { return 'an installer argument contains characters that are not allowed' } }
+    if ([string] $A['downloadUrl'] -and (ConvertTo-WdaSafeUrl ([string] $A['downloadUrl'])) -ne [string] $A['downloadUrl']) { return 'its download address is not a plain http(s) address' }
+    return $null
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -31702,9 +32817,16 @@ function Add-WdaAttempt {
 function Initialize-WdaEntries {
     param([hashtable] $Config, [hashtable] $State, [object[]] $Queue)
     foreach ($p in $Queue) {
-        if ($State.packages.ContainsKey($p.key)) { continue }
+        if ($State.packages.ContainsKey($p.key)) {
+            # Engine 1.9.0: the plan as configured, for the audit (also for state written by earlier engines).
+            $x = $State.packages[$p.key]
+            if ($x -is [hashtable]) { $x.publisher = [string] $p['publisher']; $x.requestedVersion = [string] $p.version; $x.scope = [string] $p.scope; $x.plannedMethod = [string] $p.method }
+            continue
+        }
         $e = @{ key = $p.key; name = $p.name; packageIdentifier = $p.packageIdentifier; source = $p.source; status = 'Pending'
-                attempts = 0; exitCode = ''; message = ''; updatedUtc = (Get-WdaNow).ToString('o'); restart = ''; restartBoot = ''; interrupted = $false }
+                attempts = 0; exitCode = ''; message = ''; updatedUtc = (Get-WdaNow).ToString('o'); restart = ''; restartBoot = ''; interrupted = $false
+                publisher = [string] $p['publisher']; requestedVersion = [string] $p.version; scope = [string] $p.scope; plannedMethod = [string] $p.method }
+        Add-WdaEvent $e "Queued: $($p.source) package $($p.packageIdentifier)$(if ($p.version) { " version $($p.version)" } else { ' (latest available version)' })"
         $bad = Test-WdaPackageSpec $p
         if ($bad) { Set-WdaPackage $e 'Unavailable' "Not installed: $bad" }
         $State.packages[$p.key] = $e
@@ -31970,6 +33092,8 @@ function Complete-Wda {
         $result.settingsBackup = [ordered]@{ status = $(if ($State.backup) { [string] $State.backup['status'] } else { 'NotSearched' }); message = $(if ($State.backup) { [string] $State.backup['message'] } else { '' }) }
     }
     Write-WdaJson $Paths.Result $result
+    # Engine 1.9.0: the final installation audit, whatever changed last.
+    Write-WdaAudit $State $Paths -Force
     if (@(Get-WdaSettingsPlan $Config).Count -or ($Config.ContainsKey('migration') -and $Config['migration'] -is [hashtable])) {
         try { Write-WdaJson $Paths.Restoration (Get-WdaRestoration $Config $State $Status $packages $settings) } catch { Write-WdaLog "Could not write restoration.json: $($_.Exception.Message)" 'WARN' }
     }
@@ -32174,6 +33298,13 @@ function Invoke-WdaAdditional {
     foreach ($a in @($Config.additionalSoftware)) {
         $e = $State.additional[$a.id]
         if ($e.status -in $script:Terminal) { continue }
+        # Engine 1.9.0: validated as data before anything is used; a refused entry is never run.
+        $bad = $(if ($a -is [hashtable]) { Test-WdaAdditionalSpec $a } else { 'it is not a configuration entry' })
+        if ($bad) {
+            $e.failureClass = 'Integrity'
+            Set-WdaPackage $e 'Failed' "Refused: $bad; nothing was downloaded or run."
+            continue
+        }
         if ($a.execution -ne 'automatic') {
             $where = $(if ($a.downloadUrl) { "official download $($a.downloadUrl)" } else { 'the publisher' })
             $hash = $(if ($a.sha256) { "; verify SHA-256 $($a.sha256)" } else { '' })
@@ -32485,7 +33616,10 @@ function Invoke-WdaQueueCore {
             }
             # Engine 1.8.0: the runtime clock starts with the first package actually processed; waiting for the lock does not count.
             Start-WdaRuntime $Config $State 'waiting'
+            $lockFrom = Get-WdaNow
             $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)
+            $lockWait = ((Get-WdaNow) - $lockFrom).TotalSeconds
+            if ($lockWait -ge 5) { Add-WdaEvent $e ("Waited {0:N0} s for the installation lock (another installation was running)" -f $lockWait) }
             if (-not $lock) {
                 Save-WdaState $State $Paths
                 Write-WdaLog 'Another installation holds the install lock; trying again later.' 'WARN'
@@ -32588,7 +33722,9 @@ function Invoke-WdaQueueCore {
                 }
                 Write-WdaLog ("  installing {0} ({1}:{2}) attempt {3}/{4}{5}" -f $p.name, $p.source, $p.packageIdentifier, $e.attempts, $policy.maxAttempts, $(if ($staged) { ' with its verified download (winget install)' } else { '' }))
                 $instStart = Get-WdaNow
+                Add-WdaEvent $e "WinGet installation started$(if ($staged) { ' with the verified download' } else { ' (WinGet downloads the installer itself and checks its hash)' })"
                 $r = Install-WdaPackage $p ([int] $Config.packageTimeoutMinutes) $log
+                Add-WdaEvent $e ("WinGet installation ended: {0} after {1:N0} s" -f $(if ($r.TimedOut) { 'time limit reached' } elseif ($null -ne $r.ExitCode) { "exit code $($r.ExitCode)" } else { 'no exit code' }), [Math]::Max(0.0, ((Get-WdaNow) - $instStart).TotalSeconds))
                 # Engine 1.8.0 (timing): seconds spent in winget install, over all attempts.
                 $e.installSeconds = [Math]::Round([double] $e['installSeconds'] + [Math]::Max(0.0, ((Get-WdaNow) - $instStart).TotalSeconds), 1)
                 if (-not $e['installStartedUtc']) { $e.installStartedUtc = $instStart.ToString('o') }
@@ -33726,7 +34862,7 @@ exit 1
 		<File path="C:\\Windows\\Setup\\Scripts\\Applications\\applications-config.json">
 {
   "schemaVersion": 1,
-  "engineVersion": "1.8.0",
+  "engineVersion": "1.9.0",
   "dataRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder",
   "taskPath": "\\\\WindowsDeploymentBuilder\\\\",
   "taskName": "Applications",
@@ -33783,6 +34919,7 @@ exit 1
       "packageIdentifier": "Google.Chrome",
       "source": "winget",
       "displayName": "Google Chrome",
+      "publisher": "Google LLC",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -33795,6 +34932,7 @@ exit 1
       "packageIdentifier": "7zip.7zip",
       "source": "winget",
       "displayName": "7-Zip",
+      "publisher": "Igor Pavlov",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -33807,6 +34945,7 @@ exit 1
       "packageIdentifier": "VideoLAN.VLC",
       "source": "winget",
       "displayName": "VLC media player",
+      "publisher": "VideoLAN",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -33819,6 +34958,7 @@ exit 1
       "packageIdentifier": "Notepad++.Notepad++",
       "source": "winget",
       "displayName": "Notepad++",
+      "publisher": "Notepad++ Team",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -33831,6 +34971,7 @@ exit 1
       "packageIdentifier": "Bitwarden.Bitwarden",
       "source": "winget",
       "displayName": "Bitwarden",
+      "publisher": "Bitwarden Inc.",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -33847,6 +34988,7 @@ exit 1
       "packageIdentifier": "SumatraPDF.SumatraPDF",
       "source": "winget",
       "displayName": "SumatraPDF",
+      "publisher": "Krzysztof Kowalczyk",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -33866,6 +35008,7 @@ exit 1
       "packageIdentifier": "DuongDieuPhap.ImageGlass",
       "source": "winget",
       "displayName": "ImageGlass",
+      "publisher": "Duong Dieu Phap",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -33882,6 +35025,7 @@ exit 1
       "packageIdentifier": "Microsoft.VCRedist.2015+.x64",
       "source": "winget",
       "displayName": "Visual C++ Redistributable 2015-2026 (x64)",
+      "publisher": "Microsoft Corporation",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -33903,6 +35047,7 @@ exit 1
       "packageIdentifier": "Microsoft.VCRedist.2015+.x86",
       "source": "winget",
       "displayName": "Visual C++ Redistributable 2015-2026 (x86)",
+      "publisher": "Microsoft Corporation",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -34264,6 +35409,9 @@ function Get-WddPaths {
     $reports = Join-Path $DataRoot 'reports'
     @{
         Root          = $DataRoot
+        # Application engine 1.9.0: the installation audit the engine writes (read through Get-WddApplicationAudit).
+        AppAudit      = Join-Path $DataRoot 'Applications\\audit.json'
+        AppAuditText  = Join-Path $DataRoot 'Applications\\audit.txt'
         Package       = Join-Path $DataRoot 'Package'
         Deployment    = $deployment
         Logs          = Join-Path $deployment 'logs'
@@ -34494,6 +35642,205 @@ function Get-WddTextHash {
     $text = $encoding.GetString($bytes, $start, $bytes.Length - $start)
     $text = $text.Replace("\`r\`n", "\`n").Replace("\`r", "\`n").Trim()
     Get-WddSha256 ((New-Object System.Text.UTF8Encoding($false)).GetBytes($text))
+}
+
+# ------------------------------------------------------------------------------------------------
+# Application engine 1.9.0: the installation audit, read for the progress window and the deployment
+# monitor (one reader, so both show the same). Only known fields are taken over, every text is
+# cleaned again and bounded, and nothing else from the file reaches a viewer.
+# ------------------------------------------------------------------------------------------------
+
+function Protect-WddAuditText {
+    param($Text, [int] $Max = 300)
+    if ($null -eq $Text) { return '' }
+    $t = ([string] $Text) -replace '[\\x00-\\x1F\\x7F]', ' '
+    $t = $t -replace '(?i)\\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey)\\b(\\s*[:=]\\s*)\\S+', '$1$2[hidden]'
+    $t = $t -replace '(?i)(https?://)[^/\\s@]+@', '$1'
+    $t = $t -replace '\\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\\b', '[product key hidden]'
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
+    return $t
+}
+
+&lt;# The audit with allowlisted fields only, or $null when the application engine has written none yet. #&gt;
+function Get-WddApplicationAudit {
+    param([hashtable] $Paths, [int] $MaxPackages = 600)
+    $doc = $null
+    try { $doc = Read-WddJson $Paths.AppAudit } catch { return $null }
+    if ($doc -isnot [hashtable] -or [string] $doc['format'] -ne 'windows-deployment-builder/application-audit' -or [int] $doc['schemaVersion'] -ne 1) { return $null }
+    $txt = { param($v, [int] $m = 300) Protect-WddAuditText $v $m }
+    $sha = { param($v) if ([string] $v -match '^[0-9A-F]{64}$') { [string] $v } else { '' } }
+    $num = { param($v) if ($null -ne $v -and "$v" -match '^-?\\d+(\\.\\d+)?$') { [double] $v } else { $null } }
+    $url = { param($v) $u = [string] $v; if ($u -match '^(?i)https?://[^\\s"&lt;&gt;@]+$' -and $u.Length -le 500) { $u } else { '' } }
+    $map = { param($v) if ($v -is [hashtable]) { $v } else { @{} } }
+    $packages = @(@($doc['packages']) | Where-Object { $_ -is [hashtable] } | Select-Object -First $MaxPackages | ForEach-Object {
+        $p = $_; $d = &amp; $map $p['download']; $pl = &amp; $map $p['planned']; $in = &amp; $map $p['install']; $sg = $d['signature']
+        [ordered]@{
+            key = &amp; $txt $p['key'] 160; name = &amp; $txt $p['name'] 120; publisher = &amp; $txt $p['publisher'] 120
+            packageIdentifier = &amp; $txt $p['packageIdentifier'] 130; source = &amp; $txt $p['source'] 20
+            planned = [ordered]@{ version = &amp; $txt $pl['version'] 64; scope = &amp; $txt $pl['scope'] 10; method = &amp; $txt $pl['method'] 20 }
+            status = &amp; $txt $p['status'] 40; phase = &amp; $txt $p['phase'] 60; verification = &amp; $txt $p['verification'] 40
+            resolvedVersion = &amp; $txt $p['resolvedVersion'] 64; installMethod = &amp; $txt $p['installMethod'] 20
+            attempts = [int] (&amp; $num $p['attempts']); exitCode = &amp; $txt $p['exitCode'] 20; message = &amp; $txt $p['message'] 400; waitingReason = &amp; $txt $p['waitingReason'] 200
+            download = [ordered]@{
+                status = &amp; $txt $d['status'] 30; recorded = [bool] $d['recorded']; installerUrl = &amp; $url $d['installerUrl']; fileName = &amp; $txt $d['fileName'] 160; cacheFile = &amp; $txt $d['cacheFile'] 160
+                bytes = &amp; $num $d['bytes']; expectedSha256 = &amp; $sha $d['expectedSha256']; actualSha256 = &amp; $sha $d['actualSha256']; hashStatus = &amp; $txt $d['hashStatus'] 20
+                signature = $(if ($sg -is [hashtable]) { [ordered]@{ status = &amp; $txt $sg['status'] 30; signer = &amp; $txt $sg['signer'] 120 } } else { $null })
+                startedUtc = &amp; $txt $d['startedUtc'] 40; endedUtc = &amp; $txt $d['endedUtc'] 40; seconds = &amp; $num $d['seconds']
+            }
+            install = [ordered]@{ startedUtc = &amp; $txt $in['startedUtc'] 40; endedUtc = &amp; $txt $in['endedUtc'] 40; seconds = &amp; $num $in['seconds'] }
+            events = @(@($p['events']) | Where-Object { $_ -is [hashtable] } | Select-Object -Last 60 | ForEach-Object { [ordered]@{ atUtc = &amp; $txt $_['atUtc'] 40; text = &amp; $txt $_['text'] 300 } })
+        }
+    })
+    $s = &amp; $map $doc['summary']; $e = &amp; $map $doc['engine']; $v = $e['verification']
+    [ordered]@{
+        format = 'windows-deployment-builder/application-audit'; schemaVersion = 1; generatedUtc = &amp; $txt $doc['generatedUtc'] 40
+        engine = [ordered]@{ version = &amp; $txt $e['version'] 20; verification = $(if ($v -is [hashtable]) { [ordered]@{ status = &amp; $txt $v['status'] 30; message = &amp; $txt $v['message'] 400; releaseTag = &amp; $txt $v['releaseTag'] 60; keyFingerprint = &amp; $txt $v['keyFingerprint'] 80 } } else { $null }) }
+        summary = [ordered]@{ total = [int] (&amp; $num $s['total']); installedAndVerified = [int] (&amp; $num $s['installedAndVerified']); installing = [int] (&amp; $num $s['installing']); failed = [int] (&amp; $num $s['failed'])
+                              attention = [int] (&amp; $num $s['attention']); notAttempted = [int] (&amp; $num $s['notAttempted']); skipped = [int] (&amp; $num $s['skipped']); waiting = [int] (&amp; $num $s['waiting']); current = &amp; $txt $s['current'] 120 }
+        packages = $packages
+        notes = @(@($doc['notes']) | Select-Object -First 5 | ForEach-Object { &amp; $txt $_ 400 })
+    }
+}
+
+&lt;# The engine's audit.txt, every line cleaned again (at most 5 MB), or $null when there is none yet. #&gt;
+function Get-WddApplicationAuditText {
+    param([hashtable] $Paths)
+    if (-not (Test-Path -LiteralPath $Paths.AppAuditText -PathType Leaf)) { return $null }
+    if ((Get-Item -LiteralPath $Paths.AppAuditText).Length -gt 5MB) { return $null }
+    try { $lines = [System.IO.File]::ReadAllLines($Paths.AppAuditText, [System.Text.Encoding]::UTF8) } catch { return $null }
+    return (@($lines | ForEach-Object { Protect-WddAuditText $_ 600 }) -join "\`r\`n") + "\`r\`n"
+}
+
+# ------------------------------------------------------------------------------------------------
+# Application engine 1.9.0: the signed engine release (docs/deployment-transparency/README.md).
+# Before the application engine starts (first launch, relaunch, recovery), the release manifest's
+# signature is checked with Windows' own ssh-keygen.exe (Microsoft-signed, not taken from this
+# package) and every engine file against the signed SHA-256 digests. An engine that fails is never
+# run, and there is no bypass. The public key is the one this package carries: the check detects an
+# engine that was changed, damaged, replaced by another release or signed with another key; a
+# package replaced as a whole is detected by checking the published key independently (VERIFY.txt).
+# ------------------------------------------------------------------------------------------------
+
+$script:WddReleaseNamespace = 'wdb-engine-release'
+$script:WddReleasePrincipal = 'wdb-release'
+$script:WddReleaseHelp = 'Do not run this package. Download the deployment again from the website, or verify it as described in WindowsDeployment\\release\\VERIFY.txt.'
+
+&lt;# Windows' own OpenSSH ssh-keygen.exe when present and signed by Microsoft. System adapter. #&gt;
+function Get-WddSshKeygen {
+    $p = Join-Path $env:SystemRoot 'System32\\OpenSSH\\ssh-keygen.exe'
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ Path = $null; Reason = 'the Windows OpenSSH client (ssh-keygen.exe) is not installed. Add it under Settings &gt; System &gt; Optional features &gt; OpenSSH Client, then run the recovery tool' } }
+    try { $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction Stop } catch { return @{ Path = $null; Reason = "the signature of ssh-keygen.exe could not be read ($($_.Exception.Message))" } }
+    if ($s.Status -ne 'Valid' -or [string] $s.SignerCertificate.Subject -notmatch '(^|,\\s*)O=Microsoft Corporation(,|$)') { return @{ Path = $null; Reason = "ssh-keygen.exe is not signed by Microsoft (signature $($s.Status))" } }
+    return @{ Path = $p; Reason = '' }
+}
+
+&lt;#
+    ssh-keygen -Y verify on the exact bytes (sent to its standard input, no shell, no text conversion).
+    Returns @{ ExitCode; Output }. System adapter.
+#&gt;
+function Invoke-WddSignatureCheck {
+    param([string] $Tool, [string] $AllowedSigners, [string] $RevokedKeys, [string] $Signature, [byte[]] $Message)
+    foreach ($f in $AllowedSigners, $Signature, $RevokedKeys) { if ($f -and $f -match '["\\x00-\\x1F]') { return @{ ExitCode = $null; Output = 'unsafe path' } } }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Tool
+    $a = @('-Y', 'verify', '-f', "\`"$AllowedSigners\`"", '-I', $script:WddReleasePrincipal, '-n', $script:WddReleaseNamespace, '-s', "\`"$Signature\`"")
+    if ($RevokedKeys) { $a += @('-r', "\`"$RevokedKeys\`"") }
+    $psi.Arguments = $a -join ' '
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
+        $p.StandardInput.BaseStream.Write($Message, 0, $Message.Length)
+        $p.StandardInput.Close()
+        if (-not $p.WaitForExit(60000)) { try { $p.Kill() } catch { }; return @{ ExitCode = $null; Output = 'ssh-keygen did not finish within 60 seconds' } }
+        return @{ ExitCode = $p.ExitCode; Output = ("$($out.Result)\`n$($err.Result)").Trim() }
+    } finally { $p.Dispose() }
+}
+
+&lt;#
+    Verifies the signed application engine release of the package at $PackageRoot (the folder with
+    deployment-manifest.json). Returns @{ Ok; Status (Verified | NotPinned | Failed); Reason; Message;
+    Version; ReleaseTag; KeyFingerprint; AtUtc }. Reasons: MissingFiles, VerifierUnavailable,
+    ManifestReplaced, SignatureInvalid, UntrustedKey, VersionMismatch, EngineModified, InvalidPin.
+#&gt;
+function Test-WddEngineRelease {
+    param([string] $PackageRoot)
+    $r = @{ Ok = $false; Status = 'Failed'; Reason = ''; Message = ''; Version = ''; ReleaseTag = ''; KeyFingerprint = ''; AtUtc = (Get-WddNow).ToString('o') }
+    $fail = { param([string] $Reason, [string] $Text) $r.Reason = $Reason; $r.Message = "$Text $script:WddReleaseHelp"; $r }
+    try { $m = Read-WddManifest (Join-Path $PackageRoot 'deployment-manifest.json') } catch { return (&amp; $fail 'MissingFiles' "The deployment manifest could not be read: $($_.Exception.Message)") }
+    $pin = $m['engineRelease']
+    if ($pin -isnot [hashtable]) {
+        $r.Ok = $true; $r.Status = 'NotPinned'
+        $r.Message = 'This package was built before signed engine releases (application engine 1.9.0); there is no release to verify.'
+        return $r
+    }
+    $r.Version = [string] $pin['version']; $r.ReleaseTag = [string] $pin['releaseTag']; $r.KeyFingerprint = [string] $pin['keyFingerprint']
+    $files = $pin['files']
+    if ($r.Version -notmatch '^\\d+\\.\\d+\\.\\d+$' -or $r.ReleaseTag -cne "app-engine-$($r.Version)" -or $r.KeyFingerprint -notmatch '^SHA256:[A-Za-z0-9+/]{43}$' -or [string] $pin['manifestSha256'] -notmatch '^[0-9A-F]{64}$' -or
+        [string] $pin['component'] -ne 'application-engine' -or [string] $pin['principal'] -cne $script:WddReleasePrincipal -or [string] $pin['namespace'] -cne $script:WddReleaseNamespace -or $files -isnot [hashtable]) {
+        return (&amp; $fail 'InvalidPin' 'The package does not name a valid signed engine release.')
+    }
+    $path = @{}
+    foreach ($k in 'manifest', 'signature', 'allowedSigners', 'revokedKeys') {
+        $rel = [string] $files[$k]
+        if (-not $rel -and $k -eq 'revokedKeys') { $path[$k] = ''; continue }
+        if (-not (Test-WddRelativePath $rel) -or $rel -notmatch '^release[\\\\/]') { return (&amp; $fail 'InvalidPin' "The package names an invalid release file ($k).") }
+        $path[$k] = Join-Path $PackageRoot ($rel -replace '/', '\\')
+        if (-not (Test-Path -LiteralPath $path[$k] -PathType Leaf)) { return (&amp; $fail 'MissingFiles' "The release file $rel is missing, so the application engine cannot be verified.") }
+    }
+    # The release files are signed as ASCII with LF line ends and no surrounding whitespace. The copy
+    # extracted from the answer file has CRLF line ends (XmlDocument keeps them): only line ends are
+    # canonicalised back, so exactly the signed bytes are checked (any other change fails).
+    $canon = { param([string] $Path) ([System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::ASCII)).Replace("\`r\`n", "\`n").Replace("\`r", "\`n").Trim() }
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes((&amp; $canon $path.manifest))
+    if ((Get-WddSha256 $bytes) -ne [string] $pin['manifestSha256']) { return (&amp; $fail 'ManifestReplaced' 'The release manifest is not the one this package was built with.') }
+    $tool = Get-WddSshKeygen
+    if (-not $tool.Path) { return (&amp; $fail 'VerifierUnavailable' "The application engine cannot be verified: $($tool.Reason).") }
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('wdb-engine-verify-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $work -Force | Out-Null
+        $copy = @{}
+        foreach ($k in 'signature', 'allowedSigners', 'revokedKeys') {
+            if (-not $path[$k]) { $copy[$k] = ''; continue }
+            $copy[$k] = Join-Path $work "$k.txt"
+            [System.IO.File]::WriteAllText($copy[$k], (&amp; $canon $path[$k]) + "\`n", (New-Object System.Text.ASCIIEncoding))
+        }
+        $check = Invoke-WddSignatureCheck $tool.Path $copy.allowedSigners $copy.revokedKeys $copy.signature $bytes
+    } catch {
+        $check = @{ ExitCode = $null; Output = $_.Exception.Message }
+    } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    $good = [regex]::Match([string] $check.Output, '(?m)^Good "wdb-engine-release" signature for wdb-release with ED25519 key (SHA256:[A-Za-z0-9+/]{43})')
+    if ($check.ExitCode -ne 0 -or -not $good.Success) {
+        $why = (([string] $check.Output) -replace '[\\x00-\\x1F]', ' ').Trim()
+        if ($why.Length -gt 200) { $why = $why.Substring(0, 200) }
+        return (&amp; $fail 'SignatureInvalid' "The signature of the application engine release is not valid ($why).")
+    }
+    if ($good.Groups[1].Value -cne $r.KeyFingerprint) { return (&amp; $fail 'UntrustedKey' "The release was signed with key $($good.Groups[1].Value), not the WDB release key $($r.KeyFingerprint).") }
+    try { $rel = ConvertTo-WddHashtable ([System.Text.Encoding]::ASCII.GetString($bytes) | ConvertFrom-Json) } catch { return (&amp; $fail 'SignatureInvalid' 'The signed release manifest is not valid JSON.') }
+    if ($rel -isnot [hashtable] -or [string] $rel['format'] -ne 'windows-deployment-builder/engine-release' -or [int] $rel['formatVersion'] -ne 1 -or [string] $rel['component'] -ne 'application-engine' -or
+        [string] $rel['version'] -cne $r.Version -or [string] $rel['releaseTag'] -cne $r.ReleaseTag -or [int] $rel['configSchemaVersion'] -ne [int] $pin['configSchemaVersion'] -or
+        $rel['signer'] -isnot [hashtable] -or [string] $rel['signer']['keyFingerprint'] -cne $r.KeyFingerprint) {
+        return (&amp; $fail 'VersionMismatch' "The signed release is not application engine $($r.Version) ($($r.ReleaseTag)) as this package expects.")
+    }
+    $listed = @(@($rel['files']) | Where-Object { $_ -is [hashtable] })
+    if (-not @($listed | Where-Object { $_['name'] -eq 'ApplicationEngine.ps1' }).Count -or -not @($listed | Where-Object { $_['name'] -eq 'Install-ApplicationEngine.ps1' }).Count) { return (&amp; $fail 'VersionMismatch' 'The signed release does not list the application engine.') }
+    foreach ($f in $listed) {
+        $rp = [string] $f['packagePath']
+        if (-not (Test-WddRelativePath $rp) -or $rp -notmatch '^scripts/applications/[^/\\\\]+\\.ps1$' -or [string] $f['textSha256'] -notmatch '^[0-9A-F]{64}$') { return (&amp; $fail 'VersionMismatch' 'The signed release lists an invalid file.') }
+        $fp = Join-Path $PackageRoot ($rp -replace '/', '\\')
+        if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) { return (&amp; $fail 'MissingFiles' "The engine file $rp is missing.") }
+        if ((Get-WddTextHash $fp) -ne [string] $f['textSha256']) { return (&amp; $fail 'EngineModified' "The engine file $rp is not the signed one (its SHA-256 differs from release $($r.ReleaseTag)).") }
+    }
+    # The configuration must be the schema this engine release reads (the configuration is data only).
+    $cfgPath = Join-Path $PackageRoot 'scripts\\applications\\applications-config.json'
+    if (Test-Path -LiteralPath $cfgPath) {
+        try { $cfg = ConvertTo-WddHashtable (Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return (&amp; $fail 'VersionMismatch' 'The application configuration is not valid JSON.') }
+        if ($cfg -isnot [hashtable] -or [int] $cfg['schemaVersion'] -ne [int] $rel['configSchemaVersion']) { return (&amp; $fail 'VersionMismatch' "The application configuration is not schema $($rel['configSchemaVersion']), which engine $($r.Version) reads.") }
+    }
+    $r.Ok = $true; $r.Status = 'Verified'
+    $r.Message = "Application engine $($r.Version) verified: release $($r.ReleaseTag), $($listed.Count) file(s), signed by $script:WddReleasePrincipal with key $($r.KeyFingerprint)."
+    return $r
 }
 
 &lt;#
@@ -36119,6 +37466,22 @@ function Invoke-WddLaunchStage {
         return $rec
     }
     $installer = Join-Path $Paths.Package ($Stage.launcher -replace '/', '\\')
+    # Application engine 1.9.0: the engine starts only as the signed release this package pins.
+    # A failure is final for this launch path (no retry, no fallback); the reason is recorded.
+    if ($Stage.id -eq 'applications') {
+        $v = Test-WddEngineRelease $Paths.Package
+        $rec.engineVerification = @{ status = $v.Status; reason = $v.Reason; message = $v.Message; version = $v.Version; releaseTag = $v.ReleaseTag; keyFingerprint = $v.KeyFingerprint; atUtc = $v.AtUtc }
+        if (-not $v.Ok) {
+            $rec.launchResult = 'LaunchFailed'
+            $rec.attempts = [Math]::Max([int] $rec.attempts, $MaxAttempts)
+            $rec.message = "The application engine was not started: $($v.Message)"
+            Add-WddActivity $Paths "Applications: engine verification failed ($($v.Reason)); the engine was not run." 'error'
+            Write-WddLog "Stage $($Stage.id): $($rec.message)" 'ERROR'
+            Save-WddState $Paths $State
+            return $rec
+        }
+        Write-WddLog $v.Message
+    }
     $rec.attempts = [int] $rec.attempts + 1
     $rec.launchResult = 'Launching'
     $rec.launchedUtc = (Get-WddNow).ToString('o')
@@ -36982,6 +38345,13 @@ function Format-WddStatus {
         $what = $(if ($st.Contains('activity') -and $st.activity) { $st.activity } else { "$($st.status) $($st.detail)".Trim() })
         $l.Add(('{0,-22} {1,-16} {2}' -f $st.name, $c, $what))
         if ($st.id -eq 'applications') {
+            # Application engine 1.9.0: the plain summary first ("Installing applications - 80 of 160").
+            if ($st.Contains('counts') -and $st.counts.Contains('breakdown') -and $st.counts['breakdown'] -is [System.Collections.IDictionary] -and [int] $st.counts['breakdown']['total']) {
+                $hb = $st.counts['breakdown']
+                $open = [int] $hb['pending'] + [int] $hb['installing'] + [int] $hb['waitingDependency']
+                $pos = [Math]::Min([int] $hb['total'], [int] $hb['total'] - $open + $(if ([int] $hb['installing']) { 1 } else { 0 }))
+                $l.Add("  $(if ($st.current) { 'Installing applications' } else { 'Applications' }) - $pos of $([int] $hb['total']): current $(if ($st.current) { $st.current } else { '-' }); verified $([int] $hb['installed']), failed $([int] $hb['failed']), waiting $([int] $hb['pending'] + [int] $hb['waitingDependency'])")
+            }
             if ($st.current) { $l.Add("  installing now: $($st.current) (progress unavailable: WinGet does not report it)") }
             if ($null -ne $st.total -and [int] $st.total -gt 0) { $l.Add("  applications: $($st.done) of $($st.total) done, $([int] $st.total - [int] $st.done) remaining$(if ($st.Contains('counts') -and $st.counts.Contains('failed') -and [int] $st.counts.failed) { ", $($st.counts.failed) failed" })") }
             # Application engine 1.7.0: the groups add up to the number of applications.
@@ -37029,7 +38399,66 @@ function Format-WddStatus {
     if ($State -and $State.status -in 'StagingFailed', 'IntegrityFailed') { $l.Add("FAILED: $($State.message)"); $l.Add('') }
     if (Test-Path -LiteralPath $Paths.ReportText) { $l.Add("Report: $($Paths.ReportText)") }
     $l.Add("Logs  : $($Paths.Log)")
+    # Application engine 1.9.0: per-application details on request (D), the installation report path.
+    if ($script:WddShowDetails) { foreach ($x in @(Format-WddApplicationDetails $Paths)) { $l.Add($x) } }
+    if (Test-Path -LiteralPath $Paths.AppAuditText) { $l.Add("Installation report: $($Paths.AppAuditText)") }
     [pscustomobject]@{ Text = ($l -join "\`r\`n"); Done = [bool] ($State -and $State.status -in 'Completed', 'StagingFailed', 'IntegrityFailed') }
+}
+
+$script:WddShowDetails = $false
+
+&lt;# The applications that changed most recently, with their evidence and latest events (the full list is in the saved report). #&gt;
+function Format-WddApplicationDetails {
+    param([hashtable] $Paths, [int] $Count = 6)
+    $a = Get-WddApplicationAudit $Paths
+    $l = New-Object System.Collections.Generic.List[string]
+    $l.Add('')
+    $l.Add('APPLICATION DETAILS (D hides them; L saves the full report to the desktop)')
+    if (-not $a) { $l.Add('  The application engine has not written its installation report yet.'); return $l }
+    $v = $a.engine.verification
+    $l.Add("  Application engine $($a.engine.version)$(if ($v) { ": $($v.message)" })")
+    $latest = { param($p) $t = @($p.events | ForEach-Object { $_.atUtc }) | Sort-Object | Select-Object -Last 1; [string] $t }
+    $index = @{}; $i = 0; foreach ($p in @($a.packages)) { $i++; $index[$p.key] = $i }
+    foreach ($p in @($a.packages | Sort-Object { &amp; $latest $_ } -Descending | Select-Object -First $Count)) {
+        $d = $p.download
+        $l.Add("  [$($index[$p.key])/$($a.summary.total)] $($p.name) - $($p.phase)")
+        $l.Add("      $($p.source) $($p.packageIdentifier)$(if ($p.publisher) { ", $($p.publisher)" }); requested $($p.planned.version)$(if ($p.resolvedVersion) { ", resolved $($p.resolvedVersion)" })")
+        if ($d.recorded) {
+            $l.Add("      URL $(if ($d.installerUrl) { $d.installerUrl } else { 'not stated in the manifest' })")
+            $l.Add("      file $($d.fileName); SHA-256 $($d.hashStatus) $($d.actualSha256)$(if ($d.signature) { "; signature $($d.signature.status)" })")
+        }
+        foreach ($e in @($p.events | Select-Object -Last 4)) { $t = ConvertTo-WddDate $e.atUtc; $l.Add("      $(if ($t) { $t.ToLocalTime().ToString('HH:mm:ss') } else { '--:--:--' })  $($e.text)") }
+    }
+    return $l
+}
+
+&lt;# Copies the installation report (TXT and JSON) to the desktop. Returns what happened, in one line. #&gt;
+function Save-WddApplicationReport {
+    param([hashtable] $Paths)
+    $t = Get-WddApplicationAuditText $Paths
+    $a = Get-WddApplicationAudit $Paths
+    if (-not $t -or -not $a) { return 'The application engine has not written its installation report yet.' }
+    $desk = [Environment]::GetFolderPath('Desktop')
+    $name = "Installation report $((Get-Date).ToString('yyyy-MM-dd HHmmss'))"
+    try {
+        [System.IO.File]::WriteAllText((Join-Path $desk "$name.txt"), $t, (New-Object System.Text.UTF8Encoding $true))
+        [System.IO.File]::WriteAllText((Join-Path $desk "$name.json"), ($a | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding $false))
+        return "Saved to the desktop: $name.txt and $name.json"
+    } catch { return "The report could not be saved: $($_.Exception.Message)" }
+}
+
+&lt;# Waits for the next refresh; D toggles the details, L saves the report (an interactive console only). #&gt;
+function Wait-WddRefresh {
+    param([hashtable] $Paths, [int] $Seconds)
+    $until = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $until) {
+        $key = $null
+        try { if ([Console]::KeyAvailable) { $key = [Console]::ReadKey($true).Key } } catch { Start-Sleep -Seconds ([Math]::Max(1, [int] ($until - (Get-Date)).TotalSeconds)); return '' }
+        if ($key -eq [ConsoleKey]::D) { $script:WddShowDetails = -not $script:WddShowDetails; return '' }
+        if ($key -eq [ConsoleKey]::L) { return (Save-WddApplicationReport $Paths) }
+        Start-Sleep -Milliseconds 250
+    }
+    return ''
 }
 
 &lt;# Phase 9: the technician report, once it has been written for the finished deployment. #&gt;
@@ -37076,6 +38505,7 @@ if ($script:ShowMain) {
         if (-not $window) { Write-Output 'The deployment progress window is already open.'; exit 0 }
         try { $Host.UI.RawUI.WindowTitle = 'Deployment Progress - Windows Deployment Builder' } catch { }
     }
+    $saved = ''
     try {
         do {
             $state = (Read-WddDeploymentState $paths).State
@@ -37084,8 +38514,9 @@ if ($script:ShowMain) {
             Write-Output $out.Text
             if (-not $script:ShowArgs.Watch -or $out.Done) { break }
             Write-Output ''
-            Write-Output "Refreshing every $($script:ShowArgs.Interval) s ($((Get-Date).ToString('HH:mm:ss'))). You can close this window; the deployment continues."
-            Start-Sleep -Seconds $script:ShowArgs.Interval
+            if ($saved) { Write-Output $saved; $saved = '' }
+            Write-Output "Refreshing every $($script:ShowArgs.Interval) s ($((Get-Date).ToString('HH:mm:ss'))). D: $(if ($script:WddShowDetails) { 'hide' } else { 'show' }) application details. L: save the detailed log to the desktop. You can close this window; the deployment continues."
+            $saved = Wait-WddRefresh $paths $script:ShowArgs.Interval
         } while ($true)
         if ($script:ShowArgs.Watch -and $state -and $state.status -eq 'Completed') {
             # Verification runs right after completion: wait for its report (at most 5 minutes), open it once.
@@ -37628,6 +39059,10 @@ function New-WddReport {
         recoveryCommands   = $(if ($hasTool) { $recoveryCommands } else { $null })
         restoration        = $restorationReport
     }
+    # Application engine 1.9.0: the verification of the signed engine release and the installation audit.
+    $ev = $(if ($State.ContainsKey('stages') -and $State.stages['applications'] -is [hashtable] -and $State.stages.applications['engineVerification'] -is [hashtable]) { $State.stages.applications.engineVerification } else { $null })
+    if ($ev) { $report.engineVerification = [ordered]@{ status = [string] $ev['status']; reason = [string] $ev['reason']; message = [string] $ev['message']; releaseTag = [string] $ev['releaseTag']; keyFingerprint = [string] $ev['keyFingerprint'] } }
+    if (Test-Path -LiteralPath $Paths.AppAuditText) { $report.logs['installationReport'] = $Paths.AppAuditText; $report.logs['installationReportJson'] = $Paths.AppAudit }
     if ($officeReport) { $report.office = $officeReport; $report.logs['office'] = (Join-Path $Paths.Root 'Office\\logs\\engine.log') }
     if ($activationReport) { $report.activation = $activationReport; $report.logs['activation'] = $activationReport.log }
     if ($overrides.power) { $report.power = $overrides.power }
@@ -37682,6 +39117,8 @@ function Format-WddReport {
     if ($Report.applications) {
         $a = $Report.applications
         $l.Add("  Result: $($a.status) ($($a.state)). $($a.reason)")
+        if ($Report.Contains('engineVerification') -and $Report.engineVerification) { $l.Add("  Engine: $($Report.engineVerification.message)") }
+        if ($Report.logs.Contains('installationReport')) { $l.Add("  Installation report (URLs, SHA-256 values, timeline per application): $($Report.logs['installationReport'])") }
         $l.Add("  Restarts: $($a.reboots)")
         if ($a.Contains('verification') -and $a.verification) { $l.Add('  Confirmation: ' + (($a.verification.Keys | Where-Object { [int] $a.verification[$_] } | ForEach-Object { "$_ $($a.verification[$_])" }) -join ', ')) }
         foreach ($p in @($a.packages)) {
@@ -38773,6 +40210,27 @@ function Invoke-WddMonitorRequest {
             }
             return New-WddResponse 200 'application/json; charset=utf-8' ($model | ConvertTo-Json -Depth 8 -Compress)
         }
+        # Application engine 1.9.0: per-application details (fetched only while "Show details" is open)
+        # and the installation report as files. Same token as the status; allowlisted fields only.
+        { $_ -in '/api/applications', '/api/audit.json', '/api/audit.txt' } {
+            $auth = $(if ($Headers -and $Headers.ContainsKey('Authorization')) { [string] $Headers['Authorization'] } else { '' })
+            $given = $(if ($auth -match '^Bearer\\s+(\\S+)$') { $Matches[1] } else { '' })
+            if (-not (Test-WddMonitorToken $given ([string] $Context.Token))) {
+                return New-WddResponse 401 'application/json; charset=utf-8' '{"error":"unauthorized"}' @{ 'WWW-Authenticate' = 'Bearer realm="deployment-monitor"' }
+            }
+            $audit = Get-WddApplicationAudit $Context.Paths
+            if (-not $audit) { return New-WddResponse 404 'application/json; charset=utf-8' '{"error":"none","message":"The application engine has not written its installation report yet."}' }
+            $stamp = (Get-WddNow).ToString('yyyyMMdd-HHmmss')
+            switch ($p) {
+                '/api/applications' { return New-WddResponse 200 'application/json; charset=utf-8' ($audit | ConvertTo-Json -Depth 10 -Compress) }
+                '/api/audit.json' { return New-WddResponse 200 'application/json; charset=utf-8' ($audit | ConvertTo-Json -Depth 10) @{ 'Content-Disposition' = "attachment; filename=\`"installation-report-$stamp.json\`"" } }
+                '/api/audit.txt' {
+                    $t = Get-WddApplicationAuditText $Context.Paths
+                    if (-not $t) { return New-WddResponse 404 'text/plain; charset=utf-8' 'The installation report has not been written yet.' }
+                    return New-WddResponse 200 'text/plain; charset=utf-8' $t @{ 'Content-Disposition' = "attachment; filename=\`"installation-report-$stamp.txt\`"" }
+                }
+            }
+        }
     }
     return New-WddResponse 404 'text/plain; charset=utf-8' 'Not found.'
 }
@@ -38894,6 +40352,10 @@ $script:DashboardHtml = @'
   &lt;/section&gt;
   &lt;section class="card" aria-labelledby="wu-h"&gt;&lt;h2 id="wu-h"&gt;Windows Update&lt;/h2&gt;&lt;div id="wu"&gt;&lt;/div&gt;&lt;/section&gt;
   &lt;section class="card" aria-labelledby="apps-h"&gt;&lt;h2 id="apps-h"&gt;Applications&lt;/h2&gt;&lt;div id="apps"&gt;&lt;/div&gt;&lt;/section&gt;
+  &lt;section id="appDetailsCard" class="card wide" aria-labelledby="appd-h"&gt;&lt;h2 id="appd-h"&gt;Application details&lt;/h2&gt;
+    &lt;div class="row"&gt;&lt;button type="button" id="detailsBtn" aria-expanded="false" aria-controls="appDetails"&gt;Show details&lt;/button&gt;&lt;button type="button" id="saveTxt"&gt;Save detailed log (TXT)&lt;/button&gt;&lt;button type="button" id="saveJson"&gt;Save detailed log (JSON)&lt;/button&gt;&lt;span id="detailsNote" class="muted"&gt;&lt;/span&gt;&lt;/div&gt;
+    &lt;div id="appDetails" hidden&gt;&lt;/div&gt;
+  &lt;/section&gt;
   &lt;section class="card" aria-labelledby="drv-h"&gt;&lt;h2 id="drv-h"&gt;Drivers and devices&lt;/h2&gt;&lt;div id="drv"&gt;&lt;/div&gt;&lt;/section&gt;
   &lt;section id="officeCard" class="card" hidden aria-labelledby="off-h"&gt;&lt;h2 id="off-h"&gt;Microsoft Office&lt;/h2&gt;&lt;div id="off"&gt;&lt;/div&gt;&lt;/section&gt;
   &lt;section id="activationCard" class="card" hidden aria-labelledby="actv-h"&gt;&lt;h2 id="actv-h"&gt;Activation&lt;/h2&gt;&lt;div id="actv"&gt;&lt;/div&gt;&lt;/section&gt;
@@ -38935,6 +40397,18 @@ main { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(
 .activity time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .activity .warning { color: var(--wait); } .activity .error { color: var(--bad); }
 ul.plain { margin: 6px 0 0; padding-left: 18px; }
+button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; }
+button:hover { border-color: var(--act); }
+.muted { color: var(--muted); font-size: .9rem; }
+.headline { margin: 0 0 4px; font-weight: 600; }
+#appDetails { margin-top: 10px; }
+details.pkg { border-top: 1px solid var(--line); padding: 6px 0; }
+details.pkg summary { cursor: pointer; }
+details.pkg .kv { font-size: .92rem; }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: .85rem; overflow-wrap: anywhere; }
+ol.timeline { list-style: none; margin: 8px 0 0; padding: 0; font-size: .9rem; }
+ol.timeline li { display: grid; grid-template-columns: max-content 1fr; gap: 10px; padding: 2px 0; }
+ol.timeline time { color: var(--muted); font-variant-numeric: tabular-nums; }
 '@
 
 $script:DashboardJs = @'
@@ -38999,6 +40473,14 @@ $script:DashboardJs = @'
     var ap = $('apps'); clear(ap);
     if (s.applications) {
       var a = s.applications;
+      // Engine 1.9.0: the plain summary first ("Installing applications - 80 of 160").
+      var hb = a.breakdown;
+      if (hb &amp;&amp; hb.total) {
+        var open = (hb.pending || 0) + (hb.installing || 0) + (hb.waitingDependency || 0);
+        var pos = Math.min(hb.total, hb.total - open + (hb.installing ? 1 : 0));
+        ap.appendChild(el('p', 'headline', (a.current ? 'Installing applications - ' : 'Applications - ') + pos + ' of ' + hb.total));
+        kv(ap, [['Current application', a.current || ''], ['Status', a.current ? 'Installing' : ''], ['Verified', hb.installed], ['Failed', hb.failed], ['Waiting', (hb.pending || 0) + (hb.waitingDependency || 0)]]);
+      }
       if (a.current) { text(ap, 'Installing ' + a.current + (a.currentStartedUtc ? ' since ' + when(a.currentStartedUtc) : '') + ' - progress unavailable'); }
       text(ap, a.activity);
       var b = a.breakdown;
@@ -39073,6 +40555,68 @@ $script:DashboardJs = @'
     if (!(s.activity || []).length) { act.appendChild(el('li', null, 'No activity recorded yet.')); }
   }
 
+  // Engine 1.9.0: per-application details (loaded only while open) and the installation report as files.
+  var detailsOpen = false;
+  function authGet(path, onok, onerr) {
+    if (!token) { onerr('No access token.'); return; }
+    var x = new XMLHttpRequest();
+    x.open('GET', path, true);
+    x.setRequestHeader('Authorization', 'Bearer ' + token);
+    x.timeout = 20000;
+    x.onload = function () { if (x.status === 200) { onok(x); } else { onerr(x.status === 404 ? 'The application engine has not written its installation report yet.' : 'The monitor answered ' + x.status + '.'); } };
+    x.onerror = x.ontimeout = function () { onerr('The computer did not answer.'); };
+    x.send();
+  }
+  function mb(n) { return (n === null || n === undefined) ? '' : (n / 1048576).toFixed(1) + ' MB'; }
+  function secs(n) { return (n === null || n === undefined) ? '' : Math.round(n) + ' s'; }
+  function renderDetails(a) {
+    var box = $('appDetails');
+    var keep = {};
+    Array.prototype.forEach.call(box.querySelectorAll('details[open]'), function (d) { keep[d.getAttribute('data-key')] = true; });
+    clear(box);
+    var v = a.engine &amp;&amp; a.engine.verification;
+    text(box, 'Application engine ' + (a.engine ? a.engine.version : '?') + (v ? ' - ' + v.message : ' - release verification not recorded'), 'muted');
+    (a.packages || []).forEach(function (p, i) {
+      var d = el('details', 'pkg'); d.setAttribute('data-key', p.key); if (keep[p.key]) { d.open = true; }
+      d.appendChild(el('summary', null, (i + 1) + '. ' + p.name + ' - ' + p.phase));
+      var dl = p.download || {}; var sg = dl.signature;
+      kv(d, [['Publisher', p.publisher], ['Package', p.source + ' ' + p.packageIdentifier], ['Requested version', p.planned ? p.planned.version : ''], ['Resolved version', p.resolvedVersion],
+             ['Status', p.phase + (p.verification ? ' (verification: ' + p.verification + ')' : '')],
+             ['Installer URL', dl.recorded ? (dl.installerUrl || 'not stated in the manifest') : 'not recorded: WinGet downloads it during the installation and checks its hash'],
+             ['Downloaded file', dl.fileName], ['Cache file', dl.cacheFile], ['Size', mb(dl.bytes)], ['Expected SHA-256', dl.expectedSha256], ['Actual SHA-256', dl.actualSha256], ['Hash check', dl.hashStatus],
+             ['Publisher signature', sg ? sg.status + (sg.signer ? ' (' + sg.signer + ')' : '') : ''],
+             ['Installation method', p.installMethod === 'cache' ? 'winget install with the verified download' : (p.installMethod ? 'winget install (WinGet downloaded the installer)' : '')],
+             ['Download time', secs(dl.seconds)], ['Installation time', p.install ? secs(p.install.seconds) : ''], ['Waiting for', p.waitingReason],
+             ['Result', (p.exitCode ? 'code ' + p.exitCode + '. ' : '') + (p.message || '')], ['Attempts', p.attempts || '']]);
+      if (p.events &amp;&amp; p.events.length) {
+        var ol = el('ol', 'timeline');
+        p.events.forEach(function (e) { var li = el('li'); var t = new Date(e.atUtc); li.appendChild(el('time', null, isNaN(t.getTime()) ? '' : t.toLocaleTimeString())); li.appendChild(el('span', null, e.text)); ol.appendChild(li); });
+        d.appendChild(ol);
+      }
+      box.appendChild(d);
+    });
+  }
+  function loadDetails() { authGet('/api/applications', function (x) { try { renderDetails(JSON.parse(x.responseText)); $('detailsNote').textContent = ''; } catch (e) { $('detailsNote').textContent = 'The details could not be read.'; } }, function (m) { $('detailsNote').textContent = m; }); }
+  function save(path, fallback) {
+    authGet(path, function (x) {
+      var m = /filename="([^"]+)"/.exec(x.getResponseHeader('Content-Disposition') || '');
+      var url = URL.createObjectURL(new Blob([x.responseText], { type: x.getResponseHeader('Content-Type') || 'text/plain' }));
+      var a = document.createElement('a'); a.href = url; a.download = m ? m[1] : fallback; document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); a.parentNode.removeChild(a); }, 1000);
+    }, function (m) { $('detailsNote').textContent = m; });
+  }
+  function wire() {
+    $('detailsBtn').addEventListener('click', function () {
+      detailsOpen = !detailsOpen;
+      $('appDetails').hidden = !detailsOpen;
+      this.setAttribute('aria-expanded', String(detailsOpen));
+      this.textContent = detailsOpen ? 'Hide details' : 'Show details';
+      if (detailsOpen) { loadDetails(); }
+    });
+    $('saveTxt').addEventListener('click', function () { save('/api/audit.txt', 'installation-report.txt'); });
+    $('saveJson').addEventListener('click', function () { save('/api/audit.json', 'installation-report.json'); });
+  }
+
   function schedule() { if (timer) { clearTimeout(timer); } timer = setTimeout(poll, refresh * 1000); }
 
   function poll() {
@@ -39084,6 +40628,7 @@ $script:DashboardJs = @'
     xhr.onload = function () {
       if (xhr.status === 200) {
         try { lastOk = new Date(); $('lastContact').textContent = lastOk.toLocaleTimeString(); render(JSON.parse(xhr.responseText)); } catch (e) { badge('offline', 'The answer could not be read; trying again.'); }
+        if (detailsOpen) { loadDetails(); }
       } else if (xhr.status === 401) {
         try { sessionStorage.removeItem(KEY); } catch (e) { }
         token = ''; badge('attention', 'The access token was not accepted. Open the full address shown in the Deployment Progress window again.'); return;
@@ -39096,7 +40641,7 @@ $script:DashboardJs = @'
     };
     xhr.send();
   }
-  document.addEventListener('DOMContentLoaded', poll);
+  document.addEventListener('DOMContentLoaded', function () { wire(); poll(); });
 }());
 '@
 
@@ -39231,8 +40776,13 @@ $script:RecoveryArgs = @{ Action = $Action; Target = $Target; BackupPath = $Back
 . (Join-Path $PSScriptRoot '..\\bootstrap\\Initialize-Deployment.ps1')
 . (Join-Path $PSScriptRoot '..\\orchestrator\\Show-DeploymentStatus.ps1')
 # The application engine's own functions (Retry mode, lifecycle); present when the stage is part of the package.
+# Engine 1.9.0: loaded only after the signed release has been verified (an engine that fails is never loaded or run).
 $script:AppEngineScript = Join-Path $PSScriptRoot '..\\applications\\ApplicationEngine.ps1'
-if (Test-Path -LiteralPath $script:AppEngineScript) { . $script:AppEngineScript }
+$script:AppEngineVerification = $null
+if (Test-Path -LiteralPath $script:AppEngineScript) {
+    $script:AppEngineVerification = Test-WddEngineRelease ([System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\\..')))
+    if ($script:AppEngineVerification.Ok) { . $script:AppEngineScript }
+}
 # Phase 8: the driver engine's own functions (Retry, technician packages), when the stage is part of the package.
 $script:DriverEngineScript = Join-Path $PSScriptRoot '..\\drivers\\DriverEngine.ps1'
 if (Test-Path -LiteralPath $script:DriverEngineScript) { . $script:DriverEngineScript -Mode Library }
@@ -39473,8 +41023,14 @@ function Invoke-WdrRecovery {
         # Applications: the engine's own Retry logic decides what may run again.
         $appStage = Get-WddStage $Manifest 'applications'
         if ($appStage -and $appStage.enabled) {
-            $cfg = Get-WdrAppConfig $Paths
-            if (-not $cfg) { $notes += 'The application engine is not part of the staged package.' }
+            # Engine 1.9.0: the engine's code is used here only after its signed release verified (when this tool loaded).
+            $appVerified = Test-WddEngineRelease $Paths.Package
+            $cfg = $(if ($appVerified.Ok) { Get-WdrAppConfig $Paths } else { $null })
+            if (-not $appVerified.Ok) {
+                $refused += @{ operationId = 'stage:applications'; reason = "the application engine failed verification and is not run: $($appVerified.Message)" }
+                Add-WddActivity $Paths "Recovery ($Mode): engine verification failed ($($appVerified.Reason)); the application engine was not run." 'error'
+            }
+            elseif (-not $cfg) { $notes += 'The application engine is not part of the staged package.' }
             elseif ($Mode -ne 'Retry' -or $appOps.Count) {
                 # Phase 9: never silently move per-user installations into another administrator's profile.
                 $intended = Get-WdrDeploymentUser $Paths $state
@@ -39837,6 +41393,9 @@ function Invoke-WdrAction {
             $engine = Join-Path $Paths.Package 'scripts\\applications\\ApplicationEngine.ps1'
             $config = Join-Path $Paths.Package 'scripts\\applications\\applications-config.json'
             if (-not (Test-Path -LiteralPath $engine) -or -not (Test-Path -LiteralPath $config)) { return @{ Text = 'Application verification is not part of this deployment package (no application stage).'; Exit = 1 } }
+            # Engine 1.9.0: the engine runs (even read-only) only when its signed release verifies.
+            $v = Test-WddEngineRelease $Paths.Package
+            if (-not $v.Ok) { return @{ Text = "The application engine was not run: $($v.Message)"; Exit = 1 } }
             $out = Invoke-WdrAppVerifyTool $engine $config
             $what = switch ($out.Exit) {
                 0 { 'Every selected application was verified (evidence found on this computer).' }
@@ -43598,6 +45157,58 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 &lt;/body&gt;
 &lt;/html&gt;
 		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\wdb-engine-release.json">
+{
+  "format": "windows-deployment-builder/engine-release",
+  "formatVersion": 1,
+  "component": "application-engine",
+  "version": "1.9.0",
+  "releaseTag": "app-engine-1.9.0",
+  "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
+  "sourceCommit": "fe2cbd09140b2ff81a03dd5c81ebcd489c2c1f2f",
+  "configSchemaVersion": 1,
+  "createdUtc": "2026-12-01T05:59:37Z",
+  "signer": {
+    "principal": "wdb-release",
+    "namespace": "wdb-engine-release",
+    "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs"
+  },
+  "files": [
+    {
+      "name": "ApplicationEngine.ps1",
+      "packagePath": "scripts/applications/ApplicationEngine.ps1",
+      "size": 306392,
+      "sha256": "FD113E93AED912CA5F9B222B8B2141D0323AB2EFB82858B9FA24D44F618CAFDB",
+      "textSha256": "9C5F672416DB29B0CE1A58ED4AB777D598AC409F438AAD29C63AC55F024719C1"
+    },
+    {
+      "name": "WinGetBootstrap.ps1",
+      "packagePath": "scripts/applications/WinGetBootstrap.ps1",
+      "size": 12556,
+      "sha256": "CB63E91371AFFAE95F8999699D3E66F38AE2CF1AE77C555F521F65937A1CC4D4",
+      "textSha256": "9BA37DA96A3B1A077578BFA66D02865A194D35FA9CE1C1D979F2F2BC7D74BBFE"
+    },
+    {
+      "name": "Install-ApplicationEngine.ps1",
+      "packagePath": "scripts/applications/Install-ApplicationEngine.ps1",
+      "size": 9923,
+      "sha256": "B8908826C950E683B99697914FB94CBC7AAEC685D6E2E93DAB4DF93F6D1FADB6",
+      "textSha256": "5137FE95BFC939A9C11B4CCC65EFADE3B82ADBDF42F1EC5360925064DFFE99E4"
+    }
+  ]
+}
+		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\wdb-engine-release.json.sig">
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg64S6CDs0oGXLfVtw5PyPreI9bL
+YW/Z4D8sKOW2tFUbgAAAASd2RiLWVuZ2luZS1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABT
+AAAAC3NzaC1lZDI1NTE5AAAAQN3sFiPn1/atT0QPYh5OIPB3W+LcqI6jtFu0KTY0Pi6Agn
+A3lpWepopNEvW1tJHmfMcRR/LdqDJUJSAbI8obbwY=
+-----END SSH SIGNATURE-----
+		</File>
+		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\allowed_signers">
+wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOuEugg7NKBly31bcOT8j63iPWy2Fv2eA/LCjltrRVG4
+		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\config\\orchestration.json">
 {
   "schemaVersion": 1,
@@ -43701,15 +45312,36 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "B403A3572BAC2EE9",
+  "packageId": "8B21A97AD41CD3A8",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
     "orchestrator": "1.3.0",
     "windowsUpdateEngine": "2.2.0",
-    "applicationEngine": "1.8.0",
+    "applicationEngine": "1.9.0",
     "driverEngine": "1.0.0",
     "healthEngine": "1.2.0"
+  },
+  "engineRelease": {
+    "component": "application-engine",
+    "version": "1.9.0",
+    "releaseTag": "app-engine-1.9.0",
+    "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
+    "sourceCommit": "fe2cbd09140b2ff81a03dd5c81ebcd489c2c1f2f",
+    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/fe2cbd09140b2ff81a03dd5c81ebcd489c2c1f2f/src/engine/applications/scripts",
+    "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.9.0",
+    "configSchemaVersion": 1,
+    "principal": "wdb-release",
+    "namespace": "wdb-engine-release",
+    "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs",
+    "manifestSha256": "68A64496B38E4C11E93EEAE42F554C2B0236BB968EE69CAF2C0419079BFE257C",
+    "files": {
+      "manifest": "release/wdb-engine-release.json",
+      "signature": "release/wdb-engine-release.json.sig",
+      "allowedSigners": "release/allowed_signers",
+      "revokedKeys": ""
+    },
+    "required": true
   },
   "dataRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder",
   "packageFolder": "WindowsDeployment",
@@ -44212,9 +45844,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/common/DeploymentCommon.ps1",
       "role": "orchestrator",
-      "size": 79149,
-      "sha256": "1B8CBCB30A786419A7F5A2F1D7DFB88C806F6A74FD1B60A46DB57F459E23C15A",
-      "textSha256": "989DE74F6DE00E3D185B95A677A81AC71C7C2DA6019F27D7647317DB8870FF89",
+      "size": 96723,
+      "sha256": "4D6CBD670F8421CF824BCECCDA0C618477EB91AE0FB979AE0A333E13035396B8",
+      "textSha256": "8DBA4D921C9209EF17019E1651CAD8789EBDE0DB4130738D10E4730AA2823475",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentCommon.ps1"
     },
     {
@@ -44236,9 +45868,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/bootstrap/Initialize-Deployment.ps1",
       "role": "orchestrator",
-      "size": 28217,
-      "sha256": "3ED2210BEC2A9FA4BE7E3B6CDF51F40A9BF083C86EB83D117C2A6C7B856C4B60",
-      "textSha256": "C68B4F96DDFCFE62A57C36574355EA6AC4B609172D73548D6B3015D5ECB7CA9E",
+      "size": 29258,
+      "sha256": "659097F174761CFD729D7FF8481E5CC91CBA991570367897FC52011F317804AC",
+      "textSha256": "463434770D23A79E7CCE0D6A748516C3C757840D4B4ABE3388E4A20C1CBAF247",
       "embedded": "Deployment\\\\scripts\\\\bootstrap\\\\Initialize-Deployment.ps1"
     },
     {
@@ -44252,9 +45884,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/orchestrator/Show-DeploymentStatus.ps1",
       "role": "orchestrator",
-      "size": 17055,
-      "sha256": "EE7C7BB57199932A4599C4DC8F6FE460A74DC4F3BD0FB92803129FE3D9D4FEF9",
-      "textSha256": "AE7C1ABB4B6CCE0F01E3ECF12B4C8DB2786D21CADA9B0F7943B83DE230593E03",
+      "size": 22061,
+      "sha256": "797C48A72FE260E57E4664F63BB1C93FFFF28B925601ACAA0C3DAA9AA5108128",
+      "textSha256": "D9A4793C4D8412590D8FF40061351E93F1D9A0BE6A1FD45A90CD37F8E4B7DB73",
       "embedded": "Deployment\\\\scripts\\\\orchestrator\\\\Show-DeploymentStatus.ps1"
     },
     {
@@ -44268,9 +45900,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 67069,
-      "sha256": "9827A1820F716C228A3341F4A6CD51B2187D9EC183B6E45E6996438E35C7ED58",
-      "textSha256": "BD33F4BB6347CEF81DE1AB7DA15D885DBC7D2D9E9C528BE328011DDC30D716D9",
+      "size": 68162,
+      "sha256": "E2CA1E1FCA6B84DDFEA80B97D5D628B2ECBE7253D8A2B03BA172D5D4CB8150F6",
+      "textSha256": "F97280355C128802ACB9C425681768F359C5E00B880CB7F0CCF9328E905414DC",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -44292,17 +45924,17 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/monitor/DeploymentStatusServer.ps1",
       "role": "orchestrator",
-      "size": 55465,
-      "sha256": "657B346E851DECFD94EC2ED0C0F7EB041B9EB4827619C33A3040A650A04E5519",
-      "textSha256": "1D08A397CE00AAC262B527F92114CF64C20E4D4CE1A83659C86A583F1CC34248",
+      "size": 64274,
+      "sha256": "4E505FF693980A99347E89A3AFFF1E37C5265243A0687A263D5C0F6CA5DB3633",
+      "textSha256": "7FF0842E46C531F9B0597BA862C872DD2940C2767BB55D74EA86571875BF899E",
       "embedded": "Deployment\\\\scripts\\\\monitor\\\\DeploymentStatusServer.ps1"
     },
     {
       "path": "scripts/recovery/DeploymentRecovery.ps1",
       "role": "orchestrator",
-      "size": 71178,
-      "sha256": "9869B5BE806A7E8AF51309A957D8D86E1667B83B2A45711CC87B229ADC7601B2",
-      "textSha256": "C185A75DCD12E2F6AEB68BEBDC7ED823CC584588521E332891C497FCEB0B463F",
+      "size": 72393,
+      "sha256": "C89E9AFDC89A66079A5CB768B0911BF07B5A748344A2A77BBAA3AF7C5CE68D50",
+      "textSha256": "5134E229A754F3DD1C170AEB3ECA2904148566F6CE3C013CF16094DB19920F9B",
       "embedded": "Deployment\\\\scripts\\\\recovery\\\\DeploymentRecovery.ps1"
     },
     {
@@ -44388,9 +46020,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 281917,
-      "sha256": "F52FFEBC45A1E81F1C0C3C8C2DC8E7D68919513B9DC0913D8560A8C99F27B68D",
-      "textSha256": "B9C1DF0EE27630904F8F7B5246DA576EF43FFB5D6049A7D7E93C84133EB3D7A0",
+      "size": 306392,
+      "sha256": "FD113E93AED912CA5F9B222B8B2141D0323AB2EFB82858B9FA24D44F618CAFDB",
+      "textSha256": "9C5F672416DB29B0CE1A58ED4AB777D598AC409F438AAD29C63AC55F024719C1",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -44412,9 +46044,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "path": "scripts/applications/applications-config.json",
       "role": "configuration",
-      "size": 5536,
-      "sha256": "2630BFB60B2439CAABCB7A790FD0C48562F4435734005EE88794FE508E5E7496",
-      "textSha256": "80576B60C9978D842EBAEF59C6C770AAC1E92CDFF60679FD872091C4DCFC1C03",
+      "size": 5885,
+      "sha256": "DC9DC95C38D1E040CDCD9C1117CC3A020D0529618F6EB8BD3B34CFE49134EC89",
+      "textSha256": "D3E146240AF7CFADC21EEE0A11C3797E82CACFE8519FC4984A75594D4D66E81B",
       "embedded": "Applications\\\\applications-config.json"
     },
     {
@@ -44424,6 +46056,30 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
       "sha256": "97CA0B8B2C940880FCA585CEC926017B581ED9EFC4B6ECAEA4FBA97582D40183",
       "textSha256": "FA428A6385DB95AE7108EA6F6C62AF8F818716332C2D21D6408717582B7BDF26",
       "embedded": "Applications\\\\winget-packages.json"
+    },
+    {
+      "path": "release/wdb-engine-release.json",
+      "role": "release",
+      "size": 1514,
+      "sha256": "68A64496B38E4C11E93EEAE42F554C2B0236BB968EE69CAF2C0419079BFE257C",
+      "textSha256": "68A64496B38E4C11E93EEAE42F554C2B0236BB968EE69CAF2C0419079BFE257C",
+      "embedded": "Deployment\\\\release\\\\wdb-engine-release.json"
+    },
+    {
+      "path": "release/wdb-engine-release.json.sig",
+      "role": "release",
+      "size": 313,
+      "sha256": "72002E828FF2734B05B4B19FC373DEDF91F5C5C6EC25A54CBD41A33FA7A4D7C5",
+      "textSha256": "72002E828FF2734B05B4B19FC373DEDF91F5C5C6EC25A54CBD41A33FA7A4D7C5",
+      "embedded": "Deployment\\\\release\\\\wdb-engine-release.json.sig"
+    },
+    {
+      "path": "release/allowed_signers",
+      "role": "release",
+      "size": 124,
+      "sha256": "1E8C0D32FA10E765A32A744221A9F5C6AB56B99EB1194A866DE34BE775A0E71B",
+      "textSha256": "1E8C0D32FA10E765A32A744221A9F5C6AB56B99EB1194A866DE34BE775A0E71B",
+      "embedded": "Deployment\\\\release\\\\allowed_signers"
     },
     {
       "path": "config/orchestration.json",
