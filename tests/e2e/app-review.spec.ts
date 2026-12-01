@@ -102,15 +102,19 @@ test.describe('Quick Deployment: profile previews', () => {
     const all = await names(combined);
     // Revo Uninstaller is a default of Everyday / Home and of IT Technician: listed and installed once.
     expect(all.filter((n) => n === 'Revo Uninstaller')).toHaveLength(1);
+    // Everyday / Home selects TeraCopy and HWMonitor (revision 3); HWiNFO comes from IT Technician only.
+    expect(all.filter((n) => n === 'TeraCopy')).toHaveLength(1);
+    expect(all.filter((n) => n === 'HWMonitor')).toHaveLength(1);
+    expect(all).toContain('HWiNFO');
     expect(new Set(all).size).toBe(all.length);
-    // Core Essentials (9) + Everyday (5) + IT Technician (8) + Gamer (7), Revo counted once. Remote support is only recommended.
-    await expect(count).toHaveAttribute('data-count', String(9 + 5 + 8 + 7 - 1));
-    expect(all).toHaveLength(9 + 5 + 8 + 7 - 1);
+    // Core Essentials (9) + Everyday (7) + IT Technician (8) + Gamer (7), Revo counted once. Remote support is only recommended.
+    await expect(count).toHaveAttribute('data-count', String(9 + 7 + 8 + 7 - 1));
+    expect(all).toHaveLength(9 + 7 + 8 + 7 - 1);
     await expect(combined).not.toContainText('RustDesk');
     await expect(combined.locator('[data-key="winget:revouninstaller.revouninstaller"] label')).toHaveAttribute('title', /Everyday \/ Home, IT Technician \/ Network Engineer/);
     // Unticking a profile updates the combined view immediately.
     await card(page, 'gaming').locator('input').uncheck();
-    await expect(count).toHaveAttribute('data-count', String(9 + 5 + 8 - 1));
+    await expect(count).toHaveAttribute('data-count', String(9 + 7 + 8 - 1));
     await expect(combined).not.toContainText('Steam');
   });
 

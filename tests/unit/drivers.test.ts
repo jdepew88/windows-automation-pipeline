@@ -173,7 +173,7 @@ describe('deployment package integration', () => {
     expect(manifest.stages.find((s) => s.id === 'drivers')).toMatchObject({ enabled: false, status: 'NotPartOfDeployment' });
   });
 
-  it('a pinned bundle is described for the USB assistant (Setup-critical packages to $WinPEDriver$), never packed into the ZIP', () => {
+  it('a pinned bundle is described for the USB drive (Setup-critical packages to $WinPEDriver$), never packed into the ZIP', () => {
     const ref = importDriverBundleManifest(bundleManifest()).reference!;
     const p = profile((x) => (x.drivers.bundle = ref));
     const g = generateOk(p);
@@ -186,7 +186,11 @@ describe('deployment package integration', () => {
     });
     expect(pkg.manifest.media.drivers).toEqual(block);
     expect(readZip(pkg.zip).some((e) => /drivers-manifest|\.sys$|\.cat$|\$WinPEDriver/.test(e.path))).toBe(false);
-    expect(pkg.warnings.join(' ')).toMatch(/is not part of this ZIP: put it on the USB drive as WindowsDeployment\\drivers\\WDB-Drivers-/);
+    expect(pkg.warnings.join(' ')).toMatch(/is not part of this ZIP: after extracting the ZIP, copy it to the USB drive as WindowsDeployment\\drivers\\WDB-Drivers-/);
+    // INSTALLATION.txt names the Setup-critical package and where it goes.
+    const install = new TextDecoder().decode(readZip(pkg.zip).find((e) => e.path === 'WindowsDeployment/docs/INSTALLATION.txt')!.data);
+    expect(install).toContain('pkg-0000000000a3');
+    expect(install).toContain(`$WinPEDriver$\\${ref.folderName}\\`);
     expect(driversConfig(p).bundle).toEqual({ bundleId: ref.bundleId, folderName: ref.folderName, manifestSha256: ref.manifestSha256 });
     expect(g.xml).not.toContain('"media"');
   });

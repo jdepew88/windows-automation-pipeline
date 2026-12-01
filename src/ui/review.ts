@@ -489,10 +489,11 @@ export function renderReview(): ReviewHandle {
       clear(steps);
       const engines = [p.windowsUpdate.enabled && 'Windows updates', result.assets.some((a) => a.group === 'applications') && 'the selected applications'].filter(Boolean);
       const stepList: [string, string][] = [
-        ['Download the deployment package', `Extract it to the root of your Windows 11 installation USB drive (${result.fileName} next to setup.exe), or let the USB Preparation Assistant place and verify it (Deployment package › Prepare Installation USB).`],
+        ['Prepare your Windows installation USB', `Make the USB drive with Microsoft's Media Creation Tool, then extract the deployment ZIP to its root (${result.fileName} next to setup.exe). The five steps: Deployment package › Prepare Your Windows Installation USB.`],
         ['Boot from the installation media', 'Use Windows 11 installation media and start Setup.'],
         ['Choose the disk', 'Setup stops at disk selection: select, create and format the partition yourself.'],
         ...(engines.length ? [['After the first sign-in', `${engines.join(' and ')} install automatically. Logs and results are described in the README files under Deployment assets.`] as [string, string]] : []),
+        ['After installing', `Remove ${result.fileName} from the USB drive or keep the drive private: another computer started from it would be installed with the same settings, and the file can contain passwords.`],
         ['Optional: validate', 'Test the file with Windows System Image Manager (WSIM) or in a disposable VM first.'],
       ];
       stepList.forEach(([title, text], i) => steps.append(h('li', {}, h('span', { class: 'step-num' }, String(i + 1)), h('div', {}, h('strong', {}, title), h('span', {}, text)))));

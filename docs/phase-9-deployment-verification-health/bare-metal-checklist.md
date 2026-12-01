@@ -26,8 +26,9 @@ on real hardware, ideally on more than one computer model.
    - Optional for Phase 8: an offline driver bundle.
 3. Final Review: check the application list, the Additional Software entry, "Verification & handoff"
    and the driver line ("Windows Update goes first…"). Generate the ZIP.
-4. USB (Phase 7): run the USB Preparation Assistant on a USB stick you can erase. Check that it
-   lists the correct removable disk only. Create the media, then Verify.
+4. USB: make the drive with Microsoft's Media Creation Tool on a USB stick you can erase, then
+   extract the ZIP to its root (Deployment package › Prepare Your Windows Installation USB).
+   Optional: `powershell -ExecutionPolicy Bypass -File E:\WindowsDeployment\setup.ps1 -Verify`.
 
 ## Install
 

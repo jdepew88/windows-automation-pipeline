@@ -126,7 +126,10 @@ describe('owner-default answer file', () => {
     expect(du).toContain('/v "Hidden" /t REG_DWORD /d 1');
     expect(du).toContain('/v "TaskbarEndTask" /t REG_DWORD /d 1');
     expect(du).toContain('/v "Start_IrisRecommendations" /t REG_DWORD /d 0');
-    expect(du).not.toContain('Start_TrackDocs');
+    // 2026-11-30 owner defaults: recent files and "Recently added" hidden; no Insider policy.
+    expect(du).toContain('/v "Start_TrackDocs" /t REG_DWORD /d 0');
+    expect(sp).toContain('/v "HideRecentlyAddedApps" /t REG_DWORD /d 1');
+    expect(sp).not.toContain('AllowBuildPreview');
     expect(sp).toContain('BypassNRO');
   });
 
@@ -282,6 +285,7 @@ describe('variations', () => {
       p.security.uacLevel = 'windowsDefault';
       p.security.systemRestore = 'windowsDefault';
       p.security.disableInsiderBuilds = false;
+      Object.assign(p.start, { hideRecentFiles: false, hideRecentlyAddedApps: false });
       p.updates.mode = 'windowsDefault';
       p.updates.excludeDrivers = false;
       p.windowsUpdate.enabled = false;

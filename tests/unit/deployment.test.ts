@@ -320,11 +320,12 @@ describe('answer file integration (Phase 4 changes)', () => {
     for (const x of paths) expect(isSafeZipPath(`${PACKAGE_DIR}/${x}`), x).toBe(true);
   });
 
-  it('docs in the package explain disk selection, Rufus and the USB root', () => {
+  it('docs in the package explain the Media Creation Tool, the USB root and disk selection', () => {
     const install = packageFiles(withApps()).find((f) => f.path === 'docs/INSTALLATION.txt')!.content;
     expect(install).toMatch(/SELECT THE DISK YOURSELF/);
-    expect(install).toMatch(/Rufus/);
-    expect(install).toMatch(/ROOT of the USB drive/);
+    expect(install).toMatch(/Media Creation Tool/);
+    expect(install).toMatch(/directly\s+to\s+the\s+root\s+of\s+the\s+finished\s+Windows\s+USB\s+drive/);
+    expect(install).not.toMatch(/Rufus/);
     expect(readFileSync(new URL('../../src/engine/deployment/scripts/setup.ps1', import.meta.url), 'utf8')).toMatch(/refuses to run in Windows PE/);
   });
 });

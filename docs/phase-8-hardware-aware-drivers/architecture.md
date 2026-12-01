@@ -16,7 +16,7 @@ drivers-config.json (embedded in            |     candidate filter, then pnputil
   autounattend.xml, staged by Phase 4)  ----+  5 restart if needed; verify each device; reports\drivers.json, result.json
                                                 ApplicationEngine.ps1 starts after the driver stage (coordination.drivers)
 
-USB Preparation Assistant (Phase 7): bundle -> WindowsDeployment\drivers\<folder>, Setup-critical packages -> $WinPEDriver$\<folder>
+USB drive (copied by hand after extracting the ZIP): bundle -> WindowsDeployment\drivers\<folder>, Setup-critical packages -> $WinPEDriver$\<folder>
 hardware & driver tool (DriverEngine.ps1 -Mode Inspect / Export / Bundle) on an existing computer
 ```
 
@@ -29,7 +29,7 @@ hardware & driver tool (DriverEngine.ps1 -Mode Inspect / Export / Bundle) on an 
 | Configuration | `drivers-config.json` (`src/engine/drivers/index.ts › driversConfig`) | policy, timing, Windows Update coordination, pinned bundle, verified packages, approvals, identification data (`src/data/driver-sources.json`) |
 | Result contract | `src/engine/drivers/contract.ts`, `drivers-result.schema.json` | `reports\drivers.json` for Phase 9 |
 | Website | `src/features/drivers`, `src/ui/drivers.ts` | Hardware & Drivers page (Advanced), Quick Deployment summary line |
-| Media | `WdbMediaAssistant.ps1 -Drivers` | copies and verifies the bundle; `$WinPEDriver$` for Setup-critical packages |
+| Media | manifest `media › drivers`, `docs\INSTALLATION.txt` | where the bundle and the Setup-critical packages (`$WinPEDriver$`) go on the drive; the deployment verifies the bundle against its pinned SHA-256 (the Phase 7 assistant that copied it was retired on 2026-11-30) |
 
 ## No second orchestrator, no second update engine
 

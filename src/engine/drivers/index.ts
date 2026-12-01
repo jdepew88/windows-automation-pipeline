@@ -531,8 +531,9 @@ apart from the bundle you ask it to write, nothing on the computer is changed.
   .\\${DRIVER_ENGINE_FILE} -Mode ValidateBundle -Path <bundle folder> [-ExpectedSha256 <hash>]
 
 Attach the bundle's drivers-manifest.json under Hardware & Drivers: the deployment then accepts
-only that exact bundle. Storage controller drivers in it can be placed in $WinPEDriver$ on the
-USB drive by the USB Preparation Assistant, so Windows Setup can see the disk.
+only that exact bundle. Copy the bundle folder to the USB drive as WindowsDeployment\\drivers\\<folder>;
+storage controller drivers in it also go to $WinPEDriver$\\<folder> at the root of the USB drive, so
+Windows Setup can see the disk (the deployment's docs\\INSTALLATION.txt lists them).
 
 A bundle from one computer fits only computers with the same hardware. The deployment checks
 every package against the target computer's hardware IDs before using it.
@@ -564,12 +565,12 @@ export function driverToolBundle(): Uint8Array {
 }
 
 // ------------------------------------------------------------------------------------------------
-// Installation media (Phase 7 assistant)
+// Installation media (copied onto the USB drive by hand; see src/engine/usb.ts)
 // ------------------------------------------------------------------------------------------------
 
 /**
  * The manifest's media › drivers block: the pinned bundle the USB drive should carry and the
- * Setup-critical packages the assistant copies to $WinPEDriver$ (documented Windows Setup
+ * Setup-critical packages that belong in $WinPEDriver$ (documented Windows Setup
  * behaviour: Setup loads INF drivers found there and stages them into the installed Windows). Only
  * the packages this deployment pinned; nothing hardware-specific goes onto every customer's USB.
  */

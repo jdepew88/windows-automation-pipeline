@@ -12,7 +12,8 @@ import { CATALOG } from '../engine/applications/catalog';
 import { SETTINGS_BY_PATH } from '../features';
 import { BYPASSES, targetsWindows11 } from '../features/setup';
 import { NO_NETWORK_TITLE, NO_NETWORK_WARNING, networkReadiness, setConnection } from '../features/wifi';
-import { PROFILE_FILE_NAME } from '../engine/deployment';
+import { PACKAGE_DIR, PROFILE_FILE_NAME } from '../engine/deployment';
+import { USB_SECTION_TITLE } from '../engine/usb';
 import {
   DEVICE_LABEL,
   STEPS,
@@ -46,6 +47,7 @@ import { appLogo } from './app-icon';
 import { createApplicationsEditor, type ApplicationsEditor } from './app-selection';
 import { profilePreviewView, selectedAppsSummary } from './app-summary';
 import { currentPackage, downloadPackage } from './deployment';
+import { usbInstructionsBody } from './usb-instructions';
 import { clear, h, patchChildren, render as patch, uid } from './dom';
 import { icon, type IconName } from './icons';
 import type { Store } from './store';
@@ -1020,22 +1022,13 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
     return h(
       'section',
       { class: 'card review-sec instructions', 'data-testid': 'deployment-instructions' },
-      h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, icon('usb'), h('h3', {}, 'Deployment instructions'))),
-      h(
-        'ol',
-        { class: 'steps-list' },
-        h('li', {}, 'Create a Windows installation USB with Microsoft\'s official Media Creation Tool (or other official Microsoft installation media).'),
-        h('li', {}, 'Download this deployment package and extract the ZIP.'),
-        h('li', {}, `Copy ${answerFile}, the WindowsDeployment folder and ${PROFILE_FILE_NAME} to the root of the USB drive, next to the Windows Setup files.`),
-        h('li', {}, 'Boot the target computer from the USB drive.'),
-        h('li', {}, 'Let Windows Setup and the deployment run; the progress window and the deployment report show what happens.'),
-      ),
-      h('p', { class: 'desc' }, `Copy the files next to the existing ones: do not format the drive again, delete, rename or overwrite the Windows Setup files (setup.exe, sources, boot, efi). ${answerFile} is read by Windows Setup; ${PROFILE_FILE_NAME} is not an answer file: it is kept for later, so you can import it here, change a setting and generate the package again.`),
-      h('h4', {}, 'Before you start'),
+      h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, icon('usb'), h('h3', {}, USB_SECTION_TITLE))),
+      ...usbInstructionsBody({ answerFile, packageDir: PACKAGE_DIR, profileFile: PROFILE_FILE_NAME }),
+      h('h4', {}, 'Before you install'),
       h(
         'ul',
         { class: 'checklist', 'data-testid': 'deployment-checklist' },
-        ['The USB contains the right Windows image and edition', 'Disk preparation: the disk is chosen during Setup (all data on the chosen disk is replaced)', 'Local account name and password', 'Network: Ethernet plugged in, Wi-Fi details entered, or no network planned', 'Device type', 'Office and applications', 'Prevent sleep during deployment', 'Monitoring (this computer or the local network)', `Reusable profile (${PROFILE_FILE_NAME}) kept for the next deployment`].map((t) => h('li', {}, icon('check'), t)),
+        ["The USB drive was made with Microsoft's Media Creation Tool and has the WDB files at its root", 'Disk preparation: the disk is chosen during Setup (all data on the chosen disk is replaced)', 'Local account name and password', 'Network: Ethernet plugged in, Wi-Fi details entered, or no network planned', 'Device type', 'Office and applications', 'Prevent sleep during deployment', 'Monitoring (this computer or the local network)', `Reusable profile (${PROFILE_FILE_NAME}) kept for the next deployment`].map((t) => h('li', {}, icon('check'), t)),
       ),
     );
   }

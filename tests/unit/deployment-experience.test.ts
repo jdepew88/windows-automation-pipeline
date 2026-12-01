@@ -226,7 +226,7 @@ describe('factory defaults and personalization', () => {
     expect(du).toContain('/v "ShowRecent" /t REG_DWORD /d 0');
     expect(du).toContain('/v "ShowFrequent" /t REG_DWORD /d 0');
     expect(embedded(r.root).get('Specialize.ps1')).toContain('/v "HideRecentlyAddedApps" /t REG_DWORD /d 1');
-    const plain = embedded(ok(named()).root).get('DefaultUser.ps1')!;
+    const plain = embedded(ok(named((q) => Object.assign(q.start, { hideRecentFiles: false, hideRecentlyAddedApps: false }))).root).get('DefaultUser.ps1')!;
     expect(plain).not.toMatch(/Start_TrackDocs|ShowRecent|ShowFrequent/);
   });
 });

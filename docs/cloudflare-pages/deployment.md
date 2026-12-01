@@ -112,7 +112,7 @@ The site generates files; it never runs them.
 | Quick Deployment, Advanced settings, application catalog, profiles | Works | Browser |
 | `autounattend.xml` and the deployment ZIP | Works (built in the browser, downloaded) | Browser |
 | Installing Windows, running the provisioning | — | The target PC (Windows Setup runs the package) |
-| USB Preparation Assistant | Download only; the page says a local Windows tool prepares the drive and the website never sees a disk | Windows, PowerShell, a USB drive |
+| Prepare Your Windows Installation USB | Instructions only: a direct link to Microsoft's Media Creation Tool and five steps; the website never sees a disk | Microsoft's Media Creation Tool, a USB drive |
 | Hardware & driver tool, application inventory, settings backup | Download, and import of their JSON results | Windows, PowerShell on the source computer |
 | Health report | Sample preview, labelled "Sample data … this website cannot know the target computer" | Runs on the installed computer |
 | Application Manager | `/manager` browses the catalog. Without its local agent it says "a website cannot install software", offers the ZIP, and no action can start | Windows, PowerShell, WinGet (local agent) |

@@ -1,12 +1,13 @@
 import type { GenerateResult } from '../engine/pipeline';
 import type { Profile } from '../engine/schema/profile';
 import { DATA_ROOT, RECOVERY_KIT_FILE } from '../engine/windows-update';
-import { PACKAGE_DIR, PACKAGE_ROOT, RESUME_SCRIPT, STATUS_SCRIPT, buildDeploymentPackage, type DeploymentPackage } from '../engine/deployment';
-import { ASSISTANT_BUNDLE, ASSISTANT_SCRIPT, MICROSOFT_DOWNLOAD, WINDOWS_RELEASES, assistantBundle, mediaRequirements } from '../engine/media';
+import { PACKAGE_DIR, PACKAGE_ROOT, PROFILE_FILE_NAME, RESUME_SCRIPT, STATUS_SCRIPT, buildDeploymentPackage, type DeploymentPackage } from '../engine/deployment';
+import { USB_SECTION_TITLE } from '../engine/usb';
 import { settingsRestoreActive } from '../engine/migration/plan';
 import { driverMediaBlock } from '../engine/drivers';
 import { clear, download, h } from './dom';
 import { icon, type IconName } from './icons';
+import { usbInstructionsBody } from './usb-instructions';
 
 /** The standalone Windows Update recovery download (scripts/build-update-recovery-kit.ts). */
 const RECOVERY_KIT_URL = `downloads/${RECOVERY_KIT_FILE}`;
@@ -57,16 +58,10 @@ export function renderDeploymentPage(): DeploymentPageHandle {
   const xmlOnly = h('button', { type: 'button', class: 'btn wide', 'data-action': 'download-xml-only', onclick: () => resultRef?.ok && resultRef.xml && download(resultRef.fileName, resultRef.xml, 'application/xml') }, icon('fileCode'), h('span', { class: 'btn-label' }, 'Download autounattend.xml only'));
   const contents = h('ul', { class: 'pkg-tree', 'data-testid': 'package-contents' });
   const stages = h('ol', { class: 'pkg-stages', 'data-testid': 'package-stages' });
-  const usbAnswer = h('span', {});
-  const usbNeeds = h('p', { class: 'desc', 'data-testid': 'usb-requirements' });
+  const usbBody = h('div', { class: 'usb-body', 'data-testid': 'usb-instructions' });
+  let usbAnswerFile = '';
   const usbBackup = h('p', { class: 'desc', 'data-testid': 'usb-backup-note' });
   const usbDrivers = h('p', { class: 'desc', 'data-testid': 'usb-drivers-note' });
-  const assistantBtn = h(
-    'button',
-    { type: 'button', class: 'btn primary', 'data-action': 'download-usb-assistant', onclick: () => download(ASSISTANT_BUNDLE, assistantBundle(), 'application/zip') },
-    icon('download'),
-    h('span', { class: 'btn-stack' }, h('span', { class: 'btn-label' }, 'Download the USB Preparation Assistant'), h('span', { class: 'btn-sub' }, ASSISTANT_BUNDLE)),
-  );
 
   const el = h(
     'section',
@@ -106,20 +101,10 @@ export function renderDeploymentPage(): DeploymentPageHandle {
             ),
           ),
         ),
-        card('contents-card', head('Package contents', 'list', 'Every file, its size and its role. The manifest lists the SHA-256 of each one; setup.ps1 and the orchestrator check them before running anything.'), contents),
         card(
-          'usb-card',
-          head('Preparing the USB drive', 'usb'),
-          h(
-            'ol',
-            { class: 'howto' },
-            h('li', {}, h('strong', {}, 'Create Windows 11 installation media. '), 'Use Microsoft\'s Media Creation Tool ("USB flash drive"). With Rufus and an official ISO, turn off every "Customize Windows installation" option: Rufus otherwise adds its own answer file.'),
-            h('li', {}, h('strong', {}, 'Extract the ZIP to the root of the USB drive. '), 'In "Extract all", remove the suggested folder name and choose the drive itself. The answer file must sit next to setup.exe.'),
-            h('li', {}, h('strong', {}, 'Boot the target computer from the USB drive. '), 'Setup stops at "Where do you want to install Windows?". Select the disk yourself: nothing chooses, cleans or formats a disk for you.'),
-            h('li', {}, h('strong', {}, 'Sign in once. '), 'At the first sign-in the deployment starts by itself and opens a progress window. The computer restarts on its own when updates or applications need it.'),
-            h('li', {}, h('strong', {}, 'Read the report. '), '"Deployment report" appears on the desktop when everything has finished. Remove the answer file from the USB drive afterwards.'),
-          ),
-          h('pre', { class: 'usb-layout', 'aria-label': 'USB drive layout' }, 'USB drive\\\n├── boot\\  efi\\  sources\\  setup.exe   (Microsoft media)\n├── ', usbAnswer, '\n└── WindowsDeployment\\\n    ├── setup.cmd  setup.ps1  deployment-manifest.json  README.txt\n    ├── scripts\\   bootstrap  orchestrator  windows-update  applications  finalization\n    ├── profiles\\  config\\  docs\\'),
+          'contents-card',
+          head('Package contents', 'list', 'Every file, its size and its role. The manifest lists the SHA-256 of each one; setup.ps1 and the orchestrator check them before running anything.'),
+          contents,
           h(
             'p',
             { class: 'desc' },
@@ -133,38 +118,12 @@ export function renderDeploymentPage(): DeploymentPageHandle {
           h(
             'div',
             { class: 'card-head', id: 'usb-prep' },
-            h('div', { class: 'card-title' }, icon('usb'), h('h3', {}, 'Prepare Installation USB')),
-            h('p', { class: 'card-desc' }, 'A small local tool for Windows prepares and checks the drive from the package you downloaded. Drives are handled on your computer only: this website never sees or changes a disk.'),
+            h('div', { class: 'card-title' }, icon('usb'), h('h3', {}, USB_SECTION_TITLE)),
+            h('p', { class: 'card-desc' }, "Microsoft's Media Creation Tool makes the Windows installation USB drive. WDB only provides the deployment files you copy onto it: this website never creates, formats or changes a drive."),
           ),
-          h(
-            'ol',
-            { class: 'howto' },
-            h('li', {}, h('strong', {}, 'Download the deployment package and the assistant. '), 'Extract the assistant and start ', h('code', {}, 'Prepare-InstallationUSB.cmd'), '.'),
-            h(
-              'li',
-              {},
-              h('strong', {}, 'Choose how to prepare the drive. '),
-              h('span', { class: 'badge ok' }, 'Update'),
-              ' adds this deployment to an existing Windows USB (Media Creation Tool): nothing is erased and the Windows files stay as they are; an older deployment on the drive is kept in WDB-previous. ',
-              h('span', { class: 'badge warn' }, 'Create'),
-              ' ERASES the USB flash drive you pick and builds it from a Windows 11 ISO (',
-              h('a', { href: MICROSOFT_DOWNLOAD, target: '_blank', rel: 'noopener noreferrer' }, 'official Microsoft download'),
-              '). ',
-              h('span', { class: 'badge info' }, 'Inspect'),
-              ' only reads a drive or ISO.',
-            ),
-            h('li', {}, h('strong', {}, 'Check the drive it shows. '), 'Every drive is listed with its number, model, serial, size, bus and volumes. The drive of the running Windows, internal and external hard disks and Ventoy drives are never erased; erasing needs the confirmation code of that exact drive and administrator rights.'),
-            h('li', {}, h('strong', {}, 'Read the readiness report. '), '"Ready for installation" means files, Windows image, edition, boot files and every hash were verified. It does not mean the drive was booted on a computer.'),
-          ),
-          usbNeeds,
+          usbBody,
           usbBackup,
           usbDrivers,
-          h('div', { class: 'action-stack' }, assistantBtn),
-          h('pre', { class: 'mig-cmd usb-cmd', 'aria-label': 'Assistant commands' }, `.\\${ASSISTANT_SCRIPT} -Mode Discover
-.\\${ASSISTANT_SCRIPT} -Mode Plan -Workflow Update -Package windows-deployment-package.zip -Target E:
-.\\${ASSISTANT_SCRIPT} -Mode Apply -PlanPath <plan.json>
-.\\${ASSISTANT_SCRIPT} -Mode Verify -Target E: -Package windows-deployment-package.zip`),
-          h('p', { class: 'desc' }, `Windows release information in the assistant: Microsoft release-health data verified ${WINDOWS_RELEASES.verifiedUtc}; an image older than the latest update level is flagged, and Windows Update installs the rest after setup. Prefer extracting the ZIP by hand? The steps above still work.`),
         ),
       ),
       h(
@@ -172,6 +131,15 @@ export function renderDeploymentPage(): DeploymentPageHandle {
         { class: 'review-side' },
         card('actions-card', head('Download', 'archive', 'Built in this browser from the current configuration.'), h('div', { class: 'action-stack' }, downloadBtn, xmlOnly)),
         card('stages-card', head('Stage order', 'layers', 'What runs after installation, in which context.'), stages),
+        card(
+          'after-card',
+          head('After installing Windows', 'check'),
+          h(
+            'p',
+            { class: 'desc', 'data-testid': 'after-install' },
+            'At the first sign-in the deployment starts by itself and opens a progress window; "Deployment report" appears on the desktop when it has finished. Then remove the answer file from the USB drive, or keep the drive private: another computer started from it would be installed with the same settings, and the file can contain passwords.',
+          ),
+        ),
         card(
           'recovery-card',
           head('Manual recovery', 'terminal', 'On the installed computer, in an elevated PowerShell window.'),
@@ -200,18 +168,21 @@ export function renderDeploymentPage(): DeploymentPageHandle {
       profileRef = p;
       resultRef = result;
       pkg = null;
-      usbAnswer.textContent = `${p.output.answerFileName}          (this package)`;
-      const need = mediaRequirements(p);
-      usbNeeds.textContent = need.dismEditionId
-        ? `This deployment needs media with ${need.editionName} (EditionId ${need.dismEditionId}) for ${need.architectures.join('/')}; the assistant refuses media without it and never installs another edition instead.`
-        : `The edition is not fixed by a generic key (${need.editionMode}); the assistant checks the architecture (${need.architectures.join('/')}) and reports the editions on the media.`;
+      if (usbAnswerFile !== p.output.answerFileName) {
+        usbAnswerFile = p.output.answerFileName;
+        clear(usbBody);
+        usbBody.append(...usbInstructionsBody({ answerFile: usbAnswerFile, packageDir: PACKAGE_DIR, profileFile: PROFILE_FILE_NAME }));
+      }
+      // Advanced features whose files stay outside the ZIP: copied by hand after step 5.
+      usbBackup.hidden = !settingsRestoreActive(p);
       usbBackup.textContent = settingsRestoreActive(p)
-        ? `This deployment restores application settings: give the assistant the backup folder ${p.migration.backup!.folderName}. It is checked against the pinned SHA-256 and copied to WindowsDeployment\\backups\\${p.migration.backup!.folderName}. The drive then holds personal configuration data: keep it private.`
-        : 'No settings backup is needed for this deployment.';
+        ? `This deployment also restores application settings: after extracting the ZIP, copy the backup folder ${p.migration.backup!.folderName} to the USB drive as WindowsDeployment\\backups\\${p.migration.backup!.folderName}. The deployment accepts only that backup (checked against its pinned SHA-256). The drive then holds personal configuration data: keep it private.`
+        : '';
       const dm = driverMediaBlock(p);
+      usbDrivers.hidden = !dm;
       usbDrivers.textContent = dm
-        ? `This deployment uses the offline driver bundle ${dm.bundle.folderName}: give the assistant that folder (-Drivers). It is checked against the pinned SHA-256 and copied to WindowsDeployment\\drivers\\${dm.bundle.folderName}${dm.setupCritical ? `; ${dm.setupCritical.packages.length} storage driver(s) go to $WinPEDriver$\\${dm.bundle.folderName} so Windows Setup can see the disk (required)` : ''}.`
-        : 'No offline drivers are needed on the drive for this deployment.';
+        ? `This deployment also uses the offline driver bundle ${dm.bundle.folderName}: after extracting the ZIP, copy that folder to the USB drive as WindowsDeployment\\drivers\\${dm.bundle.folderName}. The deployment accepts only that bundle (checked against its pinned SHA-256).${dm.setupCritical ? ` Required for this computer: copy its ${dm.setupCritical.packages.length} storage driver package(s) also to $WinPEDriver$\\${dm.bundle.folderName} at the root of the drive, so Windows Setup can see the disk (WindowsDeployment\\docs\\INSTALLATION.txt lists them).` : ''}`
+        : '';
       const errors = result.issues.filter((i) => i.severity === 'error');
       clear(status);
       clear(contents);

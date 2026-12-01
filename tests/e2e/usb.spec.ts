@@ -1,7 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
 
-/** Phase 7: the Prepare Installation USB entry point (the drive work itself happens in the local assistant). */
+/**
+ * Prepare Your Windows Installation USB (2026-11-30): Microsoft's Media Creation Tool makes the
+ * drive; WDB only provides the deployment files. The former USB Preparation Assistant is gone.
+ */
 
 async function go(page: Page, target: string) {
   const link = page.locator(`.sidebar a.nav-item[data-target="${target}"]`);
@@ -24,29 +26,38 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/');
 });
 
-test('Prepare Installation USB: explains the local workflows, states the media requirements, offers the assistant', async ({ page }) => {
+test('Prepare Your Windows Installation USB: the official link, exactly five steps and the three WDB files', async ({ page }) => {
   await go(page, 'usb-prep');
   const card = page.locator('.usb-prep-card');
-  await expect(card).toContainText('this website never sees or changes a disk');
-  await expect(card).toContainText('ERASES the USB flash drive you pick');
-  await expect(card).toContainText('It does not mean the drive was booted');
-  await expect(page.getByTestId('usb-requirements')).toContainText('Windows 11 Pro (EditionId Professional) for amd64');
-  await expect(page.getByTestId('usb-backup-note')).toContainText('No settings backup is needed');
-  await expect(card.getByRole('link', { name: 'official Microsoft download' })).toHaveAttribute('href', 'https://www.microsoft.com/software-download/windows11');
-  // The existing manual route stays available.
+  await expect(card.locator('h3')).toHaveText('Prepare Your Windows Installation USB');
+  const link = card.getByRole('link', { name: "Download Microsoft's Windows 11 Media Creation Tool" });
+  await expect(link).toHaveAttribute('href', 'https://www.microsoft.com/software-download/windows11');
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(link).toHaveAttribute('rel', /noopener/);
+  const steps = card.getByTestId('usb-steps').locator('> li');
+  await expect(steps).toHaveCount(5);
+  await expect(steps.locator('strong')).toHaveText(['Download the installer.', 'Insert a USB drive.', 'Run the tool.', 'Select your USB drive.', 'Copy your WDB deployment.']);
+  await expect(card.getByTestId('usb-steps')).not.toContainText(/BIOS|UEFI|boot order|Boot from/i);
+  await expect(card.getByTestId('usb-layout')).toHaveText('USB Drive\\\n├── autounattend.xml\n├── WindowsDeployment\\\n└── Windows-Deployment-Builder.json');
+  await expect(card).toContainText('These are the three items WDB adds');
+  await expect(card).toContainText('Extract the ZIP, do not just copy it');
+  await expect(card.getByTestId('usb-existing')).toContainText('Extracting does not keep a backup');
+  await expect(card.getByTestId('usb-verify')).toContainText('Optional, for advanced users');
+  // Backup and driver notes appear only when the deployment needs them.
+  await expect(page.getByTestId('usb-backup-note')).toBeHidden();
+  await expect(page.getByTestId('usb-drivers-note')).toBeHidden();
+  // The package download stays where it was.
   await expect(page.locator('[data-action="download-package"]').first()).toBeVisible();
-  const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('[data-action="download-usb-assistant"]').click()]);
-  expect(dl.suggestedFilename()).toBe('usb-preparation-assistant.zip');
-  const zip = await readFile((await dl.path())!);
-  for (const name of ['WdbMediaAssistant.ps1', 'WdbMigration.ps1', 'Prepare-InstallationUSB.cmd', 'windows-releases.json', 'README-USB-Assistant.txt']) expect(zip.includes(Buffer.from(`usb-preparation-assistant/${name}`)), name).toBe(true);
-  // The edition shown follows the configuration.
-  await go(page, 'section-setup');
-  await page.locator('select[name="setup.editionId"]').selectOption('home');
-  await go(page, 'usb-prep');
-  await expect(page.getByTestId('usb-requirements')).toContainText('Windows 11 Home (EditionId Core)');
 });
 
-test('Prepare Installation USB: readable in light and dark themes without horizontal scrolling', async ({ page }, info) => {
+test('the obsolete USB Preparation Assistant is not offered anywhere', async ({ page }) => {
+  await go(page, 'usb-prep');
+  await expect(page.locator('[data-action="download-usb-assistant"]')).toHaveCount(0);
+  for (const gone of ['USB Preparation Assistant', 'Prepare-InstallationUSB', 'usb-preparation-assistant.zip', 'ERASES the USB flash drive']) await expect(page.locator('body')).not.toContainText(gone);
+  await expect(page.locator('.sidebar a.nav-item[data-target="usb-prep"]')).toContainText('Prepare Your Windows Installation USB');
+});
+
+test('Prepare Your Windows Installation USB: readable in light and dark themes without horizontal scrolling', async ({ page }, info) => {
   for (const theme of ['Light', 'Dark']) {
     await page.getByRole('button', { name: `${theme} appearance` }).click();
     await go(page, 'usb-prep');

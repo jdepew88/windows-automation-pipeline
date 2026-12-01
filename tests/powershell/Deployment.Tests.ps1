@@ -155,6 +155,90 @@ Test-Scenario 'invalid manifests are rejected' {
     }
 }
 
+Test-Scenario 'USB drive check (setup.ps1 -Verify): read-only, checks the answer file at the drive root, catches a ZIP extracted into a folder, never touches the Microsoft files' {
+    # A Windows USB drive as Microsoft's Media Creation Tool leaves it (simulated files), with the ZIP
+    # extracted to its root exactly as the instructions say. subst gives the folder a real drive root
+    # (no administrator rights; removed at the end).
+    $folder = Join-Path $script:Tmp 'usb-verify'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    Copy-Item -Path (Join-Path $usb '*') -Destination $folder -Recurse
+    foreach ($f in 'setup.exe', 'autorun.inf', 'bootmgr', 'sources\install.wim', 'sources\boot.wim', 'boot\bcd', 'efi\boot\bootx64.efi') {
+        $p = Join-Path $folder $f
+        New-Item -ItemType Directory -Path (Split-Path -Parent $p) -Force | Out-Null
+        [IO.File]::WriteAllBytes($p, [Text.Encoding]::ASCII.GetBytes("simulated Microsoft media: $f"))
+    }
+    $used = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1).ToUpperInvariant() })
+    $letter = @('W', 'V', 'U', 'T', 'S', 'R', 'Q', 'P', 'O', 'N', 'M') | Where-Object { $used -notcontains $_ } | Select-Object -First 1
+    Assert-True ([bool] $letter) 'a free drive letter for subst'
+    & subst.exe "$($letter):" $folder | Out-Null
+    try {
+        $drive = "$($letter):\"
+        Assert-True (Test-Path -LiteralPath (Join-Path $drive 'setup.exe')) 'simulated drive mapped'
+        $snapshot = {
+            param([string] $Root)
+            @(Get-ChildItem -LiteralPath $Root -Recurse -Force -File | Sort-Object FullName | ForEach-Object { '{0} {1} {2}' -f $_.FullName.Substring($Root.Length), $_.Length, (Get-WddRawHash $_.FullName) }) -join "`n"
+        }
+        $verify = {
+            param([string] $PackageDir)
+            $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PackageDir 'setup.ps1') -Verify 2>&1
+            @{ Exit = $LASTEXITCODE; Text = (@($out) -join "`n") }
+        }
+        $pkgDir = Join-Path $drive 'WindowsDeployment'
+        $before = & $snapshot $drive
+        $r = & $verify $pkgDir
+        Assert-Equal $r.Exit 0 "verified ($($r.Text))"
+        Assert-True ($r.Text -match 'Verified all \d+ file\(s\) against the manifest') 'package files checked'
+        Assert-True ($r.Text -match 'Verified autounattend\.xml next to the package folder') 'answer file checked'
+        Assert-True ($r.Text -notmatch 'were not found') 'Microsoft files present'
+        Assert-Equal (& $snapshot $drive) $before 'nothing on the drive was created, changed or removed'
+
+        # The answer file of another deployment (or an edited one) is refused, still without writing.
+        $answer = Join-Path $drive 'autounattend.xml'
+        $orig = [IO.File]::ReadAllBytes($answer)
+        [IO.File]::WriteAllBytes($answer, [byte[]] ($orig + [byte] 32))
+        $r = & $verify $pkgDir
+        Assert-Equal $r.Exit 6 'edited answer file'
+        Assert-True ($r.Text -match 'does NOT belong to this package') 'explained'
+
+        # The answer file missing at the root.
+        Remove-Item -LiteralPath $answer
+        $r = & $verify $pkgDir
+        Assert-Equal $r.Exit 6 'answer file missing'
+        Assert-True ($r.Text -match 'Answer file NOT found') 'explained'
+        [IO.File]::WriteAllBytes($answer, $orig)
+
+        # The ZIP extracted into a folder on the Windows drive (Explorer's suggested folder name): refused.
+        $nested = Join-Path $drive 'windows-deployment-package'
+        New-Item -ItemType Directory -Path $nested -Force | Out-Null
+        Copy-Item -Path (Join-Path $usb '*') -Destination $nested -Recurse
+        $r = & $verify (Join-Path $nested 'WindowsDeployment')
+        Assert-Equal $r.Exit 6 "extracted into a folder ($($r.Text))"
+        Assert-True ($r.Text -match 'not at the root of the Windows installation drive') 'explained'
+        Assert-True ($r.Text -match 'Windows-Deployment-Builder\.json up to') 'says what to move'
+        Remove-Item -LiteralPath $nested -Recurse -Force
+
+        # At a drive root without Microsoft's files: verified, with a note.
+        Rename-Item -LiteralPath (Join-Path $drive 'setup.exe') -NewName 'setup.exe.hidden'
+        $r = & $verify $pkgDir
+        Assert-Equal $r.Exit 0 'root without Windows files'
+        Assert-True ($r.Text -match 'Windows installation files \(setup\.exe, sources\) were not found') 'note about the missing Microsoft files'
+        Rename-Item -LiteralPath (Join-Path $drive 'setup.exe.hidden') -NewName 'setup.exe'
+    } finally {
+        & subst.exe "$($letter):" /d | Out-Null
+    }
+
+    # A copy in a folder that is not a Windows drive (a local disk, or the package staged by a manual
+    # setup.cmd run): the package files are checked, the answer file is not required.
+    $plain = Join-Path $script:Tmp 'usb-verify-plain\WindowsDeployment'
+    New-Item -ItemType Directory -Path $plain -Force | Out-Null
+    Copy-Item -Path (Join-Path $usb 'WindowsDeployment\*') -Destination $plain -Recurse
+    $r = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $plain 'setup.ps1') -Verify 2>&1
+    $text = @($r) -join "`n"
+    Assert-Equal $LASTEXITCODE 0 "plain folder verifies ($text)"
+    Assert-True ($text -match 'only the package folder was checked') 'says what was checked'
+    Remove-Item -LiteralPath $folder, (Split-Path -Parent $plain) -Recurse -Force
+}
+
 # ------------------------------------------------------------------------------------------------
 # First boot: contexts, single launch, duplicates
 # ------------------------------------------------------------------------------------------------

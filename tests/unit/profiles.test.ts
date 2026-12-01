@@ -19,7 +19,7 @@ describe('owner-default profile', () => {
     // Schema 12 (Owner-default (3)): network requirement bypass on, sensitive setup files kept.
     expect(p.setup).toMatchObject({ bypassNetworkCheck: true, keepSensitiveFiles: true, bypassTpmCheck: false, bypassCpuCheck: false, bypassSecureBootCheck: false });
     expect(p.accounts).toMatchObject({ accountMode: 'unattendedLocal', hideOnlineAccountScreens: true, accountGroup: 'Administrators', password: '', autoLogon: 'deploymentOnly', computerNameMode: 'derived', usernameMode: 'derived', deviceType: 'desktop', touchscreen: 'no', lockoutMode: 'default', passwordExpirationMode: 'default' });
-    expect(p.security).toMatchObject({ uacLevel: 'noDim', disableSmartScreen: false, disableSmartAppControl: false, systemRestore: 'enable', preventDeviceEncryption: false, enableRemoteDesktop: false, processAudit: 'disabled', disableInsiderBuilds: true, appLockerMode: 'none' });
+    expect(p.security).toMatchObject({ uacLevel: 'noDim', disableSmartScreen: false, disableSmartAppControl: false, systemRestore: 'enable', preventDeviceEncryption: false, enableRemoteDesktop: false, processAudit: 'disabled', disableInsiderBuilds: false, appLockerMode: 'none' });
     expect(p.privacy.expressSettings).toBe('disableAll');
     // Phase 9: Windows Update may supply compatible drivers to new deployments (the driver stage waits for it).
     expect(p.updates).toEqual({ mode: 'notifyInstall', excludeDrivers: false, preventAutomaticReboot: false });
@@ -29,7 +29,8 @@ describe('owner-default profile', () => {
     expect(Object.entries(p.desktop.icons).filter(([, v]) => v).map(([k]) => k)).toEqual(['RecycleBin']);
     expect(p.desktop.deleteEdgeShortcut).toBe(true);
     expect(Object.entries(p.start.folders).filter(([, v]) => v).map(([k]) => k).sort()).toEqual(['Downloads', 'PersonalFolder', 'Pictures', 'Settings']);
-    expect(p.start).toMatchObject({ pinsMode: 'empty', hideRecommendations: true, hideRecentFiles: false, hideRecentlyAddedApps: false });
+    // 2026-11-30: recently opened files and "Recently added" are hidden; Insider enrollment is not configured.
+    expect(p.start).toMatchObject({ pinsMode: 'empty', hideRecommendations: true, hideRecentFiles: true, hideRecentlyAddedApps: true });
     expect(p.virtualization).toEqual({ disableCoreIsolation: false, vboxGuestAdditions: false, vmwareTools: false, virtioGuestTools: false, parallelsTools: false });
     expect(p.wifi.mode).toBe('interactive');
     // Not answered: the review asks for Ethernet, Wi-Fi or no network (and warns until then).

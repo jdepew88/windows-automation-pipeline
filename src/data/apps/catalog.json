@@ -176,6 +176,11 @@
       "kind": "application",
       "removal": "normal",
       "upgrade": "winget",
+      "verify": {
+        "uninstall": [
+          "TeraCopy"
+        ]
+      },
       "validation": {
         "status": "verified",
         "checkedAt": "2026-11-27",
@@ -5360,6 +5365,11 @@
       "kind": "application",
       "removal": "normal",
       "upgrade": "winget",
+      "verify": {
+        "uninstall": [
+          "CPUID HWMonitor"
+        ]
+      },
       "validation": {
         "status": "verified",
         "checkedAt": "2026-11-27",

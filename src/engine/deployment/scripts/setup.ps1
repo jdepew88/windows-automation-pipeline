@@ -8,7 +8,9 @@
     deployment and starts it at the first sign-in by itself.
 
     Use setup.ps1 (through setup.cmd, as administrator) to:
-      - verify a package (-Verify): checks every file against deployment-manifest.json, changes
+      - verify a package (-Verify, no administrator rights needed when started with
+        powershell.exe -File setup.ps1 -Verify): checks every file against
+        deployment-manifest.json and, on a USB drive, the answer file next to this folder; changes
         nothing;
       - run the same deployment on a Windows installation that was not installed with this answer
         file, or restart it after a failed staging: verifies the package, copies it to
@@ -48,7 +50,47 @@ if (-not $check.Ok) {
     exit 3
 }
 Write-Output "Verified all $($check.Checked) file(s) against the manifest."
-if ($Verify) { exit 0 }
+if ($Verify) {
+    # The ZIP's copy of the manifest also pins the answer file that belongs next to this folder at the
+    # root of the USB drive (media.answerFile). Read-only: nothing on the drive is changed. The answer
+    # file is checked only when this folder sits at the root of a drive; a copy elsewhere (a folder on
+    # a local disk, or the package staged by a manual setup.cmd run) checks the package files only,
+    # unless it is a folder on a Windows installation drive: the common "extracted into a folder" mistake.
+    $media = $manifest['media']
+    if ($media -is [hashtable] -and $media['answerFile'] -is [hashtable]) {
+        $driveRoot = Split-Path -Parent $root
+        $volumeRoot = [IO.Path]::GetPathRoot($root)
+        $answerName = [string] $media.answerFile.fileName
+        if ($answerName -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.xml$') {
+            Write-Output 'The manifest names no valid answer file; only the package folder was checked.'
+            exit 6
+        }
+        if ($driveRoot.TrimEnd('\') -ne $volumeRoot.TrimEnd('\')) {
+            if ((Test-Path -LiteralPath (Join-Path $volumeRoot 'setup.exe') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $volumeRoot 'sources') -PathType Container)) {
+                Write-Output "The WDB files are in the folder $driveRoot, not at the root of the Windows installation drive $volumeRoot. Windows Setup will not find $answerName there."
+                Write-Output "Move $answerName, the $(Split-Path -Leaf $root) folder and Windows-Deployment-Builder.json up to $volumeRoot (or extract the ZIP again, choosing the drive itself)."
+                exit 6
+            }
+            Write-Output "Not at the root of a drive ($driveRoot): only the package folder was checked, not $answerName."
+            exit 0
+        }
+        $answerPath = Join-Path $driveRoot $answerName
+        if (-not (Test-Path -LiteralPath $answerPath -PathType Leaf)) {
+            Write-Output "Answer file NOT found: $answerName must be next to the $(Split-Path -Leaf $root) folder, in $driveRoot."
+            Write-Output 'Extract the whole ZIP to the root of the USB drive (the drive itself, not a folder on it).'
+            exit 6
+        }
+        if ((Get-WddRawHash $answerPath) -ne [string] $media.answerFile.sha256) {
+            Write-Output "Answer file $answerName does NOT belong to this package (another deployment, or the file was edited). Extract the ZIP again."
+            exit 6
+        }
+        Write-Output "Verified $answerName next to the package folder."
+        if (-not ((Test-Path -LiteralPath (Join-Path $driveRoot 'setup.exe') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $driveRoot 'sources') -PathType Container))) {
+            Write-Output "Note: Windows installation files (setup.exe, sources) were not found in $driveRoot. On a Windows installation USB drive made with Microsoft's Media Creation Tool they are there; this check does not inspect them further."
+        }
+    }
+    exit 0
+}
 
 if ($Status) {
     & (Join-Path $root 'scripts\orchestrator\Show-DeploymentStatus.ps1')

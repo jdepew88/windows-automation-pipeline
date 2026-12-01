@@ -55,7 +55,7 @@
     "preventDeviceEncryption": false,
     "enableRemoteDesktop": false,
     "processAudit": "disabled",
-    "disableInsiderBuilds": true,
+    "disableInsiderBuilds": false,
     "appLockerMode": "none",
     "appLockerPolicyXml": ""
   },
@@ -107,7 +107,7 @@
       },
       "added": [],
       "removed": [],
-      "profileRevision": 2
+      "profileRevision": 3
     },
     "coordination": "updatesFirst",
     "restartPolicy": "whenRequired",
@@ -266,9 +266,9 @@
       "Settings": true,
       "Videos": false
     },
-    "hideRecentFiles": false,
+    "hideRecentFiles": true,
     "hideRecommendations": true,
-    "hideRecentlyAddedApps": false
+    "hideRecentlyAddedApps": true
   },
   "personalization": {
     "visualEffects": "default",

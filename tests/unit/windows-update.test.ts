@@ -101,6 +101,7 @@ describe('engine enabled (owner default)', () => {
       p.security.uacLevel = 'windowsDefault';
       p.security.systemRestore = 'windowsDefault';
       p.security.disableInsiderBuilds = false;
+      Object.assign(p.start, { hideRecentFiles: false, hideRecentlyAddedApps: false });
       p.updates.mode = 'windowsDefault';
       p.updates.excludeDrivers = false;
     }, ''));

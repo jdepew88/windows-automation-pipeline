@@ -16,7 +16,7 @@ This release does **not** implement PXE or network boot. This note records where
 ## Where USB is still assumed
 
 - **The USB folder name.** `WindowsDeployment` appears in about 30 places, among them:
-  - the USB Preparation Assistant;
+  - the USB instructions and `setup.ps1 -Verify` (the USB Preparation Assistant was retired on 2026-11-30);
   - the offline driver bundle path (`MEDIA_DRIVERS_DIR`);
   - the Stage-Deployment search for the package beside the answer file;
   - help texts.

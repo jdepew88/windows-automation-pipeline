@@ -71,15 +71,16 @@ flash drive (FAT32 + NTFS for large drives, DISM split for images over 4 GB), ch
 architecture and release freshness, copies and verifies the pinned Phase 6 backup, journals and
 repairs interrupted preparations and reports readiness (never "boot tested"). The ZIP manifest gains a
 `media` block; the answer file is unchanged. Tested with simulated disks and synthetic images only.
-Report: `phase-7-usb-media-preparation/implementation-report.md`.
+**Retired on 2026-11-30**: Microsoft's Media Creation Tool makes the drive and the user extracts the
+ZIP onto it (`phase-7-usb-media-preparation/README.md`, `defaults-and-usb-cleanup/README.md`).
 
 ## Phase 8: hardware-aware drivers (branch `feature/phase-8-hardware-aware-drivers`)
 
 A SYSTEM driver stage of the existing orchestrator: inventory by hardware ID before and after the
 Windows Update stage, working drivers kept, verified INF packages only (driver store, pinned offline
 bundle, technician-verified downloads) for missing or broken drivers, Windows ranking, verification
-from the device, network bootstrap, `$WinPEDriver$` for Setup-critical storage drivers through the
-USB assistant, recovery-tool integration, `reports\drivers.json` for Phase 9. Hardware utilities are
+from the device, network bootstrap, `$WinPEDriver$` for Setup-critical storage drivers on the USB
+drive, recovery-tool integration, `reports\drivers.json` for Phase 9. Hardware utilities are
 optional applications. Tested with simulated hardware only.
 Report: `phase-8-hardware-aware-drivers/implementation-report.md`.
 
@@ -122,7 +123,7 @@ The first real installation is one combined bare-metal test of all phases:
   hand-over between both engines, restarts, offline and App Installer repair.
 
 - Run the Phase 4 USB deployment checks (`phase-4-usb-deployment/testing.md`) in a VM, then on
-  physical hardware (Media Creation Tool and Rufus media).
+  physical hardware (Media Creation Tool media).
 - Run the Phase 4.2 application checks (`phase-4-2-application-profiles/testing.md`): Core
   Essentials, Store and portable packages, antivirus listings, the Network Engineer profile.
 - Consider a reviewed, hash-pinned vendor installer for RustDesk (currently a manual follow-up).
@@ -135,9 +136,9 @@ The first real installation is one combined bare-metal test of all phases:
 - Run the Phase 6 checklist (`phase-6-application-backup-restore/bare-metal-checklist.md`) as part of
   the combined test: a real inventory and backup of the owner's workstation, the migration profile,
   settings restored after installation, nothing secret restored, recovery with a supplied backup.
-- Run the Phase 7 physical USB checklist (`phase-7-usb-media-preparation/physical-usb-checklist.md`):
-  real disk listing, Create from an ISO on 16-32 GB and 64-128 GB sticks, an unplugged stick, Update
-  and replace, UEFI boot with Secure Boot, split-image installation.
+- Prepare the physical-test USB drive with Microsoft's Media Creation Tool and the five steps
+  (`phase-4-usb-deployment/usb-preparation.md`); optionally run `setup.ps1 -Verify` on it; UEFI boot
+  with Secure Boot.
 - Run the Phase 8 checklist (`phase-8-hardware-aware-drivers/bare-metal-checklist.md`): real
   inventory, export bundle, `$WinPEDriver$` storage driver, NVIDIA on the basic display driver, a
   computer without a network driver, a driver that needs a restart.
