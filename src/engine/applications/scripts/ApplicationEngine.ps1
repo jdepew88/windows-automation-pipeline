@@ -843,19 +843,22 @@ function Get-WdaQueue {
     $queue = @()
     $seen = @{}
     foreach ($p in @($Config.packages)) {
-        $k = Get-WdaKey $p.source $p.packageIdentifier
+        # Engine 1.9.0: every field is read by index (a missing optional field is empty, never an
+        # error), and an entry that is not a map is skipped: one malformed entry never stops the stage.
+        if ($p -isnot [hashtable]) { Write-WdaLog 'A package entry of the configuration is not an object; it is ignored.' 'WARN'; continue }
+        $k = Get-WdaKey ([string] $p['source']) ([string] $p['packageIdentifier'])
         if ($seen.ContainsKey($k)) { continue }
         $seen[$k] = $true
         # Engine 1.9.0: an entry with fields the engine does not define is refused, not partly used.
         $unknown = @(@($p.Keys) | Where-Object { $script:PackageFields -notcontains [string] $_ } | Select-Object -First 3)
         $queue += @{
             invalid = $(if ($unknown.Count) { "Unknown configuration field(s) $(($unknown | ForEach-Object { "'$(([string] $_) -replace '[^A-Za-z0-9_-]', '?')'" }) -join ', '); the entry is refused." } else { '' })
-            publisher = $(if ($p.ContainsKey('publisher')) { [string] $p.publisher } else { '' })
-            key = $k; packageIdentifier = [string] $p.packageIdentifier; source = [string] $p.source
-            name = $(if ($p.displayName) { [string] $p.displayName } else { [string] $p.packageIdentifier })
-            version = [string] $p.version; scope = [string] $p.scope
-            interaction = $(if ($p.interaction) { [string] $p.interaction } else { 'unknown' })
-            after = @($p.after | Where-Object { $_ }); inNative = $nativeKeys.ContainsKey($k)
+            publisher = [string] $p['publisher']
+            key = $k; packageIdentifier = [string] $p['packageIdentifier']; source = [string] $p['source']
+            name = $(if ($p['displayName']) { [string] $p['displayName'] } else { [string] $p['packageIdentifier'] })
+            version = [string] $p['version']; scope = [string] $p['scope']
+            interaction = $(if ($p['interaction']) { [string] $p['interaction'] } else { 'unknown' })
+            after = @(@($p['after']) | Where-Object { $_ }); inNative = $nativeKeys.ContainsKey($k)
             # Optional since engine 1.1.0: configs written for 1.0.0 have neither key (StrictMode
             # throws on a missing hashtable key, so test for it first).
             method = $(if ($p.ContainsKey('method') -and $p.method) { [string] $p.method } else { [string] $p.source })
@@ -2753,7 +2756,7 @@ function Protect-WdaText {
     param($Text, [int] $Max = 300)
     if ($null -eq $Text) { return '' }
     $t = ([string] $Text) -replace '[\x00-\x1F\x7F]', ' '
-    $t = $t -replace '(?i)\b(password|passwd|pwd|passphrase|psk|token|secret|apikey|api_key|access_key|client_secret|productkey)\b(\s*[:=]\s*)\S+', '$1$2[hidden]'
+    $t = $t -replace '(?i)\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey)\b(\s*[:=]\s*)\S+', '$1$2[hidden]'
     $t = $t -replace '(?i)(https?://)[^/\s@]+@', '$1'
     $t = $t -replace '\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\b', '[product key hidden]'
     $t = $t -replace '-----BEGIN [A-Z ]*PRIVATE KEY-----.*', '[private key hidden]'

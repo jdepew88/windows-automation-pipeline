@@ -601,11 +601,27 @@ function Test-WddEngineRelease {
         $path[$k] = Join-Path $PackageRoot ($rel -replace '/', '\')
         if (-not (Test-Path -LiteralPath $path[$k] -PathType Leaf)) { return (& $fail 'MissingFiles' "The release file $rel is missing, so the application engine cannot be verified.") }
     }
-    $bytes = [System.IO.File]::ReadAllBytes($path.manifest)
+    # The release files are signed as ASCII with LF line ends and no surrounding whitespace. The copy
+    # extracted from the answer file has CRLF line ends (XmlDocument keeps them): only line ends are
+    # canonicalised back, so exactly the signed bytes are checked (any other change fails).
+    $canon = { param([string] $Path) ([System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::ASCII)).Replace("`r`n", "`n").Replace("`r", "`n").Trim() }
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes((& $canon $path.manifest))
     if ((Get-WddSha256 $bytes) -ne [string] $pin['manifestSha256']) { return (& $fail 'ManifestReplaced' 'The release manifest is not the one this package was built with.') }
     $tool = Get-WddSshKeygen
     if (-not $tool.Path) { return (& $fail 'VerifierUnavailable' "The application engine cannot be verified: $($tool.Reason).") }
-    $check = Invoke-WddSignatureCheck $tool.Path $path.allowedSigners $path.revokedKeys $path.signature $bytes
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('wdb-engine-verify-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $work -Force | Out-Null
+        $copy = @{}
+        foreach ($k in 'signature', 'allowedSigners', 'revokedKeys') {
+            if (-not $path[$k]) { $copy[$k] = ''; continue }
+            $copy[$k] = Join-Path $work "$k.txt"
+            [System.IO.File]::WriteAllText($copy[$k], (& $canon $path[$k]) + "`n", (New-Object System.Text.ASCIIEncoding))
+        }
+        $check = Invoke-WddSignatureCheck $tool.Path $copy.allowedSigners $copy.revokedKeys $copy.signature $bytes
+    } catch {
+        $check = @{ ExitCode = $null; Output = $_.Exception.Message }
+    } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
     $good = [regex]::Match([string] $check.Output, '(?m)^Good "wdb-engine-release" signature for wdb-release with ED25519 key (SHA256:[A-Za-z0-9+/]{43})')
     if ($check.ExitCode -ne 0 -or -not $good.Success) {
         $why = (([string] $check.Output) -replace '[\x00-\x1F]', ' ').Trim()

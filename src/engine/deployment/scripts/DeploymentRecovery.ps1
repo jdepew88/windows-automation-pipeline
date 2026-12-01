@@ -150,9 +150,6 @@ function Get-WdrAppConfig {
 function Invoke-WdrAppInstaller {
     param([hashtable] $Paths)
     $installer = Join-Path $Paths.Package 'scripts\applications\Install-ApplicationEngine.ps1'
-    # Engine 1.9.0: never restarted unless the signed release verifies.
-    $v = Test-WddEngineRelease $Paths.Package
-    if (-not $v.Ok) { Write-WddLog "    Application engine not started: $($v.Message)" 'ERROR'; Add-WddActivity $Paths "Recovery: engine verification failed ($($v.Reason)); the application engine was not run." 'error'; return 70 }
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $out = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $installer -Resume 2>&1
     foreach ($line in @($out)) { Write-WddLog "    | $line" }
@@ -352,8 +349,14 @@ function Invoke-WdrRecovery {
         # Applications: the engine's own Retry logic decides what may run again.
         $appStage = Get-WddStage $Manifest 'applications'
         if ($appStage -and $appStage.enabled) {
-            $cfg = Get-WdrAppConfig $Paths
-            if (-not $cfg) { $notes += 'The application engine is not part of the staged package.' }
+            # Engine 1.9.0: the engine's code is used here only after its signed release verified (when this tool loaded).
+            $appVerified = Test-WddEngineRelease $Paths.Package
+            $cfg = $(if ($appVerified.Ok) { Get-WdrAppConfig $Paths } else { $null })
+            if (-not $appVerified.Ok) {
+                $refused += @{ operationId = 'stage:applications'; reason = "the application engine failed verification and is not run: $($appVerified.Message)" }
+                Add-WddActivity $Paths "Recovery ($Mode): engine verification failed ($($appVerified.Reason)); the application engine was not run." 'error'
+            }
+            elseif (-not $cfg) { $notes += 'The application engine is not part of the staged package.' }
             elseif ($Mode -ne 'Retry' -or $appOps.Count) {
                 # Phase 9: never silently move per-user installations into another administrator's profile.
                 $intended = Get-WdrDeploymentUser $Paths $state

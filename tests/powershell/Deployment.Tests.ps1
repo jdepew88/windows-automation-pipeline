@@ -239,6 +239,34 @@ Test-Scenario 'USB drive check (setup.ps1 -Verify): read-only, checks the answer
     Remove-Item -LiteralPath $folder, (Split-Path -Parent $plain) -Recurse -Force
 }
 
+Test-Scenario 'engine 1.9.0: the application engine starts only as the signed release; a changed engine is never launched, also not by the recovery tool' {
+    Assert-Equal (Initialize-Embedded) 'Initialized' 'first sign-in'
+    $st = Read-WddJson $script:Paths.State
+    Assert-Equal $st.stages.applications.engineVerification.status 'Verified' 'verified before the first launch'
+    Assert-True ($st.stages.applications.engineVerification.message -match 'release app-engine-1\.9\.0') $st.stages.applications.engineVerification.message
+    $launched = @($script:Installers).Count
+    # Changed after staging (another program, a technician): the next launch refuses it.
+    $engine = Join-Path $script:Paths.Package 'scripts\applications\ApplicationEngine.ps1'
+    [IO.File]::AppendAllText($engine, "`r`nStart-Process calc.exe")
+    $state = (Read-WddDeploymentState $script:Paths).State
+    $state.stages['applications'] = @{ launchResult = ''; attempts = 0; launchedUtc = $null; exitCode = $null; message = '' }
+    $stage = @(Get-WddEngineStages $script:Manifest | Where-Object { $_.id -eq 'applications' })[0]
+    $rec = Invoke-WddLaunchStage $stage $script:Paths $state (Get-WddIdentity) 2
+    Assert-Equal $rec.launchResult 'LaunchFailed' 'not launched'
+    Assert-Equal $rec.engineVerification.reason 'EngineModified' 'reason recorded'
+    Assert-True ($rec.message -match 'The application engine was not started') $rec.message
+    Assert-Equal @($script:Installers).Count $launched 'no installer was started'
+    # The monitor's automatic relaunch never retries a verification failure.
+    $again = Invoke-WddLaunchStage $stage $script:Paths $state (Get-WddIdentity) 2
+    Assert-Equal "$($again.launchResult) $(@($script:Installers).Count)" "LaunchFailed $launched" 'still refused, still nothing started'
+    # The recovery tool re-verifies before it restarts the engine.
+    $rr = Invoke-WdrRecovery $script:Manifest $script:Paths 'Resume'
+    Assert-True (@($rr.Refused | Where-Object { $_.operationId -eq 'stage:applications' -and $_.reason -match 'failed verification' }).Count -eq 1) "recovery refuses the changed engine ($(@($rr.Refused | ForEach-Object { $_.reason }) -join '; '))"
+    Assert-Equal @($script:Installers).Count $launched 'the recovery tool started nothing'
+    $act = Get-Content -LiteralPath $script:Paths.Activity -Raw
+    Assert-True ($act -match 'engine verification failed \(EngineModified\)') 'activity names the failure'
+}
+
 # ------------------------------------------------------------------------------------------------
 # First boot: contexts, single launch, duplicates
 # ------------------------------------------------------------------------------------------------
@@ -1169,7 +1197,7 @@ Test-Scenario 'Phase 5 package: recovery tool shipped, embedded, staged; manifes
     Assert-Equal "$($script:Manifest.recovery.stateSchemas.deploymentState) $($script:Manifest.recovery.stateSchemas.applicationState) $($script:Manifest.recovery.stateSchemas.applicationResult)" '2 2 2' 'state schema versions'
     Assert-Equal $script:Manifest.recovery.outcomeCodes.PausedAwaitingNetwork 30 'outcome codes'
     $cfg = Read-WddJson (Join-Path $pkgRoot 'scripts\applications\applications-config.json')
-    Assert-Equal "$($cfg.engineVersion) $($cfg.maxAttemptsPerPackage) $($cfg.retry.automatic) $($cfg.retry.baseDelaySeconds)" '1.8.0 3 True 60' 'retry configuration'
+    Assert-Equal "$($cfg.engineVersion) $($cfg.maxAttemptsPerPackage) $($cfg.retry.automatic) $($cfg.retry.baseDelaySeconds)" '1.9.0 3 True 60' 'retry configuration'
     Initialize-Embedded | Out-Null
     Assert-True (Test-Path -LiteralPath (Join-Path $script:Paths.Package 'scripts\recovery\DeploymentRecovery.ps1')) 'staged on the computer'
     Assert-True $script:Shortcuts.ContainsKey('Deployment recovery') 'recovery shortcut'

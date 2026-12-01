@@ -31,6 +31,7 @@ const ROLE_LABELS: Record<string, string> = {
   configuration: 'configuration',
   profile: 'profile',
   documentation: 'documentation',
+  release: 'signed release',
 };
 
 export interface DeploymentPageHandle {
