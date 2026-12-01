@@ -2770,7 +2770,7 @@ function Protect-WdaText {
     if ($null -eq $Text) { return '' }
     $t = ([string] $Text) -replace '[\x00-\x1F\x7F-\x9F]', ' '
     # Invisible and direction-changing characters (they could make one text look like another).
-    $t = $t -replace '[​-‏‪-‮⁠-⁩﻿]', ''
+    $t = $t -replace '[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]', ''
     $t = $t -replace '(?i)([?&][^=&\s#]*(?:token|sig|signature|key|secret|password|pwd|auth|credential|session|x-amz-[a-z-]+)=)[^&\s#]*', '$1[hidden]'
     $t = $t -replace '(?i)\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey|credential)\b(\s*[:=]\s*)(?!\[hidden\])\S+', '$1$2[hidden]'
     $t = $t -replace '(?i)(https?://)[^/\s@]+@', '$1'
