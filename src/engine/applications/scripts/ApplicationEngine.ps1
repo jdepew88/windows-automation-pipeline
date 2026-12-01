@@ -117,7 +117,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.8.0'
+$script:EngineVersion = '1.9.0'
 # Engine 1.8.0: runtime accounting phases; only the counted ones consume the application runtime limit.
 $script:RuntimePhases = @('waiting', 'downloading', 'installing', 'verifying', 'retryWait', 'restarting')
 $script:CountedPhases = @('downloading', 'installing', 'verifying', 'retryWait')
@@ -138,6 +138,20 @@ $script:SafeToken = '^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$|^--[a-z][a-z-]{1,40}$|^
 $script:PortableExe = '^[A-Za-z0-9][A-Za-z0-9._+*-]{0,79}\.exe$'
 $script:ShortcutName = '^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,59}$'
 $script:CatalogKey = '^catalog:[a-z0-9][a-z0-9-]{0,47}$'
+# Engine 1.9.0: the configuration is data only. Package and Additional Software entries may carry
+# exactly these fields; an entry with any other field is refused (never installed, never run).
+$script:PackageFields = @('key', 'packageIdentifier', 'source', 'displayName', 'publisher', 'version', 'scope', 'interaction', 'after', 'method', 'portable', 'verify')
+$script:AdditionalFields = @('id', 'name', 'publisher', 'downloadUrl', 'installerType', 'fileName', 'sha256', 'silentArgs', 'interaction', 'execution', 'prerequisites', 'license')
+$script:InstallerFileName = '^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,119}\.(exe|msi)$'
+# One installer argument: no quotes, no control characters, no shell metacharacters.
+$script:InstallerArgument = '^[^\x00-\x1F"`$;|&<>'']{1,200}$'
+# Engine 1.9.0: per-application activity (state changes only) and the audit view (allowlisted fields).
+$script:WdaEventLimit = 40
+$script:WdaAuditDirty = $false
+$script:WdaAuditAt = [datetime]::MinValue
+$script:WdaAuditIntervalSeconds = 10
+$script:AuditFormat = 'windows-deployment-builder/application-audit'
+$script:AuditSchemaVersion = 1
 # Engine 1.6.0: the catalog's verify block (catalog.ts VERIFY_FILE / VERIFY_REGISTRY_KEY / appx names), validated again here.
 $script:VerifyFile = '^%(ProgramFiles|ProgramFiles\(x86\)|ProgramData|LocalAppData|AppData)%(\\[A-Za-z0-9 ._()+-]{1,80}){1,6}$'
 $script:VerifyRegistryKey = '^HKLM\\SOFTWARE(\\[A-Za-z0-9 ._+-]{1,80}){1,8}$'
@@ -330,6 +344,9 @@ function Get-WdaPaths {
         State       = Join-Path $root 'state.json'
         Status      = Join-Path $root 'status.json'
         Result      = Join-Path $root 'result.json'
+        # Engine 1.9.0: the installation audit (what WinGet resolved, downloaded, verified and installed).
+        Audit       = Join-Path $root 'audit.json'
+        AuditText   = Join-Path $root 'audit.txt'
         FollowUp    = Join-Path $root 'follow-up.txt'
         Installers  = Join-Path $root 'installers'
         # Engine 1.8.0: verified downloads of packages still to install (one folder per package).
@@ -609,6 +626,164 @@ function Save-WdaState {
     # Engine 1.8.0: the used runtime is folded in at every save, so a crash or restart loses at most the time since the last save.
     if ($State['runtime'] -is [System.Collections.IDictionary] -and $State.runtime['segmentUtc']) { [void] (Update-WdaRuntimeClock $State) }
     Write-WdaJson $Paths.State $State -Backup
+    Write-WdaAudit $State $Paths
+}
+
+# ------------------------------------------------------------------------------------------------
+# Engine 1.9.0: installation audit (audit.json, schema docs/deployment-transparency/audit-schema.md,
+# and audit.txt). Built from allowlisted state fields only, so nothing else (no secret, no command
+# output, no user profile path) can reach it; text passes Protect-WdaText. Planned information
+# (the configuration) and observations (what WinGet downloaded and installed) are kept apart.
+# ------------------------------------------------------------------------------------------------
+
+<# Where an application stands, in the words the progress views use. #>
+function Get-WdaPhase {
+    param([hashtable] $E)
+    $st = [string] $E['status']; $v = [string] $E['verification']
+    $d = $(if ($E['download'] -is [System.Collections.IDictionary]) { $E['download'] } else { @{} })
+    switch ($st) {
+        { $_ -in 'Succeeded', 'AlreadyInstalled' } { if ($v -eq 'Verified' -or $v -eq 'NotApplicable') { return 'Installed and verified' } elseif ($v -eq 'Failed') { return 'Verification failed' } else { return 'Verification pending' } }
+        'RequiresRestart' { return 'Restart required' }
+        { $_ -in 'Failed', 'Unavailable' } { return 'Failed' }
+        'RequiresInteraction' { return 'Requires attention' }
+        'NotAttempted' { return 'Not attempted' }
+        { $_ -in 'SkippedByUser', 'Skipped' } { return 'Skipped' }
+        'Installing' { return 'Installing' }
+    }
+    switch ([string] $d['status']) {
+        'Downloading' { return 'Downloading' }
+        'Verified' { return 'Hash verified, waiting for installation' }
+        { $_ -in 'Failed', 'NotApplicable', 'Removed' } { return 'Waiting for installation' }
+    }
+    return 'Download not started'
+}
+
+function Get-WdaAuditEvents {
+    param([hashtable] $E)
+    @(@($E['events']) | Where-Object { $_ -is [System.Collections.IDictionary] } | ForEach-Object { [ordered]@{ atUtc = [string] $_['atUtc']; text = Protect-WdaText $_['text'] 300 } })
+}
+
+<# The audit document (an ordered map; the same data audit.txt shows). #>
+function Get-WdaAudit {
+    param([hashtable] $State, [hashtable] $Paths)
+    $pk = @(@($State.packages.Values) | Where-Object { $_ -is [hashtable] -and [string] $_['status'] -ne 'SkippedByUser' } | Sort-Object { [string] $_['updatedUtc'] })
+    # The engine's own release verification, as the orchestrator recorded it before starting it.
+    $ver = $null
+    try {
+        $ds = Read-WdaJson (Join-Path $Paths.MarkerDir 'deployment.json')
+        if ($ds -is [hashtable] -and $ds['stages'] -is [hashtable] -and $ds.stages['applications'] -is [hashtable] -and $ds.stages.applications['engineVerification'] -is [hashtable]) {
+            $x = $ds.stages.applications.engineVerification
+            $ver = [ordered]@{ status = Protect-WdaText $x['status'] 40; message = Protect-WdaText $x['message'] 400; releaseTag = Protect-WdaText $x['releaseTag'] 60; keyFingerprint = Protect-WdaText $x['keyFingerprint'] 80; atUtc = [string] $x['atUtc'] }
+        }
+    } catch { }
+    $packages = @(foreach ($e in $pk) {
+        $d = $(if ($e['download'] -is [System.Collections.IDictionary]) { $e['download'] } else { @{} })
+        $sig = $(if ($d['signature'] -is [System.Collections.IDictionary]) { $d['signature'] } else { $null })
+        $downloaded = [string] $d['status'] -in 'Verified', 'Removed' -or [string] $d['hashStatus']
+        [ordered]@{
+            key = Protect-WdaText $e['key'] 160; name = Protect-WdaText $e['name'] 120; publisher = Protect-WdaText $e['publisher'] 120
+            packageIdentifier = Protect-WdaText $e['packageIdentifier'] 130; source = Protect-WdaText $e['source'] 20
+            planned = [ordered]@{ version = $(if ([string] $e['requestedVersion']) { Protect-WdaText $e['requestedVersion'] 64 } else { 'latest' }); scope = Protect-WdaText $e['scope'] 10; method = Protect-WdaText $e['plannedMethod'] 20 }
+            status = [string] $e['status']; phase = Get-WdaPhase $e; verification = [string] $e['verification']
+            resolvedVersion = Protect-WdaText $(if ([string] $e['installedVersion']) { $e['installedVersion'] } else { $d['version'] }) 64
+            installMethod = Protect-WdaText $e['installMethod'] 20; attempts = [int] $e['attempts']; exitCode = Protect-WdaText $e['exitCode'] 20
+            message = Protect-WdaText $e['message'] 400; waitingReason = Protect-WdaText $(if ([string] $e['waitingFor']) { $e['waitingFor'] } else { $e['verificationWait'] }) 200
+            download = [ordered]@{
+                status = [string] $d['status']; recorded = [bool] $downloaded
+                installerUrl = [string] $d['installerUrl']; fileName = Protect-WdaText $d['fileName'] 160
+                cacheFile = $(if ([string] $d['installer']) { Protect-WdaText (Split-Path -Leaf ([string] $d['installer'])) 160 } else { '' })
+                bytes = $(if ($d['bytes']) { [int64] $d['bytes'] } else { $null })
+                expectedSha256 = $(if ([string] $d['expectedSha256'] -match '^[0-9A-F]{64}$') { [string] $d['expectedSha256'] } else { '' })
+                actualSha256 = $(if ([string] $d['actualSha256'] -match '^[0-9A-F]{64}$') { [string] $d['actualSha256'] } elseif ([string] $d['sha256'] -match '^[0-9A-F]{64}$') { [string] $d['sha256'] } else { '' })
+                hashStatus = $(if ([string] $d['hashStatus']) { [string] $d['hashStatus'] } elseif ([string] $d['status'] -in 'Verified', 'Removed') { 'Verified' } else { '' })
+                signature = $(if ($sig) { [ordered]@{ status = Protect-WdaText $sig['status'] 30; signer = Protect-WdaText $sig['signer'] 120 } } else { $null })
+                startedUtc = [string] $d['startedUtc']; endedUtc = [string] $d['endUtc']; seconds = $(if ($null -ne $d['seconds']) { [double] $d['seconds'] } else { $null })
+            }
+            install = [ordered]@{ startedUtc = [string] $e['installStartedUtc']; endedUtc = [string] $e['installEndedUtc']; seconds = $(if ($null -ne $e['installSeconds']) { [double] $e['installSeconds'] } else { $null }) }
+            events = @(Get-WdaAuditEvents $e)
+        }
+    })
+    $additional = @(foreach ($e in @($State.additional.Values | Where-Object { $_ -is [hashtable] })) {
+        [ordered]@{ id = Protect-WdaText $e['id'] 64; name = Protect-WdaText $e['name'] 120; status = [string] $e['status']; message = Protect-WdaText $e['message'] 400; events = @(Get-WdaAuditEvents $e) }
+    })
+    $count = { param([string[]] $Phases) @($packages | Where-Object { $_.phase -in $Phases }).Count }
+    [ordered]@{
+        format = $script:AuditFormat; schemaVersion = $script:AuditSchemaVersion; generatedUtc = (Get-WdaNow).ToString('o')
+        engine = [ordered]@{ component = 'application-engine'; version = $script:EngineVersion; verification = $ver }
+        summary = [ordered]@{
+            total = $packages.Count; installedAndVerified = (& $count @('Installed and verified')); installing = (& $count @('Installing'))
+            failed = (& $count @('Failed', 'Verification failed')); attention = (& $count @('Requires attention', 'Restart required', 'Verification pending'))
+            notAttempted = (& $count @('Not attempted')); skipped = (& $count @('Skipped'))
+            waiting = (& $count @('Download not started', 'Downloading', 'Hash verified, waiting for installation', 'Waiting for installation'))
+            current = $(if ($script:WdaCurrent -is [hashtable]) { Protect-WdaText $script:WdaCurrent['name'] 120 } else { '' })
+        }
+        packages = $packages
+        additionalSoftware = $additional
+        notes = @(
+            'planned: what the deployment configuration asked for. Everything else was observed on this computer.',
+            "download: recorded for applications WDB downloaded first with 'winget download'; the URL and the expected SHA-256 come from WinGet's manifest, the actual SHA-256 from the downloaded file. Applications WinGet downloaded during the installation itself are checked by WinGet; WDB records no URL or hash for them.",
+            'signature: the publisher signature of exe and msi installers, recorded for information. Many legitimate installers are unsigned; the SHA-256 check is the integrity gate.'
+        )
+    }
+}
+
+<# The audit as plain text (audit.txt). #>
+function Format-WdaAuditText {
+    param($Audit)
+    $time = { param([string] $Utc) $t = ConvertTo-WdaDate $Utc; if ($t) { $t.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { '' } }
+    $l = New-Object System.Collections.Generic.List[string]
+    $s = $Audit.summary
+    $l.Add('Windows Deployment Builder - application installation report')
+    $l.Add('=============================================================')
+    $l.Add("Generated        : $(& $time $Audit.generatedUtc)")
+    $ev = $Audit.engine.verification
+    $l.Add("Application engine: $($Audit.engine.version)$(if ($ev) { " - verification $($ev.status): $($ev.message)" } else { ' - release verification not recorded' })")
+    $l.Add("Applications     : $($s.total); installed and verified $($s.installedAndVerified), failed $($s.failed), installing $($s.installing), waiting $($s.waiting), need attention $($s.attention), not attempted $($s.notAttempted), skipped $($s.skipped)")
+    if ($s.current) { $l.Add("Installing now   : $($s.current)") }
+    $l.Add('')
+    $i = 0
+    foreach ($p in @($Audit.packages)) {
+        $i++
+        $d = $p.download
+        $l.Add("[$i/$($s.total)] $($p.name)")
+        $l.Add("  Package        : $($p.source) $($p.packageIdentifier)$(if ($p.publisher) { " (publisher $($p.publisher))" })")
+        $l.Add("  Planned        : version $($p.planned.version)$(if ($p.planned.scope) { ", scope $($p.planned.scope)" })")
+        $l.Add("  Status         : $($p.phase)$(if ($p.resolvedVersion) { ", version $($p.resolvedVersion)" })$(if ($p.attempts) { ", attempts $($p.attempts)" })$(if ($p.exitCode) { ", code $($p.exitCode)" })")
+        if ($p.waitingReason) { $l.Add("  Waiting for    : $($p.waitingReason)") }
+        if ($d.recorded) {
+            $l.Add("  Installer URL  : $(if ($d.installerUrl) { $d.installerUrl } else { 'not stated in the manifest' })")
+            $l.Add("  File           : $($d.fileName)$(if ($d.bytes) { " ($([Math]::Round([double] $d.bytes / 1MB, 1)) MB)" })$(if ($d.cacheFile) { ", cached as $($d.cacheFile)" })")
+            $l.Add("  SHA-256        : $($d.hashStatus); expected $(if ($d.expectedSha256) { $d.expectedSha256 } else { 'not recorded' }), actual $(if ($d.actualSha256) { $d.actualSha256 } else { 'not recorded' })")
+            if ($d.signature) { $l.Add("  Signature      : $($d.signature.status)$(if ($d.signature.signer) { " ($($d.signature.signer))" })") }
+        } elseif ($p.phase -notin 'Skipped', 'Download not started') {
+            $l.Add('  Installer      : downloaded by WinGet during the installation (WinGet checked its hash; WDB recorded no URL or hash)')
+        }
+        if ($p.installMethod) { $l.Add("  Method         : $(if ($p.installMethod -eq 'cache') { 'winget install with the verified download' } else { 'winget install (WinGet downloaded the installer)' })") }
+        if ($null -ne $d.seconds -or $null -ne $p.install.seconds) { $l.Add("  Timing         : $(if ($null -ne $d.seconds) { "download $($d.seconds) s" })$(if ($null -ne $d.seconds -and $null -ne $p.install.seconds) { ', ' })$(if ($null -ne $p.install.seconds) { "installation $($p.install.seconds) s" })") }
+        if ($p.message) { $l.Add("  Message        : $($p.message)") }
+        foreach ($x in @($p.events)) { $l.Add("    $(& $time $x.atUtc)  $($x.text)") }
+        $l.Add('')
+    }
+    foreach ($a in @($Audit.additionalSoftware)) { $l.Add("Additional software: $($a.name) - $($a.status). $($a.message)") }
+    $l.Add('')
+    foreach ($n in @($Audit.notes)) { $l.Add("Note: $n") }
+    return ($l -join "`r`n") + "`r`n"
+}
+
+<# Writes audit.json and audit.txt when something changed (at most every 10 s), or now with -Force. #>
+function Write-WdaAudit {
+    param([hashtable] $State, [hashtable] $Paths, [switch] $Force)
+    if (-not $Paths.ContainsKey('Audit')) { return }
+    if (-not $Force -and (-not $script:WdaAuditDirty -or ((Get-WdaNow) - $script:WdaAuditAt).TotalSeconds -lt $script:WdaAuditIntervalSeconds)) { return }
+    try {
+        $a = Get-WdaAudit $State $Paths
+        Write-WdaJson $Paths.Audit $a
+        $tmp = "$($Paths.AuditText).tmp"
+        [IO.File]::WriteAllText($tmp, (Format-WdaAuditText $a), (New-Object System.Text.UTF8Encoding $true))
+        Move-Item -LiteralPath $tmp -Destination $Paths.AuditText -Force
+        $script:WdaAuditDirty = $false
+        $script:WdaAuditAt = Get-WdaNow
+    } catch { Write-WdaLog "The installation audit could not be written: $($_.Exception.Message)" 'WARN' }
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -620,6 +795,7 @@ function Get-WdaKey { param([string] $Source, [string] $Id) "$($Source.ToLowerIn
 
 function Test-WdaPackageSpec {
     param([hashtable] $P)
+    if ($P.ContainsKey('invalid') -and $P['invalid']) { return [string] $P['invalid'] }
     $source = [string] $P.source
     $id = [string] $P.packageIdentifier
     if ($source -eq 'winget') { if ($id -cnotmatch $script:WingetId) { return "Invalid winget identifier '$id'." } }
@@ -670,7 +846,11 @@ function Get-WdaQueue {
         $k = Get-WdaKey $p.source $p.packageIdentifier
         if ($seen.ContainsKey($k)) { continue }
         $seen[$k] = $true
+        # Engine 1.9.0: an entry with fields the engine does not define is refused, not partly used.
+        $unknown = @(@($p.Keys) | Where-Object { $script:PackageFields -notcontains [string] $_ } | Select-Object -First 3)
         $queue += @{
+            invalid = $(if ($unknown.Count) { "Unknown configuration field(s) $(($unknown | ForEach-Object { "'$(([string] $_) -replace '[^A-Za-z0-9_-]', '?')'" }) -join ', '); the entry is refused." } else { '' })
+            publisher = $(if ($p.ContainsKey('publisher')) { [string] $p.publisher } else { '' })
             key = $k; packageIdentifier = [string] $p.packageIdentifier; source = [string] $p.source
             name = $(if ($p.displayName) { [string] $p.displayName } else { [string] $p.packageIdentifier })
             version = [string] $p.version; scope = [string] $p.scope
@@ -689,7 +869,7 @@ function Get-WdaQueue {
         $k = Get-WdaKey $n.source $n.packageIdentifier
         if ($seen.ContainsKey($k)) { continue }
         $seen[$k] = $true
-        $queue += @{ key = $k; packageIdentifier = $n.packageIdentifier; source = $n.source; name = $n.packageIdentifier
+        $queue += @{ key = $k; packageIdentifier = $n.packageIdentifier; source = $n.source; name = $n.packageIdentifier; invalid = ''; publisher = ''
                      version = $n.version; scope = $n.scope; interaction = 'unknown'; after = @(); inNative = $true; method = $n.source; portable = $null; verify = $null }
     }
     return , $queue
@@ -1380,6 +1560,10 @@ function Get-WdaVerificationWait {
 
 function Set-WdaVerification {
     param([hashtable] $Entry, [string] $Verification, [object[]] $Evidence = @(), [string] $Note = '', [string] $Wait = '', [string] $Version = '')
+    if ([string] $Entry['verification'] -ne $Verification) {
+        $what = @{ Verified = 'Installation verification passed'; Pending = 'Installation verification pending'; Failed = 'Installation verification failed'; NotApplicable = 'Installation verification not applicable' }
+        Add-WdaEvent $Entry "$(if ($what.ContainsKey($Verification)) { $what[$Verification] } else { "Verification: $Verification" })$(if ($Note) { ": $Note" })"
+    }
     $Entry.verification = $Verification
     $Entry.verificationEvidence = @(@($Evidence) | Where-Object { $_ -is [System.Collections.IDictionary] } | Select-Object -First 12 | ForEach-Object {
         $d = [string] $_['detail']; if ($d.Length -gt 500) { $d = $d.Substring(0, 500) }
@@ -1927,7 +2111,7 @@ function Get-WdaYamlKeys {
 #>
 function Read-WdaInstallerManifest {
     param([string] $Path)
-    $m = @{ Valid = $false; Reason = ''; InstallerCount = 0; PackageIdentifier = ''; PackageVersion = ''; InstallerType = ''; NestedInstallerType = ''; Sha256 = ''; Scope = ''; HasDependencies = $false }
+    $m = @{ Valid = $false; Reason = ''; InstallerCount = 0; PackageIdentifier = ''; PackageVersion = ''; InstallerType = ''; NestedInstallerType = ''; Sha256 = ''; Scope = ''; HasDependencies = $false; InstallerUrl = '' }
     try { $lines = @([IO.File]::ReadAllLines($Path, [Text.Encoding]::UTF8) | ForEach-Object { $_.TrimEnd() }) } catch { $m.Reason = "manifest unreadable: $($_.Exception.Message)"; return $m }
     $root = Get-WdaYamlKeys $lines 0
     if ($root.ContainsKey('PackageIdentifier')) { $m.PackageIdentifier = $root['PackageIdentifier'].Value }
@@ -1950,6 +2134,8 @@ function Read-WdaInstallerManifest {
     $m.InstallerType = (& $scalar 'InstallerType').ToLowerInvariant()
     $m.NestedInstallerType = (& $scalar 'NestedInstallerType').ToLowerInvariant()
     $m.Sha256 = (& $scalar 'InstallerSha256').ToUpperInvariant()
+    # Engine 1.9.0: where WinGet downloaded it from (the manifest's own record; for the audit only).
+    $m.InstallerUrl = ConvertTo-WdaSafeUrl (& $scalar 'InstallerUrl')
     $m.Scope = (& $scalar 'Scope').ToLowerInvariant()
     $dep = & $field 'Dependencies'
     if ($dep -and @(Get-WdaYamlChildren $dep.Lines $dep.At.Index).Count) { $m.HasDependencies = $true }
@@ -2039,6 +2225,7 @@ function Complete-WdaDownloadJob {
         $dl.status = 'Failed'; $dl.plan = 'online'; $dl.planReason = 'the download did not complete'; $dl.message = $Why; $dl.exitCode = $Code
         Remove-WdaCacheFolder $Paths $Job.Partial
         Write-WdaLog "  download of $($Entry.name) failed: $Why It is installed with winget install instead." 'WARN'
+        Add-WdaEvent $Entry "Download failed: $Why WinGet downloads it again during the installation (and checks the hash itself)."
     }
     if ($Result['TimedOut']) { & $fail "It did not finish within $($Settings.downloadTimeoutMinutes) min."; return }
     if ($null -eq $Result['ExitCode'] -or [int64] $Result.ExitCode -ne 0) {
@@ -2052,8 +2239,15 @@ function Complete-WdaDownloadJob {
     $man = Read-WdaInstallerManifest $f.Manifest
     if (-not $man.Valid) { & $fail "WinGet's manifest is not usable: $($man.Reason)."; return }
     if ($Entry['packageIdentifier'] -and $man.PackageIdentifier -ne [string] $Entry['packageIdentifier']) { & $fail "The manifest is for $($man.PackageIdentifier), not $($Entry['packageIdentifier'])."; return }
+    # Engine 1.9.0: what was downloaded, from where (the manifest's record), and both hashes.
+    $dl.installerUrl = $man.InstallerUrl
+    $dl.fileName = Protect-WdaText (Split-Path -Leaf $f.Installer) 160
+    $dl.expectedSha256 = $man.Sha256
     $hash = Get-WdaFileHash $f.Installer
-    if ($hash -ne $man.Sha256) { & $fail "The installer's SHA-256 ($hash) differs from WinGet's manifest ($($man.Sha256)); it was deleted and is never run."; return }
+    $dl.actualSha256 = $hash
+    if ($hash -ne $man.Sha256) { $dl.hashStatus = 'Mismatch'; & $fail "The installer's SHA-256 ($hash) differs from WinGet's manifest ($($man.Sha256)); it was deleted and is never run."; return }
+    $dl.hashStatus = 'Verified'
+    $dl.signature = Get-WdaInstallerSignature $f.Installer
     Remove-WdaCacheFolder $Paths $Job.Final
     try { Move-Item -LiteralPath $Job.Partial -Destination $Job.Final -Force } catch { & $fail "The verified download could not be moved into the cache: $($_.Exception.Message)"; return }
     $dl.status = 'Verified'
@@ -2067,6 +2261,8 @@ function Complete-WdaDownloadJob {
     elseif (-not $stage) { $dl.plan = 'online'; $dl.planReason = 'its identifier or version cannot be used as a WinGet folder name' }
     else { $dl.plan = 'cache'; $dl.planReason = "verified $($man.InstallerType) installer, handed to winget install" }
     $dl.message = "Downloaded and verified ($([Math]::Round($f.Bytes / 1MB, 1)) MB, $($man.InstallerType), SHA-256 matches WinGet's manifest)."
+    Add-WdaEvent $Entry ("Download completed: {0} {1} ({2:N1} MB, {3} s)" -f $dl.fileName, $man.PackageVersion, ($f.Bytes / 1MB), $dl.seconds)
+    Add-WdaEvent $Entry "SHA-256 verified against WinGet's manifest ($hash)$(if ($dl.signature.status -eq 'Valid') { "; publisher signature valid ($($dl.signature.signer))" } elseif ($dl.signature.status -ne 'NotChecked') { "; publisher signature: $($dl.signature.status)" })"
     Write-WdaLog ("  downloaded {0} {1} ({2:N1} MB, {3}, {4} s); install: {5}" -f $Entry.name, $man.PackageVersion, ($f.Bytes / 1MB), $man.InstallerType, $dl.seconds, $(if ($dl.plan -eq 'cache') { 'winget install with the verified download' } else { "winget install ($($dl.planReason))" }))
 }
 
@@ -2127,6 +2323,7 @@ function Update-WdaDownloads {
         }
         $script:WdaDownloads[$p.key] = @{ Handle = $h; Started = (Get-WdaNow); Partial = $partial; Final = $final }
         $dl.status = 'Downloading'; $dl.startedUtc = (Get-WdaNow).ToString('o'); $dl.attempts = [int] $dl.attempts + 1; $dl.message = ''
+        Add-WdaEvent $e "Download started (winget download $($p.source):$($p.packageIdentifier))"
         $active++; $changed++
     }
     if ([string] $State['downloadBlocked'] -ne $blocked) {
@@ -2533,10 +2730,97 @@ function Exit-WdaMutex {
 
 function Set-WdaPackage {
     param([hashtable] $Entry, [string] $Status, [string] $Message = '', $Code = $null)
+    $before = $(if ($Entry.ContainsKey('status')) { [string] $Entry['status'] } else { '' })
     $Entry.status = $Status
     if ($Message) { $Entry.message = $Message }
     if ($null -ne $Code) { $Entry.exitCode = [string] $Code }
     $Entry.updatedUtc = (Get-WdaNow).ToString('o')
+    # Engine 1.9.0: the timeline records changes of state, never repeated heartbeats.
+    if ($before -ne $Status) {
+        $label = $(if ($script:StatusLabels.ContainsKey($Status)) { $script:StatusLabels[$Status] } else { $Status })
+        Add-WdaEvent $Entry ("$label$(if ($Message) { ": $Message" })$(if ($null -ne $Code -and "$Code" -ne '') { " (code $Code)" })")
+    }
+}
+
+$script:StatusLabels = @{
+    Pending = 'Waiting'; Installing = 'Installing'; Succeeded = 'Installed'; AlreadyInstalled = 'Already installed'; Failed = 'Failed'
+    Unavailable = 'Unavailable'; RequiresInteraction = 'Requires attention'; RequiresRestart = 'Restart required'; SkippedByUser = 'Left out by you'
+    Skipped = 'Skipped'; NotAttempted = 'Not attempted'; Deferred = 'Deferred'
+}
+
+<# Text for logs, the audit and the monitor: one line, no control characters, secrets masked, bounded. #>
+function Protect-WdaText {
+    param($Text, [int] $Max = 300)
+    if ($null -eq $Text) { return '' }
+    $t = ([string] $Text) -replace '[\x00-\x1F\x7F]', ' '
+    $t = $t -replace '(?i)\b(password|passwd|pwd|passphrase|psk|token|secret|apikey|api_key|access_key|client_secret|productkey)\b(\s*[:=]\s*)\S+', '$1$2[hidden]'
+    $t = $t -replace '(?i)(https?://)[^/\s@]+@', '$1'
+    $t = $t -replace '\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\b', '[product key hidden]'
+    $t = $t -replace '-----BEGIN [A-Z ]*PRIVATE KEY-----.*', '[private key hidden]'
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
+    return $t
+}
+
+<#
+    An installer URL as recorded: http(s) only, without user name or password, credential-like query
+    parameters masked, at most 500 characters. Anything else is recorded as unknown ('').
+#>
+function ConvertTo-WdaSafeUrl {
+    param([string] $Url)
+    if (-not $Url -or $Url -notmatch '^(?i)https?://[^\s"<>`\x00-\x1F]+$' -or $Url.Length -gt 2000) { return '' }
+    $u = $Url -replace '^(?i)(https?://)[^/?#@]*@', '$1'
+    $u = $u -replace '(?i)([?&](?:[^=&#]*(?:token|sig|signature|key|secret|password|pwd|auth|credential|session|x-amz-[a-z-]+))=)[^&#]*', '$1[hidden]'
+    if ($u.Length -gt 500) { $u = $u.Substring(0, 497) + '...' }
+    return $u
+}
+
+<# Adds one timestamped event to an application's timeline (bounded: the first 8 and the latest events). #>
+function Add-WdaEvent {
+    param([hashtable] $Entry, [string] $Text)
+    if (-not $Entry) { return }
+    $list = New-Object System.Collections.ArrayList
+    if ($Entry.ContainsKey('events')) { foreach ($x in @($Entry['events'])) { if ($x -is [System.Collections.IDictionary]) { [void] $list.Add($x) } } }
+    [void] $list.Add(@{ atUtc = (Get-WdaNow).ToString('o'); text = (Protect-WdaText $Text 300) })
+    if ($list.Count -gt $script:WdaEventLimit) {
+        $keep = @($list[0..7]) + @($list[($list.Count - ($script:WdaEventLimit - 8))..($list.Count - 1)])
+        $list = New-Object System.Collections.ArrayList
+        foreach ($x in $keep) { [void] $list.Add($x) }
+    }
+    $Entry['events'] = @($list)
+    $script:WdaAuditDirty = $true
+}
+
+<#
+    Publisher signature of a downloaded installer, for the record only: WinGet's SHA-256 check is the
+    integrity gate, and many legitimate installers are unsigned. exe and msi only. System adapter.
+#>
+function Get-WdaInstallerSignature {
+    param([string] $Path)
+    if ($Path -notmatch '(?i)\.(exe|msi)$') { return @{ status = 'NotChecked'; signer = '' } }
+    try {
+        $s = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+        $subject = $(if ($s.SignerCertificate) { [string] $s.SignerCertificate.Subject } else { '' })
+        $cn = $(if ($subject -match '(?:^|,\s*)CN=("?)([^",]+)\1') { $Matches[2] } else { '' })
+        return @{ status = [string] $s.Status; signer = (Protect-WdaText $cn 120) }
+    } catch { return @{ status = 'UnknownError'; signer = '' } }
+}
+
+<# Engine 1.9.0: an Additional Software entry is data; $null when it may be used, else why it is refused. #>
+function Test-WdaAdditionalSpec {
+    param([hashtable] $A)
+    $unknown = @(@($A.Keys) | Where-Object { $script:AdditionalFields -notcontains [string] $_ })
+    if ($unknown.Count) { return 'it has configuration fields the engine does not define' }
+    if ([string] $A['id'] -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') { return 'its identifier is not valid' }
+    if ([string] $A['execution'] -notin 'manual', 'automatic') { return 'its execution mode is not valid' }
+    if ([string] $A['execution'] -ne 'automatic') { return $null }
+    if ([string] $A['installerType'] -notin 'exe', 'msi') { return 'only exe and msi installers can run automatically' }
+    if ([string] $A['fileName'] -cnotmatch $script:InstallerFileName) { return 'its file name is not a plain installer name' }
+    if ([string] $A['sha256'] -notmatch '^[0-9A-Fa-f]{64}$') { return 'it has no valid SHA-256' }
+    $tokens = @(@($A['silentArgs']) | Where-Object { $null -ne $_ })
+    if ($tokens.Count -gt 32) { return 'it has too many installer arguments' }
+    foreach ($t in $tokens) { if ($t -isnot [string] -or $t -cnotmatch $script:InstallerArgument) { return 'an installer argument contains characters that are not allowed' } }
+    if ([string] $A['downloadUrl'] -and (ConvertTo-WdaSafeUrl ([string] $A['downloadUrl'])) -ne [string] $A['downloadUrl']) { return 'its download address is not a plain http(s) address' }
+    return $null
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -2623,9 +2907,16 @@ function Add-WdaAttempt {
 function Initialize-WdaEntries {
     param([hashtable] $Config, [hashtable] $State, [object[]] $Queue)
     foreach ($p in $Queue) {
-        if ($State.packages.ContainsKey($p.key)) { continue }
+        if ($State.packages.ContainsKey($p.key)) {
+            # Engine 1.9.0: the plan as configured, for the audit (also for state written by earlier engines).
+            $x = $State.packages[$p.key]
+            if ($x -is [hashtable]) { $x.publisher = [string] $p['publisher']; $x.requestedVersion = [string] $p.version; $x.scope = [string] $p.scope; $x.plannedMethod = [string] $p.method }
+            continue
+        }
         $e = @{ key = $p.key; name = $p.name; packageIdentifier = $p.packageIdentifier; source = $p.source; status = 'Pending'
-                attempts = 0; exitCode = ''; message = ''; updatedUtc = (Get-WdaNow).ToString('o'); restart = ''; restartBoot = ''; interrupted = $false }
+                attempts = 0; exitCode = ''; message = ''; updatedUtc = (Get-WdaNow).ToString('o'); restart = ''; restartBoot = ''; interrupted = $false
+                publisher = [string] $p['publisher']; requestedVersion = [string] $p.version; scope = [string] $p.scope; plannedMethod = [string] $p.method }
+        Add-WdaEvent $e "Queued: $($p.source) package $($p.packageIdentifier)$(if ($p.version) { " version $($p.version)" } else { ' (latest available version)' })"
         $bad = Test-WdaPackageSpec $p
         if ($bad) { Set-WdaPackage $e 'Unavailable' "Not installed: $bad" }
         $State.packages[$p.key] = $e
@@ -2891,6 +3182,8 @@ function Complete-Wda {
         $result.settingsBackup = [ordered]@{ status = $(if ($State.backup) { [string] $State.backup['status'] } else { 'NotSearched' }); message = $(if ($State.backup) { [string] $State.backup['message'] } else { '' }) }
     }
     Write-WdaJson $Paths.Result $result
+    # Engine 1.9.0: the final installation audit, whatever changed last.
+    Write-WdaAudit $State $Paths -Force
     if (@(Get-WdaSettingsPlan $Config).Count -or ($Config.ContainsKey('migration') -and $Config['migration'] -is [hashtable])) {
         try { Write-WdaJson $Paths.Restoration (Get-WdaRestoration $Config $State $Status $packages $settings) } catch { Write-WdaLog "Could not write restoration.json: $($_.Exception.Message)" 'WARN' }
     }
@@ -3095,6 +3388,13 @@ function Invoke-WdaAdditional {
     foreach ($a in @($Config.additionalSoftware)) {
         $e = $State.additional[$a.id]
         if ($e.status -in $script:Terminal) { continue }
+        # Engine 1.9.0: validated as data before anything is used; a refused entry is never run.
+        $bad = $(if ($a -is [hashtable]) { Test-WdaAdditionalSpec $a } else { 'it is not a configuration entry' })
+        if ($bad) {
+            $e.failureClass = 'Integrity'
+            Set-WdaPackage $e 'Failed' "Refused: $bad; nothing was downloaded or run."
+            continue
+        }
         if ($a.execution -ne 'automatic') {
             $where = $(if ($a.downloadUrl) { "official download $($a.downloadUrl)" } else { 'the publisher' })
             $hash = $(if ($a.sha256) { "; verify SHA-256 $($a.sha256)" } else { '' })
@@ -3406,7 +3706,10 @@ function Invoke-WdaQueueCore {
             }
             # Engine 1.8.0: the runtime clock starts with the first package actually processed; waiting for the lock does not count.
             Start-WdaRuntime $Config $State 'waiting'
+            $lockFrom = Get-WdaNow
             $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)
+            $lockWait = ((Get-WdaNow) - $lockFrom).TotalSeconds
+            if ($lockWait -ge 5) { Add-WdaEvent $e ("Waited {0:N0} s for the installation lock (another installation was running)" -f $lockWait) }
             if (-not $lock) {
                 Save-WdaState $State $Paths
                 Write-WdaLog 'Another installation holds the install lock; trying again later.' 'WARN'
@@ -3509,7 +3812,9 @@ function Invoke-WdaQueueCore {
                 }
                 Write-WdaLog ("  installing {0} ({1}:{2}) attempt {3}/{4}{5}" -f $p.name, $p.source, $p.packageIdentifier, $e.attempts, $policy.maxAttempts, $(if ($staged) { ' with its verified download (winget install)' } else { '' }))
                 $instStart = Get-WdaNow
+                Add-WdaEvent $e "WinGet installation started$(if ($staged) { ' with the verified download' } else { ' (WinGet downloads the installer itself and checks its hash)' })"
                 $r = Install-WdaPackage $p ([int] $Config.packageTimeoutMinutes) $log
+                Add-WdaEvent $e ("WinGet installation ended: {0} after {1:N0} s" -f $(if ($r.TimedOut) { 'time limit reached' } elseif ($null -ne $r.ExitCode) { "exit code $($r.ExitCode)" } else { 'no exit code' }), [Math]::Max(0.0, ((Get-WdaNow) - $instStart).TotalSeconds))
                 # Engine 1.8.0 (timing): seconds spent in winget install, over all attempts.
                 $e.installSeconds = [Math]::Round([double] $e['installSeconds'] + [Math]::Max(0.0, ((Get-WdaNow) - $instStart).TotalSeconds), 1)
                 if (-not $e['installStartedUtc']) { $e.installStartedUtc = $instStart.ToString('o') }

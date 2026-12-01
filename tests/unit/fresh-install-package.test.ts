@@ -52,12 +52,12 @@ describe('package check before a fresh installation (133 applications, Office, o
 
   it('the current application engine with download-first and active-work runtime accounting', () => {
     const engine = text(find('ApplicationEngine.ps1')!);
-    expect(engine).toContain("$script:EngineVersion = '1.8.0'");
+    expect(engine).toContain("$script:EngineVersion = '1.9.0'");
     expect(engine).toMatch(/function Copy-WdaToWinGetStage/);
     expect(engine).toMatch(/function Test-WdaDeadline/);
     expect(engine).not.toMatch(/function Invoke-WdaLocalInstaller/);
     const cfg = JSON.parse(text(find('applications-config.json')!)) as Loose;
-    expect(cfg.engineVersion).toBe('1.8.0');
+    expect(cfg.engineVersion).toBe('1.9.0');
     expect(cfg.downloadFirst).toMatchObject({ enabled: true, prefetchDuringUpdates: true, installFromCache: true });
     expect(cfg.maxRuntimeHours).toBe(8);
   });

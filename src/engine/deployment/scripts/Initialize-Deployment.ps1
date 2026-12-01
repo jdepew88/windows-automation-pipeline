@@ -235,6 +235,22 @@ function Invoke-WddLaunchStage {
         return $rec
     }
     $installer = Join-Path $Paths.Package ($Stage.launcher -replace '/', '\')
+    # Application engine 1.9.0: the engine starts only as the signed release this package pins.
+    # A failure is final for this launch path (no retry, no fallback); the reason is recorded.
+    if ($Stage.id -eq 'applications') {
+        $v = Test-WddEngineRelease $Paths.Package
+        $rec.engineVerification = @{ status = $v.Status; reason = $v.Reason; message = $v.Message; version = $v.Version; releaseTag = $v.ReleaseTag; keyFingerprint = $v.KeyFingerprint; atUtc = $v.AtUtc }
+        if (-not $v.Ok) {
+            $rec.launchResult = 'LaunchFailed'
+            $rec.attempts = [Math]::Max([int] $rec.attempts, $MaxAttempts)
+            $rec.message = "The application engine was not started: $($v.Message)"
+            Add-WddActivity $Paths "Applications: engine verification failed ($($v.Reason)); the engine was not run." 'error'
+            Write-WddLog "Stage $($Stage.id): $($rec.message)" 'ERROR'
+            Save-WddState $Paths $State
+            return $rec
+        }
+        Write-WddLog $v.Message
+    }
     $rec.attempts = [int] $rec.attempts + 1
     $rec.launchResult = 'Launching'
     $rec.launchedUtc = (Get-WddNow).ToString('o')

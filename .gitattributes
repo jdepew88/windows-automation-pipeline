@@ -3,3 +3,5 @@
 tests/unit/fixtures/*.xml -text
 docs/samples/** -text
 *.ico binary
+release/** -text
+release-signing/** -text

@@ -20,7 +20,7 @@ import { DRIVER_STAGE } from '../drivers/contract';
  * native WinGet package list, which the engine reads at run time.
  */
 
-export const APP_ENGINE_VERSION = '1.8.0';
+export const APP_ENGINE_VERSION = '1.9.0';
 export const APP_STAGING_DIR = 'C:\\Windows\\Setup\\Scripts\\Applications';
 export const APP_ROOT = `${DATA_ROOT}\\Applications`;
 export const APP_TASK_NAME = 'Applications';
@@ -174,6 +174,8 @@ export interface ApplicationsConfig {
     packageIdentifier: string;
     source: string;
     displayName: string;
+    /** Engine 1.9.0: the publisher from the catalog (data for the audit; empty when unknown). */
+    publisher: string;
     version: string;
     scope: string;
     interaction: string;
@@ -243,6 +245,7 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
       packageIdentifier: x.ref.packageIdentifier,
       source: x.ref.source.toLowerCase(),
       displayName: x.displayName,
+      publisher: x.catalog?.publisher ?? '',
       version: x.ref.version,
       scope: x.ref.scope,
       interaction: x.interaction,
