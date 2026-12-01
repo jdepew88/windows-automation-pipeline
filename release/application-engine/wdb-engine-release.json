@@ -5,9 +5,9 @@
   "version": "1.9.0",
   "releaseTag": "app-engine-1.9.0",
   "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-  "sourceCommit": "fe2cbd09140b2ff81a03dd5c81ebcd489c2c1f2f",
+  "sourceCommit": "5815a6c4806643c16fcd73a1691d0fecf791fa8c",
   "configSchemaVersion": 1,
-  "createdUtc": "2026-12-01T05:59:37Z",
+  "createdUtc": "2026-12-01T06:16:22Z",
   "signer": {
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
@@ -17,23 +17,34 @@
     {
       "name": "ApplicationEngine.ps1",
       "packagePath": "scripts/applications/ApplicationEngine.ps1",
-      "size": 306392,
-      "sha256": "FD113E93AED912CA5F9B222B8B2141D0323AB2EFB82858B9FA24D44F618CAFDB",
-      "textSha256": "9C5F672416DB29B0CE1A58ED4AB777D598AC409F438AAD29C63AC55F024719C1"
+      "size": 307958,
+      "sha256": "85553408E07D74DE48D3F641D93AEDF170527E63872093304C4BECC9235B827C",
+      "textSha256": "0DB625D44E6E534937D0BD6CBB7AEB6213D71FE3C3B1CFBF988F67F5986899F0",
+      "required": true
     },
     {
       "name": "WinGetBootstrap.ps1",
       "packagePath": "scripts/applications/WinGetBootstrap.ps1",
       "size": 12556,
       "sha256": "CB63E91371AFFAE95F8999699D3E66F38AE2CF1AE77C555F521F65937A1CC4D4",
-      "textSha256": "9BA37DA96A3B1A077578BFA66D02865A194D35FA9CE1C1D979F2F2BC7D74BBFE"
+      "textSha256": "9BA37DA96A3B1A077578BFA66D02865A194D35FA9CE1C1D979F2F2BC7D74BBFE",
+      "required": true
     },
     {
       "name": "Install-ApplicationEngine.ps1",
       "packagePath": "scripts/applications/Install-ApplicationEngine.ps1",
-      "size": 9923,
-      "sha256": "B8908826C950E683B99697914FB94CBC7AAEC685D6E2E93DAB4DF93F6D1FADB6",
-      "textSha256": "5137FE95BFC939A9C11B4CCC65EFADE3B82ADBDF42F1EC5360925064DFFE99E4"
+      "size": 10977,
+      "sha256": "37A33B1B597DF4E2ACCD4A6B3B7BC0474D3294EBD605D77EAE0F30689816D632",
+      "textSha256": "1890F8CC96A46EA9360D85784E05518974BCE804A55CDCF144AF6ACDD30D32FC",
+      "required": true
+    },
+    {
+      "name": "WdbMigration.ps1",
+      "packagePath": "scripts/applications/WdbMigration.ps1",
+      "size": 106319,
+      "sha256": "7E1B86C9F47FAF73D4F6632037DC1DB030A984E179813519EEDA0319A783E8F3",
+      "textSha256": "FC1E37A89106CB55F7950C59E1C6612A78E770A196745A174D90EE7F00F700A1",
+      "required": false
     }
   ]
 }

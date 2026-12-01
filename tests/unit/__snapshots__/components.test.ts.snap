@@ -7230,8 +7230,21 @@ function Get-WdaConfig {
     }
     foreach ($k in @($defaults.Keys)) { if (-not $raw.ContainsKey($k) -or $null -eq $raw[$k]) { $raw[$k] = $defaults[$k] } }
     foreach ($k in 'packages', 'unresolved', 'additionalSoftware', 'manual', 'deselected') { $raw[$k] = @($raw[$k] | Where-Object { $_ }) }
+    # Engine 1.9.0: where the engine keeps its state and which task runs it are data too, so they are
+    # validated: a local folder only (never a network share or a path with ..), plain task names.
+    Assert-WdaConfigLocation $raw
     $raw.configDirectory = Split-Path -Parent ([IO.Path]::GetFullPath($Path))
     return $raw
+}
+
+$script:LocalFolder = '^[A-Za-z]:\\\\[A-Za-z0-9 ._()+-]{1,100}(\\\\[A-Za-z0-9 ._()+-]{1,100}){0,12}$'
+
+&lt;# Throws when the configured data folder or task is not a plain local folder / task name. #&gt;
+function Assert-WdaConfigLocation {
+    param([hashtable] $Config)
+    $root = [string] $Config['dataRoot']
+    if ($root -cnotmatch $script:LocalFolder -or $root -match '(^|\\\\)\\.\\.?(\\\\|$)') { throw "The configured data folder is not a plain local folder; the configuration is refused." }
+    if ([string] $Config['taskPath'] -cnotmatch '^\\\\[A-Za-z][A-Za-z0-9]{0,40}\\\\$' -or [string] $Config['taskName'] -cnotmatch '^[A-Za-z][A-Za-z0-9]{0,40}$') { throw 'The configured task name is not a plain name; the configuration is refused.' }
 }
 
 function Get-WdaPaths {
@@ -9656,9 +9669,13 @@ $script:StatusLabels = @{
 function Protect-WdaText {
     param($Text, [int] $Max = 300)
     if ($null -eq $Text) { return '' }
-    $t = ([string] $Text) -replace '[\\x00-\\x1F\\x7F]', ' '
-    $t = $t -replace '(?i)\\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey)\\b(\\s*[:=]\\s*)\\S+', '$1$2[hidden]'
+    $t = ([string] $Text) -replace '[\\x00-\\x1F\\x7F-\\x9F]', ' '
+    # Invisible and direction-changing characters (they could make one text look like another).
+    $t = $t -replace '[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2069\\uFEFF]', ''
+    $t = $t -replace '(?i)([?&amp;][^=&amp;\\s#]*(?:token|sig|signature|key|secret|password|pwd|auth|credential|session|x-amz-[a-z-]+)=)[^&amp;\\s#]*', '$1[hidden]'
+    $t = $t -replace '(?i)\\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey|credential)\\b(\\s*[:=]\\s*)(?!\\[hidden\\])\\S+', '$1$2[hidden]'
     $t = $t -replace '(?i)(https?://)[^/\\s@]+@', '$1'
+    $t = $t -replace '(?i)\\b([A-Z]:\\\\Users\\\\)[^\\\\\\s"]+', '$1&lt;user&gt;'
     $t = $t -replace '\\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\\b', '[product key hidden]'
     $t = $t -replace '-----BEGIN [A-Z ]*PRIVATE KEY-----.*', '[private key hidden]'
     if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
@@ -10300,7 +10317,9 @@ function Invoke-WdaAdditional {
             continue
         }
         if ($a.execution -ne 'automatic') {
-            $where = $(if ($a.downloadUrl) { "official download $($a.downloadUrl)" } else { 'the publisher' })
+            # Engine 1.9.0: the address as recorded (no user name, password or credential-like parameters).
+            $safeUrl = ConvertTo-WdaSafeUrl ([string] $a.downloadUrl)
+            $where = $(if ($safeUrl) { "official download $safeUrl" } else { 'the publisher' })
             $hash = $(if ($a.sha256) { "; verify SHA-256 $($a.sha256)" } else { '' })
             $e.failureClass = 'Manual'
             Set-WdaPackage $e 'RequiresInteraction' "Manual follow-up: install from $where$hash."
@@ -11771,6 +11790,19 @@ $dataRoot = $config.dataRoot
 $installDir = Join-Path $dataRoot 'Applications'
 $taskName = $config.taskName
 $taskPath = $config.taskPath
+# Engine 1.9.0: the folder that receives the elevated engine copy and the task that runs it are data,
+# so they are validated: a plain local folder (never a share), the deployment's own data folder.
+if ([string] $dataRoot -cnotmatch '^[A-Za-z]:\\\\[A-Za-z0-9 ._()+-]{1,100}(\\\\[A-Za-z0-9 ._()+-]{1,100}){0,12}$' -or [string] $dataRoot -match '(^|\\\\)\\.\\.?(\\\\|$)') {
+    throw 'The configured data folder is not a plain local folder; nothing was installed.'
+}
+$deploymentManifest = Join-Path $PSScriptRoot '..\\..\\deployment-manifest.json'
+if (Test-Path -LiteralPath $deploymentManifest) {
+    $dm = Get-Content -LiteralPath $deploymentManifest -Raw | ConvertFrom-Json
+    if ([string] $dm.dataRoot -ne [string] $dataRoot) { throw 'The configured data folder is not the deployment''s own data folder; nothing was installed.' }
+}
+if ([string] $taskPath -cnotmatch '^\\\\[A-Za-z][A-Za-z0-9]{0,40}\\\\$' -or [string] $taskName -cnotmatch '^[A-Za-z][A-Za-z0-9]{0,40}$') {
+    throw 'The configured task name is not a plain name; nothing was installed.'
+}
 
 if ($Uninstall) {
     Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
@@ -12647,9 +12679,12 @@ function Get-WddTextHash {
 function Protect-WddAuditText {
     param($Text, [int] $Max = 300)
     if ($null -eq $Text) { return '' }
-    $t = ([string] $Text) -replace '[\\x00-\\x1F\\x7F]', ' '
-    $t = $t -replace '(?i)\\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey)\\b(\\s*[:=]\\s*)\\S+', '$1$2[hidden]'
+    $t = ([string] $Text) -replace '[\\x00-\\x1F\\x7F-\\x9F]', ' '
+    $t = $t -replace '[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2069\\uFEFF]', ''
+    $t = $t -replace '(?i)([?&amp;][^=&amp;\\s#]*(?:token|sig|signature|key|secret|password|pwd|auth|credential|session|x-amz-[a-z-]+)=)[^&amp;\\s#]*', '$1[hidden]'
+    $t = $t -replace '(?i)\\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey|credential)\\b(\\s*[:=]\\s*)(?!\\[hidden\\])\\S+', '$1$2[hidden]'
     $t = $t -replace '(?i)(https?://)[^/\\s@]+@', '$1'
+    $t = $t -replace '(?i)\\b([A-Z]:\\\\Users\\\\)[^\\\\\\s"]+', '$1&lt;user&gt;'
     $t = $t -replace '\\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\\b', '[product key hidden]'
     if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
     return $t
@@ -12733,22 +12768,20 @@ function Get-WddSshKeygen {
     Returns @{ ExitCode; Output }. System adapter.
 #&gt;
 function Invoke-WddSignatureCheck {
-    param([string] $Tool, [string] $AllowedSigners, [string] $RevokedKeys, [string] $Signature, [byte[]] $Message)
-    foreach ($f in $AllowedSigners, $Signature, $RevokedKeys) { if ($f -and $f -match '["\\x00-\\x1F]') { return @{ ExitCode = $null; Output = 'unsafe path' } } }
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Tool
+    param([string] $Tool, [string] $AllowedSigners, [string] $RevokedKeys, [string] $Signature, [byte[]] $Message, [string] $WorkDir)
+    foreach ($f in $AllowedSigners, $Signature, $RevokedKeys, $WorkDir) { if ($f -and $f -match '["\\x00-\\x1F]') { return @{ ExitCode = $null; Output = 'unsafe path' } } }
+    # The message reaches ssh-keygen as a file handle on its standard input: byte for byte, whatever the
+    # console code page (a redirected .NET input stream would prepend a UTF-8 BOM at code page 65001).
+    $in = Join-Path $WorkDir 'message.bin'; $out = Join-Path $WorkDir 'out.txt'; $err = Join-Path $WorkDir 'err.txt'
+    [System.IO.File]::WriteAllBytes($in, $Message)
     $a = @('-Y', 'verify', '-f', "\`"$AllowedSigners\`"", '-I', $script:WddReleasePrincipal, '-n', $script:WddReleaseNamespace, '-s', "\`"$Signature\`"")
     if ($RevokedKeys) { $a += @('-r', "\`"$RevokedKeys\`"") }
-    $psi.Arguments = $a -join ' '
-    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
-    $p = [System.Diagnostics.Process]::Start($psi)
+    $p = Start-Process -FilePath $Tool -ArgumentList ($a -join ' ') -RedirectStandardInput $in -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -PassThru
+    $null = $p.Handle
     try {
-        $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
-        $p.StandardInput.BaseStream.Write($Message, 0, $Message.Length)
-        $p.StandardInput.Close()
         if (-not $p.WaitForExit(60000)) { try { $p.Kill() } catch { }; return @{ ExitCode = $null; Output = 'ssh-keygen did not finish within 60 seconds' } }
-        return @{ ExitCode = $p.ExitCode; Output = ("$($out.Result)\`n$($err.Result)").Trim() }
+        $text = "$([System.IO.File]::ReadAllText($out))\`n$([System.IO.File]::ReadAllText($err))"
+        return @{ ExitCode = $p.ExitCode; Output = $text.Trim() }
     } finally { $p.Dispose() }
 }
 
@@ -12760,11 +12793,21 @@ function Invoke-WddSignatureCheck {
 #&gt;
 function Test-WddEngineRelease {
     param([string] $PackageRoot)
-    $r = @{ Ok = $false; Status = 'Failed'; Reason = ''; Message = ''; Version = ''; ReleaseTag = ''; KeyFingerprint = ''; AtUtc = (Get-WddNow).ToString('o') }
+    $r = @{ Ok = $false; Status = 'Failed'; Reason = ''; Message = ''; Version = ''; ReleaseTag = ''; KeyFingerprint = ''; AtUtc = (Get-WddNow).ToString('o'); Files = @() }
     $fail = { param([string] $Reason, [string] $Text) $r.Reason = $Reason; $r.Message = "$Text $script:WddReleaseHelp"; $r }
     try { $m = Read-WddManifest (Join-Path $PackageRoot 'deployment-manifest.json') } catch { return (&amp; $fail 'MissingFiles' "The deployment manifest could not be read: $($_.Exception.Message)") }
     $pin = $m['engineRelease']
     if ($pin -isnot [hashtable]) {
+        # Only a package built before signed releases may have no pin: one whose engine is 1.9.0 or
+        # later, or that carries release files, never runs without them (fails closed).
+        $declared = $(if ($m['generator'] -is [hashtable]) { [string] $m['generator']['applicationEngine'] } else { '' })
+        $engineFile = Join-Path $PackageRoot 'scripts\\applications\\ApplicationEngine.ps1'
+        $inFile = ''
+        if (Test-Path -LiteralPath $engineFile -PathType Leaf) { $hit = Select-String -LiteralPath $engineFile -Pattern "^\\\`$script:EngineVersion = '(\\d+\\.\\d+\\.\\d+)'" | Select-Object -First 1; if ($hit) { $inFile = $hit.Matches[0].Groups[1].Value } }
+        $signedEra = { param([string] $v) $p = $null; [version]::TryParse($v, [ref] $p) -and $p -ge [version] '1.9.0' }
+        if ((&amp; $signedEra $declared) -or (&amp; $signedEra $inFile) -or (Test-Path -LiteralPath (Join-Path $PackageRoot 'release'))) {
+            return (&amp; $fail 'InvalidPin' 'The package does not name the signed engine release its engine requires.')
+        }
         $r.Ok = $true; $r.Status = 'NotPinned'
         $r.Message = 'This package was built before signed engine releases (application engine 1.9.0); there is no release to verify.'
         return $r
@@ -12800,7 +12843,7 @@ function Test-WddEngineRelease {
             $copy[$k] = Join-Path $work "$k.txt"
             [System.IO.File]::WriteAllText($copy[$k], (&amp; $canon $path[$k]) + "\`n", (New-Object System.Text.ASCIIEncoding))
         }
-        $check = Invoke-WddSignatureCheck $tool.Path $copy.allowedSigners $copy.revokedKeys $copy.signature $bytes
+        $check = Invoke-WddSignatureCheck $tool.Path $copy.allowedSigners $copy.revokedKeys $copy.signature $bytes $work
     } catch {
         $check = @{ ExitCode = $null; Output = $_.Exception.Message }
     } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
@@ -12819,13 +12862,17 @@ function Test-WddEngineRelease {
     }
     $listed = @(@($rel['files']) | Where-Object { $_ -is [hashtable] })
     if (-not @($listed | Where-Object { $_['name'] -eq 'ApplicationEngine.ps1' }).Count -or -not @($listed | Where-Object { $_['name'] -eq 'Install-ApplicationEngine.ps1' }).Count) { return (&amp; $fail 'VersionMismatch' 'The signed release does not list the application engine.') }
+    $verified = @()
     foreach ($f in $listed) {
         $rp = [string] $f['packagePath']
         if (-not (Test-WddRelativePath $rp) -or $rp -notmatch '^scripts/applications/[^/\\\\]+\\.ps1$' -or [string] $f['textSha256'] -notmatch '^[0-9A-F]{64}$') { return (&amp; $fail 'VersionMismatch' 'The signed release lists an invalid file.') }
         $fp = Join-Path $PackageRoot ($rp -replace '/', '\\')
-        if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) { return (&amp; $fail 'MissingFiles' "The engine file $rp is missing.") }
+        # A file the release marks as not required (WdbMigration.ps1) may be absent; when present it must be the signed one.
+        if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) { if ($f['required'] -eq $false) { continue }; return (&amp; $fail 'MissingFiles' "The engine file $rp is missing.") }
         if ((Get-WddTextHash $fp) -ne [string] $f['textSha256']) { return (&amp; $fail 'EngineModified' "The engine file $rp is not the signed one (its SHA-256 differs from release $($r.ReleaseTag)).") }
+        $verified += $rp
     }
+    $r.Files = @($verified)
     # The configuration must be the schema this engine release reads (the configuration is data only).
     $cfgPath = Join-Path $PackageRoot 'scripts\\applications\\applications-config.json'
     if (Test-Path -LiteralPath $cfgPath) {
@@ -12833,7 +12880,7 @@ function Test-WddEngineRelease {
         if ($cfg -isnot [hashtable] -or [int] $cfg['schemaVersion'] -ne [int] $rel['configSchemaVersion']) { return (&amp; $fail 'VersionMismatch' "The application configuration is not schema $($rel['configSchemaVersion']), which engine $($r.Version) reads.") }
     }
     $r.Ok = $true; $r.Status = 'Verified'
-    $r.Message = "Application engine $($r.Version) verified: release $($r.ReleaseTag), $($listed.Count) file(s), signed by $script:WddReleasePrincipal with key $($r.KeyFingerprint)."
+    $r.Message = "Application engine $($r.Version) verified: release $($r.ReleaseTag), $($verified.Count) file(s), signed by $script:WddReleasePrincipal with key $($r.KeyFingerprint)."
     return $r
 }
 
@@ -14464,6 +14511,11 @@ function Invoke-WddLaunchStage {
     # A failure is final for this launch path (no retry, no fallback); the reason is recorded.
     if ($Stage.id -eq 'applications') {
         $v = Test-WddEngineRelease $Paths.Package
+        # The installer that starts is one of the files just verified (the launcher path comes from the package manifest).
+        if ($v.Ok -and $v.Status -eq 'Verified' -and (([string] $Stage.launcher) -replace '\\\\', '/') -cnotin @($v.Files)) {
+            $v.Ok = $false; $v.Status = 'Failed'; $v.Reason = 'LauncherNotSigned'
+            $v.Message = "The stage would start $($Stage.launcher), which is not a file of the signed release. $script:WddReleaseHelp"
+        }
         $rec.engineVerification = @{ status = $v.Status; reason = $v.Reason; message = $v.Message; version = $v.Version; releaseTag = $v.ReleaseTag; keyFingerprint = $v.KeyFingerprint; atUtc = $v.AtUtc }
         if (-not $v.Ok) {
             $rec.launchResult = 'LaunchFailed'
@@ -22159,9 +22211,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "version": "1.9.0",
   "releaseTag": "app-engine-1.9.0",
   "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-  "sourceCommit": "fe2cbd09140b2ff81a03dd5c81ebcd489c2c1f2f",
+  "sourceCommit": "5815a6c4806643c16fcd73a1691d0fecf791fa8c",
   "configSchemaVersion": 1,
-  "createdUtc": "2026-12-01T05:59:37Z",
+  "createdUtc": "2026-12-01T06:16:22Z",
   "signer": {
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
@@ -22171,23 +22223,34 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "name": "ApplicationEngine.ps1",
       "packagePath": "scripts/applications/ApplicationEngine.ps1",
-      "size": 306392,
-      "sha256": "FD113E93AED912CA5F9B222B8B2141D0323AB2EFB82858B9FA24D44F618CAFDB",
-      "textSha256": "9C5F672416DB29B0CE1A58ED4AB777D598AC409F438AAD29C63AC55F024719C1"
+      "size": 307958,
+      "sha256": "85553408E07D74DE48D3F641D93AEDF170527E63872093304C4BECC9235B827C",
+      "textSha256": "0DB625D44E6E534937D0BD6CBB7AEB6213D71FE3C3B1CFBF988F67F5986899F0",
+      "required": true
     },
     {
       "name": "WinGetBootstrap.ps1",
       "packagePath": "scripts/applications/WinGetBootstrap.ps1",
       "size": 12556,
       "sha256": "CB63E91371AFFAE95F8999699D3E66F38AE2CF1AE77C555F521F65937A1CC4D4",
-      "textSha256": "9BA37DA96A3B1A077578BFA66D02865A194D35FA9CE1C1D979F2F2BC7D74BBFE"
+      "textSha256": "9BA37DA96A3B1A077578BFA66D02865A194D35FA9CE1C1D979F2F2BC7D74BBFE",
+      "required": true
     },
     {
       "name": "Install-ApplicationEngine.ps1",
       "packagePath": "scripts/applications/Install-ApplicationEngine.ps1",
-      "size": 9923,
-      "sha256": "B8908826C950E683B99697914FB94CBC7AAEC685D6E2E93DAB4DF93F6D1FADB6",
-      "textSha256": "5137FE95BFC939A9C11B4CCC65EFADE3B82ADBDF42F1EC5360925064DFFE99E4"
+      "size": 10977,
+      "sha256": "37A33B1B597DF4E2ACCD4A6B3B7BC0474D3294EBD605D77EAE0F30689816D632",
+      "textSha256": "1890F8CC96A46EA9360D85784E05518974BCE804A55CDCF144AF6ACDD30D32FC",
+      "required": true
+    },
+    {
+      "name": "WdbMigration.ps1",
+      "packagePath": "scripts/applications/WdbMigration.ps1",
+      "size": 106319,
+      "sha256": "7E1B86C9F47FAF73D4F6632037DC1DB030A984E179813519EEDA0319A783E8F3",
+      "textSha256": "FC1E37A89106CB55F7950C59E1C6612A78E770A196745A174D90EE7F00F700A1",
+      "required": false
     }
   ]
 }
@@ -22196,8 +22259,8 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 -----BEGIN SSH SIGNATURE-----
 U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg64S6CDs0oGXLfVtw5PyPreI9bL
 YW/Z4D8sKOW2tFUbgAAAASd2RiLWVuZ2luZS1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABT
-AAAAC3NzaC1lZDI1NTE5AAAAQN3sFiPn1/atT0QPYh5OIPB3W+LcqI6jtFu0KTY0Pi6Agn
-A3lpWepopNEvW1tJHmfMcRR/LdqDJUJSAbI8obbwY=
+AAAAC3NzaC1lZDI1NTE5AAAAQMYXj0TtkTQpYSWDSSnz8HhjqqyaL9AlBwGfbqGuKTNhdC
+3/IWqkuIjRlTQD2jVgLCkgOvl5H5Za15xhnK8gmgY=
 -----END SSH SIGNATURE-----
 		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\allowed_signers">
@@ -22306,7 +22369,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "8B21A97AD41CD3A8",
+  "packageId": "D6FB0060F02EB94D",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -22321,14 +22384,14 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     "version": "1.9.0",
     "releaseTag": "app-engine-1.9.0",
     "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-    "sourceCommit": "fe2cbd09140b2ff81a03dd5c81ebcd489c2c1f2f",
-    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/fe2cbd09140b2ff81a03dd5c81ebcd489c2c1f2f/src/engine/applications/scripts",
+    "sourceCommit": "5815a6c4806643c16fcd73a1691d0fecf791fa8c",
+    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/5815a6c4806643c16fcd73a1691d0fecf791fa8c/src/engine/applications/scripts",
     "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.9.0",
     "configSchemaVersion": 1,
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
     "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs",
-    "manifestSha256": "68A64496B38E4C11E93EEAE42F554C2B0236BB968EE69CAF2C0419079BFE257C",
+    "manifestSha256": "CB19EFC1D10B804428FD12AC2BE2ECEB0C8C70B9A18680BCB22FE60593413207",
     "files": {
       "manifest": "release/wdb-engine-release.json",
       "signature": "release/wdb-engine-release.json.sig",
@@ -22838,9 +22901,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/common/DeploymentCommon.ps1",
       "role": "orchestrator",
-      "size": 96723,
-      "sha256": "4D6CBD670F8421CF824BCECCDA0C618477EB91AE0FB979AE0A333E13035396B8",
-      "textSha256": "8DBA4D921C9209EF17019E1651CAD8789EBDE0DB4130738D10E4730AA2823475",
+      "size": 98505,
+      "sha256": "2690213A2D3B13772FE3FDB7A02BE98B0CC0C8B354E413D07FE80FA4D6230865",
+      "textSha256": "55037F7D8427F5309E688E5D5154E1A922481E7A324B18047C0B748AA899E18A",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentCommon.ps1"
     },
     {
@@ -22862,9 +22925,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/bootstrap/Initialize-Deployment.ps1",
       "role": "orchestrator",
-      "size": 29258,
-      "sha256": "659097F174761CFD729D7FF8481E5CC91CBA991570367897FC52011F317804AC",
-      "textSha256": "463434770D23A79E7CCE0D6A748516C3C757840D4B4ABE3388E4A20C1CBAF247",
+      "size": 29737,
+      "sha256": "A25CEE8DA813D6268BBB173FAABA4340591FCA08968D890B06EA943132249F87",
+      "textSha256": "A75DC681F36A4235E0C152DEAD8808A15450B3899635E53DF8A7395AD6A5E1A0",
       "embedded": "Deployment\\\\scripts\\\\bootstrap\\\\Initialize-Deployment.ps1"
     },
     {
@@ -23014,9 +23077,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 306392,
-      "sha256": "FD113E93AED912CA5F9B222B8B2141D0323AB2EFB82858B9FA24D44F618CAFDB",
-      "textSha256": "9C5F672416DB29B0CE1A58ED4AB777D598AC409F438AAD29C63AC55F024719C1",
+      "size": 307958,
+      "sha256": "85553408E07D74DE48D3F641D93AEDF170527E63872093304C4BECC9235B827C",
+      "textSha256": "0DB625D44E6E534937D0BD6CBB7AEB6213D71FE3C3B1CFBF988F67F5986899F0",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -23030,9 +23093,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/Install-ApplicationEngine.ps1",
       "role": "engine",
-      "size": 9923,
-      "sha256": "B8908826C950E683B99697914FB94CBC7AAEC685D6E2E93DAB4DF93F6D1FADB6",
-      "textSha256": "5137FE95BFC939A9C11B4CCC65EFADE3B82ADBDF42F1EC5360925064DFFE99E4",
+      "size": 10977,
+      "sha256": "37A33B1B597DF4E2ACCD4A6B3B7BC0474D3294EBD605D77EAE0F30689816D632",
+      "textSha256": "1890F8CC96A46EA9360D85784E05518974BCE804A55CDCF144AF6ACDD30D32FC",
       "embedded": "Applications\\\\Install-ApplicationEngine.ps1"
     },
     {
@@ -23054,17 +23117,17 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "release/wdb-engine-release.json",
       "role": "release",
-      "size": 1514,
-      "sha256": "68A64496B38E4C11E93EEAE42F554C2B0236BB968EE69CAF2C0419079BFE257C",
-      "textSha256": "68A64496B38E4C11E93EEAE42F554C2B0236BB968EE69CAF2C0419079BFE257C",
+      "size": 1914,
+      "sha256": "CB19EFC1D10B804428FD12AC2BE2ECEB0C8C70B9A18680BCB22FE60593413207",
+      "textSha256": "CB19EFC1D10B804428FD12AC2BE2ECEB0C8C70B9A18680BCB22FE60593413207",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json"
     },
     {
       "path": "release/wdb-engine-release.json.sig",
       "role": "release",
       "size": 313,
-      "sha256": "72002E828FF2734B05B4B19FC373DEDF91F5C5C6EC25A54CBD41A33FA7A4D7C5",
-      "textSha256": "72002E828FF2734B05B4B19FC373DEDF91F5C5C6EC25A54CBD41A33FA7A4D7C5",
+      "sha256": "3C01F6A2089A7DF55A1F40878113848131D91C76D30AD2ECF26332DF17AB3E3B",
+      "textSha256": "3C01F6A2089A7DF55A1F40878113848131D91C76D30AD2ECF26332DF17AB3E3B",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json.sig"
     },
     {
