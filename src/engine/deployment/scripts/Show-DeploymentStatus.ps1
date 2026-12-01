@@ -121,6 +121,13 @@ function Format-WddStatus {
         $what = $(if ($st.Contains('activity') -and $st.activity) { $st.activity } else { "$($st.status) $($st.detail)".Trim() })
         $l.Add(('{0,-22} {1,-16} {2}' -f $st.name, $c, $what))
         if ($st.id -eq 'applications') {
+            # Application engine 1.9.0: the plain summary first ("Installing applications - 80 of 160").
+            if ($st.Contains('counts') -and $st.counts.Contains('breakdown') -and $st.counts['breakdown'] -is [System.Collections.IDictionary] -and [int] $st.counts['breakdown']['total']) {
+                $hb = $st.counts['breakdown']
+                $open = [int] $hb['pending'] + [int] $hb['installing'] + [int] $hb['waitingDependency']
+                $pos = [Math]::Min([int] $hb['total'], [int] $hb['total'] - $open + $(if ([int] $hb['installing']) { 1 } else { 0 }))
+                $l.Add("  $(if ($st.current) { 'Installing applications' } else { 'Applications' }) - $pos of $([int] $hb['total']): current $(if ($st.current) { $st.current } else { '-' }); verified $([int] $hb['installed']), failed $([int] $hb['failed']), waiting $([int] $hb['pending'] + [int] $hb['waitingDependency'])")
+            }
             if ($st.current) { $l.Add("  installing now: $($st.current) (progress unavailable: WinGet does not report it)") }
             if ($null -ne $st.total -and [int] $st.total -gt 0) { $l.Add("  applications: $($st.done) of $($st.total) done, $([int] $st.total - [int] $st.done) remaining$(if ($st.Contains('counts') -and $st.counts.Contains('failed') -and [int] $st.counts.failed) { ", $($st.counts.failed) failed" })") }
             # Application engine 1.7.0: the groups add up to the number of applications.
@@ -168,7 +175,66 @@ function Format-WddStatus {
     if ($State -and $State.status -in 'StagingFailed', 'IntegrityFailed') { $l.Add("FAILED: $($State.message)"); $l.Add('') }
     if (Test-Path -LiteralPath $Paths.ReportText) { $l.Add("Report: $($Paths.ReportText)") }
     $l.Add("Logs  : $($Paths.Log)")
+    # Application engine 1.9.0: per-application details on request (D), the installation report path.
+    if ($script:WddShowDetails) { foreach ($x in @(Format-WddApplicationDetails $Paths)) { $l.Add($x) } }
+    if (Test-Path -LiteralPath $Paths.AppAuditText) { $l.Add("Installation report: $($Paths.AppAuditText)") }
     [pscustomobject]@{ Text = ($l -join "`r`n"); Done = [bool] ($State -and $State.status -in 'Completed', 'StagingFailed', 'IntegrityFailed') }
+}
+
+$script:WddShowDetails = $false
+
+<# The applications that changed most recently, with their evidence and latest events (the full list is in the saved report). #>
+function Format-WddApplicationDetails {
+    param([hashtable] $Paths, [int] $Count = 6)
+    $a = Get-WddApplicationAudit $Paths
+    $l = New-Object System.Collections.Generic.List[string]
+    $l.Add('')
+    $l.Add('APPLICATION DETAILS (D hides them; L saves the full report to the desktop)')
+    if (-not $a) { $l.Add('  The application engine has not written its installation report yet.'); return $l }
+    $v = $a.engine.verification
+    $l.Add("  Application engine $($a.engine.version)$(if ($v) { ": $($v.message)" })")
+    $latest = { param($p) $t = @($p.events | ForEach-Object { $_.atUtc }) | Sort-Object | Select-Object -Last 1; [string] $t }
+    $index = @{}; $i = 0; foreach ($p in @($a.packages)) { $i++; $index[$p.key] = $i }
+    foreach ($p in @($a.packages | Sort-Object { & $latest $_ } -Descending | Select-Object -First $Count)) {
+        $d = $p.download
+        $l.Add("  [$($index[$p.key])/$($a.summary.total)] $($p.name) - $($p.phase)")
+        $l.Add("      $($p.source) $($p.packageIdentifier)$(if ($p.publisher) { ", $($p.publisher)" }); requested $($p.planned.version)$(if ($p.resolvedVersion) { ", resolved $($p.resolvedVersion)" })")
+        if ($d.recorded) {
+            $l.Add("      URL $(if ($d.installerUrl) { $d.installerUrl } else { 'not stated in the manifest' })")
+            $l.Add("      file $($d.fileName); SHA-256 $($d.hashStatus) $($d.actualSha256)$(if ($d.signature) { "; signature $($d.signature.status)" })")
+        }
+        foreach ($e in @($p.events | Select-Object -Last 4)) { $t = ConvertTo-WddDate $e.atUtc; $l.Add("      $(if ($t) { $t.ToLocalTime().ToString('HH:mm:ss') } else { '--:--:--' })  $($e.text)") }
+    }
+    return $l
+}
+
+<# Copies the installation report (TXT and JSON) to the desktop. Returns what happened, in one line. #>
+function Save-WddApplicationReport {
+    param([hashtable] $Paths)
+    $t = Get-WddApplicationAuditText $Paths
+    $a = Get-WddApplicationAudit $Paths
+    if (-not $t -or -not $a) { return 'The application engine has not written its installation report yet.' }
+    $desk = [Environment]::GetFolderPath('Desktop')
+    $name = "Installation report $((Get-Date).ToString('yyyy-MM-dd HHmmss'))"
+    try {
+        [System.IO.File]::WriteAllText((Join-Path $desk "$name.txt"), $t, (New-Object System.Text.UTF8Encoding $true))
+        [System.IO.File]::WriteAllText((Join-Path $desk "$name.json"), ($a | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding $false))
+        return "Saved to the desktop: $name.txt and $name.json"
+    } catch { return "The report could not be saved: $($_.Exception.Message)" }
+}
+
+<# Waits for the next refresh; D toggles the details, L saves the report (an interactive console only). #>
+function Wait-WddRefresh {
+    param([hashtable] $Paths, [int] $Seconds)
+    $until = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $until) {
+        $key = $null
+        try { if ([Console]::KeyAvailable) { $key = [Console]::ReadKey($true).Key } } catch { Start-Sleep -Seconds ([Math]::Max(1, [int] ($until - (Get-Date)).TotalSeconds)); return '' }
+        if ($key -eq [ConsoleKey]::D) { $script:WddShowDetails = -not $script:WddShowDetails; return '' }
+        if ($key -eq [ConsoleKey]::L) { return (Save-WddApplicationReport $Paths) }
+        Start-Sleep -Milliseconds 250
+    }
+    return ''
 }
 
 <# Phase 9: the technician report, once it has been written for the finished deployment. #>
@@ -215,6 +281,7 @@ if ($script:ShowMain) {
         if (-not $window) { Write-Output 'The deployment progress window is already open.'; exit 0 }
         try { $Host.UI.RawUI.WindowTitle = 'Deployment Progress - Windows Deployment Builder' } catch { }
     }
+    $saved = ''
     try {
         do {
             $state = (Read-WddDeploymentState $paths).State
@@ -223,8 +290,9 @@ if ($script:ShowMain) {
             Write-Output $out.Text
             if (-not $script:ShowArgs.Watch -or $out.Done) { break }
             Write-Output ''
-            Write-Output "Refreshing every $($script:ShowArgs.Interval) s ($((Get-Date).ToString('HH:mm:ss'))). You can close this window; the deployment continues."
-            Start-Sleep -Seconds $script:ShowArgs.Interval
+            if ($saved) { Write-Output $saved; $saved = '' }
+            Write-Output "Refreshing every $($script:ShowArgs.Interval) s ($((Get-Date).ToString('HH:mm:ss'))). D: $(if ($script:WddShowDetails) { 'hide' } else { 'show' }) application details. L: save the detailed log to the desktop. You can close this window; the deployment continues."
+            $saved = Wait-WddRefresh $paths $script:ShowArgs.Interval
         } while ($true)
         if ($script:ShowArgs.Watch -and $state -and $state.status -eq 'Completed') {
             # Verification runs right after completion: wait for its report (at most 5 minutes), open it once.

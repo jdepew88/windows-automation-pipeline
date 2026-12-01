@@ -49,7 +49,7 @@ export function encodeScript(content: string): Uint8Array {
 }
 
 /** What the answer-file extraction writes, hashed (LF, trimmed, UTF-8): Get-WddTextHash. */
-export const releaseTextHash = (content: string): string => sha256(utf8(content.replace(/^﻿/, '').replace(/\r\n?/g, '\n').trim()));
+export const releaseTextHash = (content: string): string => sha256(utf8(content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim()));
 
 export interface EngineReleaseFile {
   name: string;

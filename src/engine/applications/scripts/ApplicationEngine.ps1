@@ -149,7 +149,7 @@ $script:InstallerArgument = '^[^\x00-\x1F"`$;|&<>'']{1,200}$'
 $script:WdaEventLimit = 40
 $script:WdaAuditDirty = $false
 $script:WdaAuditAt = [datetime]::MinValue
-$script:WdaAuditIntervalSeconds = 10
+$script:WdaAuditIntervalSeconds = 15
 $script:AuditFormat = 'windows-deployment-builder/application-audit'
 $script:AuditSchemaVersion = 1
 # Engine 1.6.0: the catalog's verify block (catalog.ts VERIFY_FILE / VERIFY_REGISTRY_KEY / appx names), validated again here.
@@ -770,7 +770,7 @@ function Format-WdaAuditText {
     return ($l -join "`r`n") + "`r`n"
 }
 
-<# Writes audit.json and audit.txt when something changed (at most every 10 s), or now with -Force. #>
+<# Writes audit.json and audit.txt when something changed (at most every 15 s; about 0.5 s for 160 applications), or now with -Force. #>
 function Write-WdaAudit {
     param([hashtable] $State, [hashtable] $Paths, [switch] $Force)
     if (-not $Paths.ContainsKey('Audit')) { return }

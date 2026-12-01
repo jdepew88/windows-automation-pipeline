@@ -260,8 +260,15 @@ Test-Scenario 'engine 1.9.0: the application engine starts only as the signed re
     $again = Invoke-WddLaunchStage $stage $script:Paths $state (Get-WddIdentity) 2
     Assert-Equal "$($again.launchResult) $(@($script:Installers).Count)" "LaunchFailed $launched" 'still refused, still nothing started'
     # The recovery tool re-verifies before it restarts the engine.
+    # Its own package check refuses a changed file before anything else.
     $rr = Invoke-WdrRecovery $script:Manifest $script:Paths 'Resume'
-    Assert-True (@($rr.Refused | Where-Object { $_.operationId -eq 'stage:applications' -and $_.reason -match 'failed verification' }).Count -eq 1) "recovery refuses the changed engine ($(@($rr.Refused | ForEach-Object { $_.reason }) -join '; '))"
+    Assert-Equal $rr.Outcome 'IntegrityFailed' 'recovery refuses the changed engine'
+    # An unchanged engine that cannot be verified (no Windows ssh-keygen): the recovery tool does not run it either.
+    [IO.File]::WriteAllText($engine, ([IO.File]::ReadAllText($engine) -replace "`r`nStart-Process calc.exe$", ''))
+    function Get-WddSshKeygen { @{ Path = $null; Reason = 'the Windows OpenSSH client (ssh-keygen.exe) is not installed' } }
+    $rr = Invoke-WdrRecovery $script:Manifest $script:Paths 'Resume'
+    Remove-Item Function:Get-WddSshKeygen
+    Assert-True (@($rr.Refused | Where-Object { $_.operationId -eq 'stage:applications' -and $_.reason -match 'failed verification' }).Count -eq 1) "recovery does not run an unverified engine ($($rr.Outcome): $(@($rr.Refused | ForEach-Object { $_.reason }) -join '; '))"
     Assert-Equal @($script:Installers).Count $launched 'the recovery tool started nothing'
     $act = Get-Content -LiteralPath $script:Paths.Activity -Raw
     Assert-True ($act -match 'engine verification failed \(EngineModified\)') 'activity names the failure'

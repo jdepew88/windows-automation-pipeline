@@ -235,6 +235,46 @@ Test-Scenario 'after the deployment: final results (read-only), then the monitor
     Assert-Equal (Read-WddJson $script:Paths.MonitorInfo).mode 'stopped' 'the progress window is told'
 }
 
+Test-Scenario 'engine 1.9.0: application details and the installation report: token required, allowlisted fields only, secrets masked, files offered as downloads' {
+    Reset-MonitorSim
+    $h = @{ Authorization = "Bearer $($script:Token)" }
+    # Before the engine has written its report.
+    Assert-Equal (Invoke-WddMonitorRequest 'GET' '/api/applications' $h (Get-Context)).Status 404 'nothing yet'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $script:Paths.AppAudit) -Force | Out-Null
+    $audit = [ordered]@{
+        format = 'windows-deployment-builder/application-audit'; schemaVersion = 1; generatedUtc = '2026-11-30T12:00:00Z'
+        engine = @{ version = '1.9.0'; verification = @{ status = 'Verified'; message = 'Application engine 1.9.0 verified'; releaseTag = 'app-engine-1.9.0'; keyFingerprint = 'SHA256:x' } }
+        summary = @{ total = 2; installedAndVerified = 1; installing = 1; failed = 0; attention = 0; notAttempted = 0; skipped = 0; waiting = 0; current = 'Mozilla Firefox' }
+        packages = @(
+            @{ key = 'winget:mozilla.firefox'; name = 'Mozilla Firefox'; publisher = 'Mozilla'; packageIdentifier = 'Mozilla.Firefox'; source = 'winget'; phase = 'Installing'; status = 'Installing'
+               planned = @{ version = 'latest'; scope = ''; method = 'winget' }; message = 'Wi-Fi password=hunter2 used'; secretField = 'MUST-NOT-APPEAR'
+               download = @{ recorded = $true; installerUrl = 'https://user:pw@download.example.invalid/firefox.exe'; fileName = 'Firefox Setup.exe'; expectedSha256 = ('A' * 64); actualSha256 = ('A' * 64); hashStatus = 'Verified'; signature = @{ status = 'Valid'; signer = 'Mozilla Corporation' }; localPath = 'C:\Users\Alex\AppData\Local\Temp\x' }
+               events = @(@{ atUtc = '2026-11-30T12:00:01Z'; text = 'Download started' }, @{ atUtc = '2026-11-30T12:00:05Z'; text = "SHA-256 verified`r`ninjected line" }) }
+        )
+        notes = @('planned: ...')
+    }
+    [IO.File]::WriteAllText($script:Paths.AppAudit, ($audit | ConvertTo-Json -Depth 10))
+    [IO.File]::WriteAllText($script:Paths.AppAuditText, "Windows Deployment Builder - application installation report`r`nMessage: token=abc123`r`n")
+    foreach ($p in '/api/applications', '/api/audit.json', '/api/audit.txt') {
+        Assert-Equal (Invoke-WddMonitorRequest 'GET' $p @{} (Get-Context)).Status 401 "$p needs the token"
+        Assert-Equal (Invoke-WddMonitorRequest 'GET' $p @{ Authorization = 'Bearer wrong' } (Get-Context)).Status 401 "$p refuses a wrong token"
+    }
+    $r = Invoke-WddMonitorRequest 'GET' '/api/applications' $h (Get-Context)
+    Assert-Equal $r.Status 200 'details'
+    Assert-True (-not ($r.Body -match 'MUST-NOT-APPEAR|secretField|localPath|hunter2|user:pw|AppData')) "only allowlisted, masked fields: $($r.Body)"
+    $j = $r.Body | ConvertFrom-Json
+    Assert-Equal $j.packages[0].download.installerUrl '' 'a URL with credentials is not shown'
+    Assert-Equal "$($j.packages[0].download.signature.status) $($j.packages[0].download.hashStatus)" 'Valid Verified' 'evidence kept'
+    Assert-Equal $j.packages[0].events[1].text 'SHA-256 verified  injected line' 'control characters removed from event text'
+    $t = Invoke-WddMonitorRequest 'GET' '/api/audit.txt' $h (Get-Context)
+    Assert-True ($t.Status -eq 200 -and $t.Headers['Content-Disposition'] -match '^attachment; filename="installation-report-\d{8}-\d{6}\.txt"$') 'TXT offered as a download'
+    Assert-True ($t.Body -match 'token=\[hidden\]' -and $t.Body -notmatch 'abc123') 'TXT lines masked again'
+    $x = Invoke-WddMonitorRequest 'GET' '/api/audit.json' $h (Get-Context)
+    Assert-True ($x.Status -eq 200 -and $x.Headers['Content-Disposition'] -match '\.json"$' -and $x.Body -notmatch 'MUST-NOT-APPEAR') 'JSON offered as a download, allowlisted'
+    Assert-True ((Invoke-WddMonitorRequest 'GET' '/app.js' @{} (Get-Context)).Body -match "/api/applications") 'the page loads the details on request'
+    Assert-True ((Invoke-WddMonitorRequest 'GET' '/' @{} (Get-Context)).Body -match 'Save detailed log \(TXT\)') 'the page offers the report'
+}
+
 Test-Scenario 'real HTTP on 127.0.0.1: serves the page, refuses without the token, answers with it, read-only, then stops' {
     Reset-MonitorSim
     Initialize-Embedded | Out-Null

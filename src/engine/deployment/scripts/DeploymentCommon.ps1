@@ -291,6 +291,9 @@ function Get-WddPaths {
     $reports = Join-Path $DataRoot 'reports'
     @{
         Root          = $DataRoot
+        # Application engine 1.9.0: the installation audit the engine writes (read through Get-WddApplicationAudit).
+        AppAudit      = Join-Path $DataRoot 'Applications\audit.json'
+        AppAuditText  = Join-Path $DataRoot 'Applications\audit.txt'
         Package       = Join-Path $DataRoot 'Package'
         Deployment    = $deployment
         Logs          = Join-Path $deployment 'logs'
@@ -521,6 +524,73 @@ function Get-WddTextHash {
     $text = $encoding.GetString($bytes, $start, $bytes.Length - $start)
     $text = $text.Replace("`r`n", "`n").Replace("`r", "`n").Trim()
     Get-WddSha256 ((New-Object System.Text.UTF8Encoding($false)).GetBytes($text))
+}
+
+# ------------------------------------------------------------------------------------------------
+# Application engine 1.9.0: the installation audit, read for the progress window and the deployment
+# monitor (one reader, so both show the same). Only known fields are taken over, every text is
+# cleaned again and bounded, and nothing else from the file reaches a viewer.
+# ------------------------------------------------------------------------------------------------
+
+function Protect-WddAuditText {
+    param($Text, [int] $Max = 300)
+    if ($null -eq $Text) { return '' }
+    $t = ([string] $Text) -replace '[\x00-\x1F\x7F]', ' '
+    $t = $t -replace '(?i)\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey)\b(\s*[:=]\s*)\S+', '$1$2[hidden]'
+    $t = $t -replace '(?i)(https?://)[^/\s@]+@', '$1'
+    $t = $t -replace '\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\b', '[product key hidden]'
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
+    return $t
+}
+
+<# The audit with allowlisted fields only, or $null when the application engine has written none yet. #>
+function Get-WddApplicationAudit {
+    param([hashtable] $Paths, [int] $MaxPackages = 600)
+    $doc = $null
+    try { $doc = Read-WddJson $Paths.AppAudit } catch { return $null }
+    if ($doc -isnot [hashtable] -or [string] $doc['format'] -ne 'windows-deployment-builder/application-audit' -or [int] $doc['schemaVersion'] -ne 1) { return $null }
+    $txt = { param($v, [int] $m = 300) Protect-WddAuditText $v $m }
+    $sha = { param($v) if ([string] $v -match '^[0-9A-F]{64}$') { [string] $v } else { '' } }
+    $num = { param($v) if ($null -ne $v -and "$v" -match '^-?\d+(\.\d+)?$') { [double] $v } else { $null } }
+    $url = { param($v) $u = [string] $v; if ($u -match '^(?i)https?://[^\s"<>@]+$' -and $u.Length -le 500) { $u } else { '' } }
+    $map = { param($v) if ($v -is [hashtable]) { $v } else { @{} } }
+    $packages = @(@($doc['packages']) | Where-Object { $_ -is [hashtable] } | Select-Object -First $MaxPackages | ForEach-Object {
+        $p = $_; $d = & $map $p['download']; $pl = & $map $p['planned']; $in = & $map $p['install']; $sg = $d['signature']
+        [ordered]@{
+            key = & $txt $p['key'] 160; name = & $txt $p['name'] 120; publisher = & $txt $p['publisher'] 120
+            packageIdentifier = & $txt $p['packageIdentifier'] 130; source = & $txt $p['source'] 20
+            planned = [ordered]@{ version = & $txt $pl['version'] 64; scope = & $txt $pl['scope'] 10; method = & $txt $pl['method'] 20 }
+            status = & $txt $p['status'] 40; phase = & $txt $p['phase'] 60; verification = & $txt $p['verification'] 40
+            resolvedVersion = & $txt $p['resolvedVersion'] 64; installMethod = & $txt $p['installMethod'] 20
+            attempts = [int] (& $num $p['attempts']); exitCode = & $txt $p['exitCode'] 20; message = & $txt $p['message'] 400; waitingReason = & $txt $p['waitingReason'] 200
+            download = [ordered]@{
+                status = & $txt $d['status'] 30; recorded = [bool] $d['recorded']; installerUrl = & $url $d['installerUrl']; fileName = & $txt $d['fileName'] 160; cacheFile = & $txt $d['cacheFile'] 160
+                bytes = & $num $d['bytes']; expectedSha256 = & $sha $d['expectedSha256']; actualSha256 = & $sha $d['actualSha256']; hashStatus = & $txt $d['hashStatus'] 20
+                signature = $(if ($sg -is [hashtable]) { [ordered]@{ status = & $txt $sg['status'] 30; signer = & $txt $sg['signer'] 120 } } else { $null })
+                startedUtc = & $txt $d['startedUtc'] 40; endedUtc = & $txt $d['endedUtc'] 40; seconds = & $num $d['seconds']
+            }
+            install = [ordered]@{ startedUtc = & $txt $in['startedUtc'] 40; endedUtc = & $txt $in['endedUtc'] 40; seconds = & $num $in['seconds'] }
+            events = @(@($p['events']) | Where-Object { $_ -is [hashtable] } | Select-Object -Last 60 | ForEach-Object { [ordered]@{ atUtc = & $txt $_['atUtc'] 40; text = & $txt $_['text'] 300 } })
+        }
+    })
+    $s = & $map $doc['summary']; $e = & $map $doc['engine']; $v = $e['verification']
+    [ordered]@{
+        format = 'windows-deployment-builder/application-audit'; schemaVersion = 1; generatedUtc = & $txt $doc['generatedUtc'] 40
+        engine = [ordered]@{ version = & $txt $e['version'] 20; verification = $(if ($v -is [hashtable]) { [ordered]@{ status = & $txt $v['status'] 30; message = & $txt $v['message'] 400; releaseTag = & $txt $v['releaseTag'] 60; keyFingerprint = & $txt $v['keyFingerprint'] 80 } } else { $null }) }
+        summary = [ordered]@{ total = [int] (& $num $s['total']); installedAndVerified = [int] (& $num $s['installedAndVerified']); installing = [int] (& $num $s['installing']); failed = [int] (& $num $s['failed'])
+                              attention = [int] (& $num $s['attention']); notAttempted = [int] (& $num $s['notAttempted']); skipped = [int] (& $num $s['skipped']); waiting = [int] (& $num $s['waiting']); current = & $txt $s['current'] 120 }
+        packages = $packages
+        notes = @(@($doc['notes']) | Select-Object -First 5 | ForEach-Object { & $txt $_ 400 })
+    }
+}
+
+<# The engine's audit.txt, every line cleaned again (at most 5 MB), or $null when there is none yet. #>
+function Get-WddApplicationAuditText {
+    param([hashtable] $Paths)
+    if (-not (Test-Path -LiteralPath $Paths.AppAuditText -PathType Leaf)) { return $null }
+    if ((Get-Item -LiteralPath $Paths.AppAuditText).Length -gt 5MB) { return $null }
+    try { $lines = [System.IO.File]::ReadAllLines($Paths.AppAuditText, [System.Text.Encoding]::UTF8) } catch { return $null }
+    return (@($lines | ForEach-Object { Protect-WddAuditText $_ 600 }) -join "`r`n") + "`r`n"
 }
 
 # ------------------------------------------------------------------------------------------------
