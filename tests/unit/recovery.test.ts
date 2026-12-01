@@ -23,7 +23,7 @@ describe('Phase 5 defaults and compatibility', () => {
     expect(a.maxAttemptsPerPackage).toBe(3);
     expect(a.recovery).toEqual({ automaticRetry: true, continueAfterFailure: true, includeRecoveryTool: true });
     const c = applicationsConfig(profile());
-    expect(c.engineVersion).toBe('1.8.0');
+    expect(c.engineVersion).toBe('1.9.0');
     expect(c.retry).toEqual({ automatic: true, continueAfterFailure: true, ...RETRY_TIMING });
     expect(RETRY_TIMING).toEqual({ baseDelaySeconds: 60, maxDelaySeconds: 900, jitterRatio: 0.2, maxNetworkDeferrals: 6 });
   });
@@ -170,7 +170,7 @@ describe('Phase 5 scripts: static safety checks', () => {
       expect(s).toContain('[System.IO.File]::Replace($tmp, $Path');
     }
     // Engine 1.6.0: Save-WdaState derives each operation's outcome first, then writes atomically with a backup.
-    expect(engineSource).toMatch(/function Save-WdaState \{\s+param\(\[hashtable\] \$State, \[hashtable\] \$Paths\)[\s\S]{0,800}?\n {4}Write-WdaJson \$Paths\.State \$State -Backup\n\}/);
+    expect(engineSource).toMatch(/function Save-WdaState \{\s+param\(\[hashtable\] \$State, \[hashtable\] \$Paths\)[\s\S]{0,800}?\n {4}Write-WdaJson \$Paths\.State \$State -Backup\n {4}Write-WdaAudit \$State \$Paths\n\}/);
     expect(commonSource).toContain('function Save-WddState { param([hashtable] $Paths, [hashtable] $State) Write-WddJson $Paths.State $State -Backup }');
   });
 });

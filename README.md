@@ -162,6 +162,24 @@ files but leaves files only it had, and keeps no backup: move the old WDB items 
 Optional and read-only: `powershell -ExecutionPolicy Bypass -File E:\WindowsDeployment\setup.ps1 -Verify`.
 Details: [docs/phase-4-usb-deployment/usb-preparation.md](docs/phase-4-usb-deployment/usb-preparation.md).
 
+## What gets installed, and the signed engine
+
+Before you download a deployment, **Review Install** (Deployment package page; Final Review in
+Quick Deployment) lists every application once with its exact WinGet ID, source, version
+constraint and how its installation is verified. The installer itself (URL, file, SHA-256) is
+resolved by WinGet on the target computer, never by the website; the progress window (**D**, **L**)
+and the deployment monitor (**Show details**, **Save detailed log**) show what was downloaded,
+verified and installed, and the engine writes the installation report to
+`C:\ProgramData\WindowsDeploymentBuilder\Applications\audit.txt` and `audit.json`.
+
+The application engine is the same for every deployment and is published as a signed release
+(`app-engine-<version>`, Ed25519 key `SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs`). Each
+deployment checks the signature with Windows' own `ssh-keygen` before it runs the engine and never
+runs one that fails. Check a deployment yourself:
+[docs/deployment-transparency/verify-engine.md](docs/deployment-transparency/verify-engine.md);
+what the protections cover and what they do not:
+[docs/deployment-transparency/README.md](docs/deployment-transparency/README.md).
+
 ## Reconstruct an existing computer (Phase 6)
 
 **Advanced Configuration › Application Backup & Restore** (or "Import applications from an existing
@@ -324,6 +342,7 @@ from code).
 - [docs/phase-6-application-backup-restore/inventory-and-matching.md](docs/phase-6-application-backup-restore/inventory-and-matching.md), [backup-format.md](docs/phase-6-application-backup-restore/backup-format.md), [adapters.md](docs/phase-6-application-backup-restore/adapters.md), [security.md](docs/phase-6-application-backup-restore/security.md)
 - [docs/phase-6-application-backup-restore/testing.md](docs/phase-6-application-backup-restore/testing.md), [bare-metal-checklist.md](docs/phase-6-application-backup-restore/bare-metal-checklist.md) and [implementation-report.md](docs/phase-6-application-backup-restore/implementation-report.md)
 - [docs/phase-7-usb-media-preparation/README.md](docs/phase-7-usb-media-preparation/README.md): the USB Preparation Assistant (retired 2026-11-30) and what remains of its contract
+- [docs/deployment-transparency/README.md](docs/deployment-transparency/README.md): Review Install, the signed application engine (verification, release signing, rotation), the installation report and the threat model
 - [docs/defaults-and-usb-cleanup/README.md](docs/defaults-and-usb-cleanup/README.md): 2026-11-30 defaults (Everyday / Home with TeraCopy and HWMonitor, recent items hidden, Insider not configured) and the Media Creation Tool USB workflow
 - [docs/phase-8-hardware-aware-drivers/architecture.md](docs/phase-8-hardware-aware-drivers/architecture.md), [inventory-and-identification.md](docs/phase-8-hardware-aware-drivers/inventory-and-identification.md), [matching-and-sources.md](docs/phase-8-hardware-aware-drivers/matching-and-sources.md), [windows-update.md](docs/phase-8-hardware-aware-drivers/windows-update.md), [offline-setup-network.md](docs/phase-8-hardware-aware-drivers/offline-setup-network.md), [sequencing-and-recovery.md](docs/phase-8-hardware-aware-drivers/sequencing-and-recovery.md), [security.md](docs/phase-8-hardware-aware-drivers/security.md), [phase9-integration.md](docs/phase-8-hardware-aware-drivers/phase9-integration.md)
 - [docs/phase-8-hardware-aware-drivers/testing.md](docs/phase-8-hardware-aware-drivers/testing.md), [bare-metal-checklist.md](docs/phase-8-hardware-aware-drivers/bare-metal-checklist.md) and [implementation-report.md](docs/phase-8-hardware-aware-drivers/implementation-report.md)

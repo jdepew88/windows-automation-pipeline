@@ -412,6 +412,10 @@ function New-WddReport {
         recoveryCommands   = $(if ($hasTool) { $recoveryCommands } else { $null })
         restoration        = $restorationReport
     }
+    # Application engine 1.9.0: the verification of the signed engine release and the installation audit.
+    $ev = $(if ($State.ContainsKey('stages') -and $State.stages['applications'] -is [hashtable] -and $State.stages.applications['engineVerification'] -is [hashtable]) { $State.stages.applications.engineVerification } else { $null })
+    if ($ev) { $report.engineVerification = [ordered]@{ status = [string] $ev['status']; reason = [string] $ev['reason']; message = [string] $ev['message']; releaseTag = [string] $ev['releaseTag']; keyFingerprint = [string] $ev['keyFingerprint'] } }
+    if (Test-Path -LiteralPath $Paths.AppAuditText) { $report.logs['installationReport'] = $Paths.AppAuditText; $report.logs['installationReportJson'] = $Paths.AppAudit }
     if ($officeReport) { $report.office = $officeReport; $report.logs['office'] = (Join-Path $Paths.Root 'Office\logs\engine.log') }
     if ($activationReport) { $report.activation = $activationReport; $report.logs['activation'] = $activationReport.log }
     if ($overrides.power) { $report.power = $overrides.power }
@@ -466,6 +470,8 @@ function Format-WddReport {
     if ($Report.applications) {
         $a = $Report.applications
         $l.Add("  Result: $($a.status) ($($a.state)). $($a.reason)")
+        if ($Report.Contains('engineVerification') -and $Report.engineVerification) { $l.Add("  Engine: $($Report.engineVerification.message)") }
+        if ($Report.logs.Contains('installationReport')) { $l.Add("  Installation report (URLs, SHA-256 values, timeline per application): $($Report.logs['installationReport'])") }
         $l.Add("  Restarts: $($a.reboots)")
         if ($a.Contains('verification') -and $a.verification) { $l.Add('  Confirmation: ' + (($a.verification.Keys | Where-Object { [int] $a.verification[$_] } | ForEach-Object { "$_ $($a.verification[$_])" }) -join ', ')) }
         foreach ($p in @($a.packages)) {

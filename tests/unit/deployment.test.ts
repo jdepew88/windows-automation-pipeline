@@ -115,7 +115,8 @@ describe('deployment package (ZIP)', () => {
   it('.ps1 files carry a UTF-8 BOM (Windows PowerShell 5.1), text files use CRLF, setup.cmd is ASCII', () => {
     for (const [path, data] of byPath) {
       if (path.endsWith('.ps1')) expect([...data.slice(0, 3)], path).toEqual([0xef, 0xbb, 0xbf]);
-      if (/\.(ps1|txt|cmd|json)$/.test(path)) expect(/(^|[^\r])\n/.test(dec.decode(data)), `${path} has bare LF`).toBe(false);
+      // The signed engine release is shipped byte for byte as signed (LF; see src/engine/release).
+      if (/\.(ps1|txt|cmd|json)$/.test(path) && !path.startsWith(`${PACKAGE_DIR}/release/wdb-engine-release`)) expect(/(^|[^\r])\n/.test(dec.decode(data)), `${path} has bare LF`).toBe(false);
     }
     expect([...byPath.get(`${PACKAGE_DIR}/setup.cmd`)!].every((b) => b < 0x80)).toBe(true);
   });

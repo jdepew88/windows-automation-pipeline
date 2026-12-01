@@ -20,7 +20,7 @@ import { DRIVER_STAGE } from '../drivers/contract';
  * native WinGet package list, which the engine reads at run time.
  */
 
-export const APP_ENGINE_VERSION = '1.8.0';
+export const APP_ENGINE_VERSION = '1.9.0';
 export const APP_STAGING_DIR = 'C:\\Windows\\Setup\\Scripts\\Applications';
 export const APP_ROOT = `${DATA_ROOT}\\Applications`;
 export const APP_TASK_NAME = 'Applications';
@@ -174,6 +174,8 @@ export interface ApplicationsConfig {
     packageIdentifier: string;
     source: string;
     displayName: string;
+    /** Engine 1.9.0: the publisher from the catalog (data for the audit; empty when unknown). */
+    publisher: string;
     version: string;
     scope: string;
     interaction: string;
@@ -243,6 +245,7 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
       packageIdentifier: x.ref.packageIdentifier,
       source: x.ref.source.toLowerCase(),
       displayName: x.displayName,
+      publisher: x.catalog?.publisher ?? '',
       version: x.ref.version,
       scope: x.ref.scope,
       interaction: x.interaction,
@@ -315,6 +318,7 @@ export function planPreview(p: Profile, sel: SelectionResult = resolveSelection(
   lines.push(
     `Runtime:       ${a.maxRuntimeHours} h of active work (downloading, installing, verifying, retry pauses), counted from the first package; waiting for Windows Update, the network or the install lock and restarts do not count. Recommended for ${queue.length} package(s): ${rec} h.${a.maxRuntimeHours < rec ? ' WARNING: the limit is below the recommendation; packages left at the limit are reported as not attempted (retryable with the recovery tool), never as failed.' : ''}`,
     `Downloads:     ${df.enabled ? `download-first: up to ${df.concurrentDownloads} WinGet download(s) at once${df.prefetchDuringUpdates ? ' (already while Windows Update runs)' : ''}, cache at most ${df.maxCacheGB} GB keeping ${df.reserveFreeGB} GB free; ${df.installFromCache ? 'each verified download is handed to "winget install", which installs it exactly as it installs anything (WinGet checks the hash again)' : '"winget install" downloads again'}, one installation at a time. Microsoft Store packages and packages that need a person are not downloaded ahead.` : 'off: every package installs with winget install'}`,
+    `Evidence:      the installer URL, file name and SHA-256 are resolved by WinGet on the target computer (never by the website) and recorded with a timeline per package in ${APP_ROOT}\\audit.txt and audit.json. Engine ${APP_ENGINE_VERSION} starts only after its signed release has been verified.`,
     '',
     'For every package: already installed = left unchanged (one "winget export" for the whole queue, plus the package\'s own evidence), then:',
     '',

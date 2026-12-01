@@ -102,8 +102,13 @@ $script:RecoveryArgs = @{ Action = $Action; Target = $Target; BackupPath = $Back
 . (Join-Path $PSScriptRoot '..\bootstrap\Initialize-Deployment.ps1')
 . (Join-Path $PSScriptRoot '..\orchestrator\Show-DeploymentStatus.ps1')
 # The application engine's own functions (Retry mode, lifecycle); present when the stage is part of the package.
+# Engine 1.9.0: loaded only after the signed release has been verified (an engine that fails is never loaded or run).
 $script:AppEngineScript = Join-Path $PSScriptRoot '..\applications\ApplicationEngine.ps1'
-if (Test-Path -LiteralPath $script:AppEngineScript) { . $script:AppEngineScript }
+$script:AppEngineVerification = $null
+if (Test-Path -LiteralPath $script:AppEngineScript) {
+    $script:AppEngineVerification = Test-WddEngineRelease ([System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')))
+    if ($script:AppEngineVerification.Ok) { . $script:AppEngineScript }
+}
 # Phase 8: the driver engine's own functions (Retry, technician packages), when the stage is part of the package.
 $script:DriverEngineScript = Join-Path $PSScriptRoot '..\drivers\DriverEngine.ps1'
 if (Test-Path -LiteralPath $script:DriverEngineScript) { . $script:DriverEngineScript -Mode Library }
@@ -344,8 +349,14 @@ function Invoke-WdrRecovery {
         # Applications: the engine's own Retry logic decides what may run again.
         $appStage = Get-WddStage $Manifest 'applications'
         if ($appStage -and $appStage.enabled) {
-            $cfg = Get-WdrAppConfig $Paths
-            if (-not $cfg) { $notes += 'The application engine is not part of the staged package.' }
+            # Engine 1.9.0: the engine's code is used here only after its signed release verified (when this tool loaded).
+            $appVerified = Test-WddEngineRelease $Paths.Package
+            $cfg = $(if ($appVerified.Ok) { Get-WdrAppConfig $Paths } else { $null })
+            if (-not $appVerified.Ok) {
+                $refused += @{ operationId = 'stage:applications'; reason = "the application engine failed verification and is not run: $($appVerified.Message)" }
+                Add-WddActivity $Paths "Recovery ($Mode): engine verification failed ($($appVerified.Reason)); the application engine was not run." 'error'
+            }
+            elseif (-not $cfg) { $notes += 'The application engine is not part of the staged package.' }
             elseif ($Mode -ne 'Retry' -or $appOps.Count) {
                 # Phase 9: never silently move per-user installations into another administrator's profile.
                 $intended = Get-WdrDeploymentUser $Paths $state
@@ -708,6 +719,9 @@ function Invoke-WdrAction {
             $engine = Join-Path $Paths.Package 'scripts\applications\ApplicationEngine.ps1'
             $config = Join-Path $Paths.Package 'scripts\applications\applications-config.json'
             if (-not (Test-Path -LiteralPath $engine) -or -not (Test-Path -LiteralPath $config)) { return @{ Text = 'Application verification is not part of this deployment package (no application stage).'; Exit = 1 } }
+            # Engine 1.9.0: the engine runs (even read-only) only when its signed release verifies.
+            $v = Test-WddEngineRelease $Paths.Package
+            if (-not $v.Ok) { return @{ Text = "The application engine was not run: $($v.Message)"; Exit = 1 } }
             $out = Invoke-WdrAppVerifyTool $engine $config
             $what = switch ($out.Exit) {
                 0 { 'Every selected application was verified (evidence found on this computer).' }

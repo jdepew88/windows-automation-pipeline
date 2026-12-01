@@ -48,6 +48,7 @@ import { createApplicationsEditor, type ApplicationsEditor } from './app-selecti
 import { profilePreviewView, selectedAppsSummary } from './app-summary';
 import { currentPackage, downloadPackage } from './deployment';
 import { usbInstructionsBody } from './usb-instructions';
+import { reviewInstallCard } from './review-install';
 import { clear, h, patchChildren, render as patch, uid } from './dom';
 import { icon, type IconName } from './icons';
 import type { Store } from './store';
@@ -1003,6 +1004,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['ZIP contents', h('ul', { class: 'zip-contents', 'data-testid': 'review-zip-contents' }, h('li', {}, h('code', {}, s.package.answerFile), ': the Windows answer file'), h('li', {}, h('code', {}, 'WindowsDeployment\\'), ': the deployment folder (scripts, configuration, recovery, monitoring)'), h('li', {}, h('code', {}, PROFILE_FILE_NAME), ': the reusable configuration profile'))],
             ['Validation', errors.length ? h('span', { class: 'err-text' }, `${errors.length} error(s)`) : 'Passed'],
           ], [], 'review-package'),
+          reviewInstallCard(p, { testId: 'wiz-review-install' }),
           h('section', { class: 'card review-sec' }, h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, icon('shield'), h('h3', {}, 'Security & licensing considerations'))), consList),
         ),
       ),

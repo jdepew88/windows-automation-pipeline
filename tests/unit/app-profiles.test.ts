@@ -523,7 +523,7 @@ describe('antivirus and security selections', () => {
     const cfg = applicationsConfig(p);
     // Only identity, order and metadata reach the engine: no credentials, keys, servers, ports or arguments.
     const keys = new Set(cfg.packages.flatMap(Object.keys));
-    expect([...keys].sort()).toEqual(['after', 'displayName', 'interaction', 'key', 'method', 'packageIdentifier', 'portable', 'scope', 'source', 'verify', 'version']);
+    expect([...keys].sort()).toEqual(['after', 'displayName', 'interaction', 'key', 'method', 'packageIdentifier', 'portable', 'publisher', 'scope', 'source', 'verify', 'version']);
     expect(JSON.stringify(cfg.packages)).not.toMatch(/authkey|--unattended|--password|netsh|firewall|\.conf"|https?:/i);
     expect(catalogEntryById('rustdesk')!.manual!.instructions).toMatch(/Leave unattended access off/);
     expect(catalogEntryById('tailscale')!.description).toMatch(/does not sign in, join a tailnet or connect/);

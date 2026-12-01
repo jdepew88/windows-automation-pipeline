@@ -433,6 +433,27 @@ function Invoke-WddMonitorRequest {
             }
             return New-WddResponse 200 'application/json; charset=utf-8' ($model | ConvertTo-Json -Depth 8 -Compress)
         }
+        # Application engine 1.9.0: per-application details (fetched only while "Show details" is open)
+        # and the installation report as files. Same token as the status; allowlisted fields only.
+        { $_ -in '/api/applications', '/api/audit.json', '/api/audit.txt' } {
+            $auth = $(if ($Headers -and $Headers.ContainsKey('Authorization')) { [string] $Headers['Authorization'] } else { '' })
+            $given = $(if ($auth -match '^Bearer\s+(\S+)$') { $Matches[1] } else { '' })
+            if (-not (Test-WddMonitorToken $given ([string] $Context.Token))) {
+                return New-WddResponse 401 'application/json; charset=utf-8' '{"error":"unauthorized"}' @{ 'WWW-Authenticate' = 'Bearer realm="deployment-monitor"' }
+            }
+            $audit = Get-WddApplicationAudit $Context.Paths
+            if (-not $audit) { return New-WddResponse 404 'application/json; charset=utf-8' '{"error":"none","message":"The application engine has not written its installation report yet."}' }
+            $stamp = (Get-WddNow).ToString('yyyyMMdd-HHmmss')
+            switch ($p) {
+                '/api/applications' { return New-WddResponse 200 'application/json; charset=utf-8' ($audit | ConvertTo-Json -Depth 10 -Compress) }
+                '/api/audit.json' { return New-WddResponse 200 'application/json; charset=utf-8' ($audit | ConvertTo-Json -Depth 10) @{ 'Content-Disposition' = "attachment; filename=`"installation-report-$stamp.json`"" } }
+                '/api/audit.txt' {
+                    $t = Get-WddApplicationAuditText $Context.Paths
+                    if (-not $t) { return New-WddResponse 404 'text/plain; charset=utf-8' 'The installation report has not been written yet.' }
+                    return New-WddResponse 200 'text/plain; charset=utf-8' $t @{ 'Content-Disposition' = "attachment; filename=`"installation-report-$stamp.txt`"" }
+                }
+            }
+        }
     }
     return New-WddResponse 404 'text/plain; charset=utf-8' 'Not found.'
 }
@@ -554,6 +575,10 @@ $script:DashboardHtml = @'
   </section>
   <section class="card" aria-labelledby="wu-h"><h2 id="wu-h">Windows Update</h2><div id="wu"></div></section>
   <section class="card" aria-labelledby="apps-h"><h2 id="apps-h">Applications</h2><div id="apps"></div></section>
+  <section id="appDetailsCard" class="card wide" aria-labelledby="appd-h"><h2 id="appd-h">Application details</h2>
+    <div class="row"><button type="button" id="detailsBtn" aria-expanded="false" aria-controls="appDetails">Show details</button><button type="button" id="saveTxt">Save detailed log (TXT)</button><button type="button" id="saveJson">Save detailed log (JSON)</button><span id="detailsNote" class="muted"></span></div>
+    <div id="appDetails" hidden></div>
+  </section>
   <section class="card" aria-labelledby="drv-h"><h2 id="drv-h">Drivers and devices</h2><div id="drv"></div></section>
   <section id="officeCard" class="card" hidden aria-labelledby="off-h"><h2 id="off-h">Microsoft Office</h2><div id="off"></div></section>
   <section id="activationCard" class="card" hidden aria-labelledby="actv-h"><h2 id="actv-h">Activation</h2><div id="actv"></div></section>
@@ -595,6 +620,18 @@ main { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(
 .activity time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .activity .warning { color: var(--wait); } .activity .error { color: var(--bad); }
 ul.plain { margin: 6px 0 0; padding-left: 18px; }
+button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; }
+button:hover { border-color: var(--act); }
+.muted { color: var(--muted); font-size: .9rem; }
+.headline { margin: 0 0 4px; font-weight: 600; }
+#appDetails { margin-top: 10px; }
+details.pkg { border-top: 1px solid var(--line); padding: 6px 0; }
+details.pkg summary { cursor: pointer; }
+details.pkg .kv { font-size: .92rem; }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: .85rem; overflow-wrap: anywhere; }
+ol.timeline { list-style: none; margin: 8px 0 0; padding: 0; font-size: .9rem; }
+ol.timeline li { display: grid; grid-template-columns: max-content 1fr; gap: 10px; padding: 2px 0; }
+ol.timeline time { color: var(--muted); font-variant-numeric: tabular-nums; }
 '@
 
 $script:DashboardJs = @'
@@ -659,6 +696,14 @@ $script:DashboardJs = @'
     var ap = $('apps'); clear(ap);
     if (s.applications) {
       var a = s.applications;
+      // Engine 1.9.0: the plain summary first ("Installing applications - 80 of 160").
+      var hb = a.breakdown;
+      if (hb && hb.total) {
+        var open = (hb.pending || 0) + (hb.installing || 0) + (hb.waitingDependency || 0);
+        var pos = Math.min(hb.total, hb.total - open + (hb.installing ? 1 : 0));
+        ap.appendChild(el('p', 'headline', (a.current ? 'Installing applications - ' : 'Applications - ') + pos + ' of ' + hb.total));
+        kv(ap, [['Current application', a.current || ''], ['Status', a.current ? 'Installing' : ''], ['Verified', hb.installed], ['Failed', hb.failed], ['Waiting', (hb.pending || 0) + (hb.waitingDependency || 0)]]);
+      }
       if (a.current) { text(ap, 'Installing ' + a.current + (a.currentStartedUtc ? ' since ' + when(a.currentStartedUtc) : '') + ' - progress unavailable'); }
       text(ap, a.activity);
       var b = a.breakdown;
@@ -733,6 +778,68 @@ $script:DashboardJs = @'
     if (!(s.activity || []).length) { act.appendChild(el('li', null, 'No activity recorded yet.')); }
   }
 
+  // Engine 1.9.0: per-application details (loaded only while open) and the installation report as files.
+  var detailsOpen = false;
+  function authGet(path, onok, onerr) {
+    if (!token) { onerr('No access token.'); return; }
+    var x = new XMLHttpRequest();
+    x.open('GET', path, true);
+    x.setRequestHeader('Authorization', 'Bearer ' + token);
+    x.timeout = 20000;
+    x.onload = function () { if (x.status === 200) { onok(x); } else { onerr(x.status === 404 ? 'The application engine has not written its installation report yet.' : 'The monitor answered ' + x.status + '.'); } };
+    x.onerror = x.ontimeout = function () { onerr('The computer did not answer.'); };
+    x.send();
+  }
+  function mb(n) { return (n === null || n === undefined) ? '' : (n / 1048576).toFixed(1) + ' MB'; }
+  function secs(n) { return (n === null || n === undefined) ? '' : Math.round(n) + ' s'; }
+  function renderDetails(a) {
+    var box = $('appDetails');
+    var keep = {};
+    Array.prototype.forEach.call(box.querySelectorAll('details[open]'), function (d) { keep[d.getAttribute('data-key')] = true; });
+    clear(box);
+    var v = a.engine && a.engine.verification;
+    text(box, 'Application engine ' + (a.engine ? a.engine.version : '?') + (v ? ' - ' + v.message : ' - release verification not recorded'), 'muted');
+    (a.packages || []).forEach(function (p, i) {
+      var d = el('details', 'pkg'); d.setAttribute('data-key', p.key); if (keep[p.key]) { d.open = true; }
+      d.appendChild(el('summary', null, (i + 1) + '. ' + p.name + ' - ' + p.phase));
+      var dl = p.download || {}; var sg = dl.signature;
+      kv(d, [['Publisher', p.publisher], ['Package', p.source + ' ' + p.packageIdentifier], ['Requested version', p.planned ? p.planned.version : ''], ['Resolved version', p.resolvedVersion],
+             ['Status', p.phase + (p.verification ? ' (verification: ' + p.verification + ')' : '')],
+             ['Installer URL', dl.recorded ? (dl.installerUrl || 'not stated in the manifest') : 'not recorded: WinGet downloads it during the installation and checks its hash'],
+             ['Downloaded file', dl.fileName], ['Cache file', dl.cacheFile], ['Size', mb(dl.bytes)], ['Expected SHA-256', dl.expectedSha256], ['Actual SHA-256', dl.actualSha256], ['Hash check', dl.hashStatus],
+             ['Publisher signature', sg ? sg.status + (sg.signer ? ' (' + sg.signer + ')' : '') : ''],
+             ['Installation method', p.installMethod === 'cache' ? 'winget install with the verified download' : (p.installMethod ? 'winget install (WinGet downloaded the installer)' : '')],
+             ['Download time', secs(dl.seconds)], ['Installation time', p.install ? secs(p.install.seconds) : ''], ['Waiting for', p.waitingReason],
+             ['Result', (p.exitCode ? 'code ' + p.exitCode + '. ' : '') + (p.message || '')], ['Attempts', p.attempts || '']]);
+      if (p.events && p.events.length) {
+        var ol = el('ol', 'timeline');
+        p.events.forEach(function (e) { var li = el('li'); var t = new Date(e.atUtc); li.appendChild(el('time', null, isNaN(t.getTime()) ? '' : t.toLocaleTimeString())); li.appendChild(el('span', null, e.text)); ol.appendChild(li); });
+        d.appendChild(ol);
+      }
+      box.appendChild(d);
+    });
+  }
+  function loadDetails() { authGet('/api/applications', function (x) { try { renderDetails(JSON.parse(x.responseText)); $('detailsNote').textContent = ''; } catch (e) { $('detailsNote').textContent = 'The details could not be read.'; } }, function (m) { $('detailsNote').textContent = m; }); }
+  function save(path, fallback) {
+    authGet(path, function (x) {
+      var m = /filename="([^"]+)"/.exec(x.getResponseHeader('Content-Disposition') || '');
+      var url = URL.createObjectURL(new Blob([x.responseText], { type: x.getResponseHeader('Content-Type') || 'text/plain' }));
+      var a = document.createElement('a'); a.href = url; a.download = m ? m[1] : fallback; document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); a.parentNode.removeChild(a); }, 1000);
+    }, function (m) { $('detailsNote').textContent = m; });
+  }
+  function wire() {
+    $('detailsBtn').addEventListener('click', function () {
+      detailsOpen = !detailsOpen;
+      $('appDetails').hidden = !detailsOpen;
+      this.setAttribute('aria-expanded', String(detailsOpen));
+      this.textContent = detailsOpen ? 'Hide details' : 'Show details';
+      if (detailsOpen) { loadDetails(); }
+    });
+    $('saveTxt').addEventListener('click', function () { save('/api/audit.txt', 'installation-report.txt'); });
+    $('saveJson').addEventListener('click', function () { save('/api/audit.json', 'installation-report.json'); });
+  }
+
   function schedule() { if (timer) { clearTimeout(timer); } timer = setTimeout(poll, refresh * 1000); }
 
   function poll() {
@@ -744,6 +851,7 @@ $script:DashboardJs = @'
     xhr.onload = function () {
       if (xhr.status === 200) {
         try { lastOk = new Date(); $('lastContact').textContent = lastOk.toLocaleTimeString(); render(JSON.parse(xhr.responseText)); } catch (e) { badge('offline', 'The answer could not be read; trying again.'); }
+        if (detailsOpen) { loadDetails(); }
       } else if (xhr.status === 401) {
         try { sessionStorage.removeItem(KEY); } catch (e) { }
         token = ''; badge('attention', 'The access token was not accepted. Open the full address shown in the Deployment Progress window again.'); return;
@@ -756,7 +864,7 @@ $script:DashboardJs = @'
     };
     xhr.send();
   }
-  document.addEventListener('DOMContentLoaded', poll);
+  document.addEventListener('DOMContentLoaded', function () { wire(); poll(); });
 }());
 '@
 

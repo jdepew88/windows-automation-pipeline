@@ -291,6 +291,9 @@ function Get-WddPaths {
     $reports = Join-Path $DataRoot 'reports'
     @{
         Root          = $DataRoot
+        # Application engine 1.9.0: the installation audit the engine writes (read through Get-WddApplicationAudit).
+        AppAudit      = Join-Path $DataRoot 'Applications\audit.json'
+        AppAuditText  = Join-Path $DataRoot 'Applications\audit.txt'
         Package       = Join-Path $DataRoot 'Package'
         Deployment    = $deployment
         Logs          = Join-Path $deployment 'logs'
@@ -521,6 +524,220 @@ function Get-WddTextHash {
     $text = $encoding.GetString($bytes, $start, $bytes.Length - $start)
     $text = $text.Replace("`r`n", "`n").Replace("`r", "`n").Trim()
     Get-WddSha256 ((New-Object System.Text.UTF8Encoding($false)).GetBytes($text))
+}
+
+# ------------------------------------------------------------------------------------------------
+# Application engine 1.9.0: the installation audit, read for the progress window and the deployment
+# monitor (one reader, so both show the same). Only known fields are taken over, every text is
+# cleaned again and bounded, and nothing else from the file reaches a viewer.
+# ------------------------------------------------------------------------------------------------
+
+function Protect-WddAuditText {
+    param($Text, [int] $Max = 300)
+    if ($null -eq $Text) { return '' }
+    $t = ([string] $Text) -replace '[\x00-\x1F\x7F-\x9F]', ' '
+    $t = $t -replace '[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]', ''
+    $t = $t -replace '(?i)([?&][^=&\s#]*(?:token|sig|signature|key|secret|password|pwd|auth|credential|session|x-amz-[a-z-]+)=)[^&\s#]*', '$1[hidden]'
+    $t = $t -replace '(?i)\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey|credential)\b(\s*[:=]\s*)(?!\[hidden\])\S+', '$1$2[hidden]'
+    $t = $t -replace '(?i)(https?://)[^/\s@]+@', '$1'
+    $t = $t -replace '(?i)\b([A-Z]:\\Users\\)[^\\\s"]+', '$1<user>'
+    $t = $t -replace '\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\b', '[product key hidden]'
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
+    return $t
+}
+
+<# The audit with allowlisted fields only, or $null when the application engine has written none yet. #>
+function Get-WddApplicationAudit {
+    param([hashtable] $Paths, [int] $MaxPackages = 600)
+    $doc = $null
+    try { $doc = Read-WddJson $Paths.AppAudit } catch { return $null }
+    if ($doc -isnot [hashtable] -or [string] $doc['format'] -ne 'windows-deployment-builder/application-audit' -or [int] $doc['schemaVersion'] -ne 1) { return $null }
+    $txt = { param($v, [int] $m = 300) Protect-WddAuditText $v $m }
+    $sha = { param($v) if ([string] $v -match '^[0-9A-F]{64}$') { [string] $v } else { '' } }
+    $num = { param($v) if ($null -ne $v -and "$v" -match '^-?\d+(\.\d+)?$') { [double] $v } else { $null } }
+    $url = { param($v) $u = [string] $v; if ($u -match '^(?i)https?://[^\s"<>@]+$' -and $u.Length -le 500) { $u } else { '' } }
+    $map = { param($v) if ($v -is [hashtable]) { $v } else { @{} } }
+    $packages = @(@($doc['packages']) | Where-Object { $_ -is [hashtable] } | Select-Object -First $MaxPackages | ForEach-Object {
+        $p = $_; $d = & $map $p['download']; $pl = & $map $p['planned']; $in = & $map $p['install']; $sg = $d['signature']
+        [ordered]@{
+            key = & $txt $p['key'] 160; name = & $txt $p['name'] 120; publisher = & $txt $p['publisher'] 120
+            packageIdentifier = & $txt $p['packageIdentifier'] 130; source = & $txt $p['source'] 20
+            planned = [ordered]@{ version = & $txt $pl['version'] 64; scope = & $txt $pl['scope'] 10; method = & $txt $pl['method'] 20 }
+            status = & $txt $p['status'] 40; phase = & $txt $p['phase'] 60; verification = & $txt $p['verification'] 40
+            resolvedVersion = & $txt $p['resolvedVersion'] 64; installMethod = & $txt $p['installMethod'] 20
+            attempts = [int] (& $num $p['attempts']); exitCode = & $txt $p['exitCode'] 20; message = & $txt $p['message'] 400; waitingReason = & $txt $p['waitingReason'] 200
+            download = [ordered]@{
+                status = & $txt $d['status'] 30; recorded = [bool] $d['recorded']; installerUrl = & $url $d['installerUrl']; fileName = & $txt $d['fileName'] 160; cacheFile = & $txt $d['cacheFile'] 160
+                bytes = & $num $d['bytes']; expectedSha256 = & $sha $d['expectedSha256']; actualSha256 = & $sha $d['actualSha256']; hashStatus = & $txt $d['hashStatus'] 20
+                signature = $(if ($sg -is [hashtable]) { [ordered]@{ status = & $txt $sg['status'] 30; signer = & $txt $sg['signer'] 120 } } else { $null })
+                startedUtc = & $txt $d['startedUtc'] 40; endedUtc = & $txt $d['endedUtc'] 40; seconds = & $num $d['seconds']
+            }
+            install = [ordered]@{ startedUtc = & $txt $in['startedUtc'] 40; endedUtc = & $txt $in['endedUtc'] 40; seconds = & $num $in['seconds'] }
+            events = @(@($p['events']) | Where-Object { $_ -is [hashtable] } | Select-Object -Last 60 | ForEach-Object { [ordered]@{ atUtc = & $txt $_['atUtc'] 40; text = & $txt $_['text'] 300 } })
+        }
+    })
+    $s = & $map $doc['summary']; $e = & $map $doc['engine']; $v = $e['verification']
+    [ordered]@{
+        format = 'windows-deployment-builder/application-audit'; schemaVersion = 1; generatedUtc = & $txt $doc['generatedUtc'] 40
+        engine = [ordered]@{ version = & $txt $e['version'] 20; verification = $(if ($v -is [hashtable]) { [ordered]@{ status = & $txt $v['status'] 30; message = & $txt $v['message'] 400; releaseTag = & $txt $v['releaseTag'] 60; keyFingerprint = & $txt $v['keyFingerprint'] 80 } } else { $null }) }
+        summary = [ordered]@{ total = [int] (& $num $s['total']); installedAndVerified = [int] (& $num $s['installedAndVerified']); installing = [int] (& $num $s['installing']); failed = [int] (& $num $s['failed'])
+                              attention = [int] (& $num $s['attention']); notAttempted = [int] (& $num $s['notAttempted']); skipped = [int] (& $num $s['skipped']); waiting = [int] (& $num $s['waiting']); current = & $txt $s['current'] 120 }
+        packages = $packages
+        notes = @(@($doc['notes']) | Select-Object -First 5 | ForEach-Object { & $txt $_ 400 })
+    }
+}
+
+<# The engine's audit.txt, every line cleaned again (at most 5 MB), or $null when there is none yet. #>
+function Get-WddApplicationAuditText {
+    param([hashtable] $Paths)
+    if (-not (Test-Path -LiteralPath $Paths.AppAuditText -PathType Leaf)) { return $null }
+    if ((Get-Item -LiteralPath $Paths.AppAuditText).Length -gt 5MB) { return $null }
+    try { $lines = [System.IO.File]::ReadAllLines($Paths.AppAuditText, [System.Text.Encoding]::UTF8) } catch { return $null }
+    return (@($lines | ForEach-Object { Protect-WddAuditText $_ 600 }) -join "`r`n") + "`r`n"
+}
+
+# ------------------------------------------------------------------------------------------------
+# Application engine 1.9.0: the signed engine release (docs/deployment-transparency/README.md).
+# Before the application engine starts (first launch, relaunch, recovery), the release manifest's
+# signature is checked with Windows' own ssh-keygen.exe (Microsoft-signed, not taken from this
+# package) and every engine file against the signed SHA-256 digests. An engine that fails is never
+# run, and there is no bypass. The public key is the one this package carries: the check detects an
+# engine that was changed, damaged, replaced by another release or signed with another key; a
+# package replaced as a whole is detected by checking the published key independently (VERIFY.txt).
+# ------------------------------------------------------------------------------------------------
+
+$script:WddReleaseNamespace = 'wdb-engine-release'
+$script:WddReleasePrincipal = 'wdb-release'
+$script:WddReleaseHelp = 'Do not run this package. Download the deployment again from the website, or verify it as described in WindowsDeployment\release\VERIFY.txt.'
+
+<# Windows' own OpenSSH ssh-keygen.exe when present and signed by Microsoft. System adapter. #>
+function Get-WddSshKeygen {
+    $p = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ Path = $null; Reason = 'the Windows OpenSSH client (ssh-keygen.exe) is not installed. Add it under Settings > System > Optional features > OpenSSH Client, then run the recovery tool' } }
+    try { $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction Stop } catch { return @{ Path = $null; Reason = "the signature of ssh-keygen.exe could not be read ($($_.Exception.Message))" } }
+    if ($s.Status -ne 'Valid' -or [string] $s.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') { return @{ Path = $null; Reason = "ssh-keygen.exe is not signed by Microsoft (signature $($s.Status))" } }
+    return @{ Path = $p; Reason = '' }
+}
+
+<#
+    ssh-keygen -Y verify on the exact bytes (sent to its standard input, no shell, no text conversion).
+    Returns @{ ExitCode; Output }. System adapter.
+#>
+function Invoke-WddSignatureCheck {
+    param([string] $Tool, [string] $AllowedSigners, [string] $RevokedKeys, [string] $Signature, [byte[]] $Message, [string] $WorkDir)
+    foreach ($f in $AllowedSigners, $Signature, $RevokedKeys, $WorkDir) { if ($f -and $f -match '["\x00-\x1F]') { return @{ ExitCode = $null; Output = 'unsafe path' } } }
+    # The message reaches ssh-keygen as a file handle on its standard input: byte for byte, whatever the
+    # console code page (a redirected .NET input stream would prepend a UTF-8 BOM at code page 65001).
+    $in = Join-Path $WorkDir 'message.bin'; $out = Join-Path $WorkDir 'out.txt'; $err = Join-Path $WorkDir 'err.txt'
+    [System.IO.File]::WriteAllBytes($in, $Message)
+    $a = @('-Y', 'verify', '-f', "`"$AllowedSigners`"", '-I', $script:WddReleasePrincipal, '-n', $script:WddReleaseNamespace, '-s', "`"$Signature`"")
+    if ($RevokedKeys) { $a += @('-r', "`"$RevokedKeys`"") }
+    $p = Start-Process -FilePath $Tool -ArgumentList ($a -join ' ') -RedirectStandardInput $in -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -PassThru
+    $null = $p.Handle
+    try {
+        if (-not $p.WaitForExit(60000)) { try { $p.Kill() } catch { }; return @{ ExitCode = $null; Output = 'ssh-keygen did not finish within 60 seconds' } }
+        $text = "$([System.IO.File]::ReadAllText($out))`n$([System.IO.File]::ReadAllText($err))"
+        return @{ ExitCode = $p.ExitCode; Output = $text.Trim() }
+    } finally { $p.Dispose() }
+}
+
+<#
+    Verifies the signed application engine release of the package at $PackageRoot (the folder with
+    deployment-manifest.json). Returns @{ Ok; Status (Verified | NotPinned | Failed); Reason; Message;
+    Version; ReleaseTag; KeyFingerprint; AtUtc }. Reasons: MissingFiles, VerifierUnavailable,
+    ManifestReplaced, SignatureInvalid, UntrustedKey, VersionMismatch, EngineModified, InvalidPin.
+#>
+function Test-WddEngineRelease {
+    param([string] $PackageRoot)
+    $r = @{ Ok = $false; Status = 'Failed'; Reason = ''; Message = ''; Version = ''; ReleaseTag = ''; KeyFingerprint = ''; AtUtc = (Get-WddNow).ToString('o'); Files = @() }
+    $fail = { param([string] $Reason, [string] $Text) $r.Reason = $Reason; $r.Message = "$Text $script:WddReleaseHelp"; $r }
+    try { $m = Read-WddManifest (Join-Path $PackageRoot 'deployment-manifest.json') } catch { return (& $fail 'MissingFiles' "The deployment manifest could not be read: $($_.Exception.Message)") }
+    $pin = $m['engineRelease']
+    if ($pin -isnot [hashtable]) {
+        # Only a package built before signed releases may have no pin: one whose engine is 1.9.0 or
+        # later, or that carries release files, never runs without them (fails closed).
+        $declared = $(if ($m['generator'] -is [hashtable]) { [string] $m['generator']['applicationEngine'] } else { '' })
+        $engineFile = Join-Path $PackageRoot 'scripts\applications\ApplicationEngine.ps1'
+        $inFile = ''
+        if (Test-Path -LiteralPath $engineFile -PathType Leaf) { $hit = Select-String -LiteralPath $engineFile -Pattern "^\`$script:EngineVersion = '(\d+\.\d+\.\d+)'" | Select-Object -First 1; if ($hit) { $inFile = $hit.Matches[0].Groups[1].Value } }
+        $signedEra = { param([string] $v) $p = $null; [version]::TryParse($v, [ref] $p) -and $p -ge [version] '1.9.0' }
+        if ((& $signedEra $declared) -or (& $signedEra $inFile) -or (Test-Path -LiteralPath (Join-Path $PackageRoot 'release'))) {
+            return (& $fail 'InvalidPin' 'The package does not name the signed engine release its engine requires.')
+        }
+        $r.Ok = $true; $r.Status = 'NotPinned'
+        $r.Message = 'This package was built before signed engine releases (application engine 1.9.0); there is no release to verify.'
+        return $r
+    }
+    $r.Version = [string] $pin['version']; $r.ReleaseTag = [string] $pin['releaseTag']; $r.KeyFingerprint = [string] $pin['keyFingerprint']
+    $files = $pin['files']
+    if ($r.Version -notmatch '^\d+\.\d+\.\d+$' -or $r.ReleaseTag -cne "app-engine-$($r.Version)" -or $r.KeyFingerprint -notmatch '^SHA256:[A-Za-z0-9+/]{43}$' -or [string] $pin['manifestSha256'] -notmatch '^[0-9A-F]{64}$' -or
+        [string] $pin['component'] -ne 'application-engine' -or [string] $pin['principal'] -cne $script:WddReleasePrincipal -or [string] $pin['namespace'] -cne $script:WddReleaseNamespace -or $files -isnot [hashtable]) {
+        return (& $fail 'InvalidPin' 'The package does not name a valid signed engine release.')
+    }
+    $path = @{}
+    foreach ($k in 'manifest', 'signature', 'allowedSigners', 'revokedKeys') {
+        $rel = [string] $files[$k]
+        if (-not $rel -and $k -eq 'revokedKeys') { $path[$k] = ''; continue }
+        if (-not (Test-WddRelativePath $rel) -or $rel -notmatch '^release[\\/]') { return (& $fail 'InvalidPin' "The package names an invalid release file ($k).") }
+        $path[$k] = Join-Path $PackageRoot ($rel -replace '/', '\')
+        if (-not (Test-Path -LiteralPath $path[$k] -PathType Leaf)) { return (& $fail 'MissingFiles' "The release file $rel is missing, so the application engine cannot be verified.") }
+    }
+    # The release files are signed as ASCII with LF line ends and no surrounding whitespace. The copy
+    # extracted from the answer file has CRLF line ends (XmlDocument keeps them): only line ends are
+    # canonicalised back, so exactly the signed bytes are checked (any other change fails).
+    $canon = { param([string] $Path) ([System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::ASCII)).Replace("`r`n", "`n").Replace("`r", "`n").Trim() }
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes((& $canon $path.manifest))
+    if ((Get-WddSha256 $bytes) -ne [string] $pin['manifestSha256']) { return (& $fail 'ManifestReplaced' 'The release manifest is not the one this package was built with.') }
+    $tool = Get-WddSshKeygen
+    if (-not $tool.Path) { return (& $fail 'VerifierUnavailable' "The application engine cannot be verified: $($tool.Reason).") }
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('wdb-engine-verify-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $work -Force | Out-Null
+        $copy = @{}
+        foreach ($k in 'signature', 'allowedSigners', 'revokedKeys') {
+            if (-not $path[$k]) { $copy[$k] = ''; continue }
+            $copy[$k] = Join-Path $work "$k.txt"
+            [System.IO.File]::WriteAllText($copy[$k], (& $canon $path[$k]) + "`n", (New-Object System.Text.ASCIIEncoding))
+        }
+        $check = Invoke-WddSignatureCheck $tool.Path $copy.allowedSigners $copy.revokedKeys $copy.signature $bytes $work
+    } catch {
+        $check = @{ ExitCode = $null; Output = $_.Exception.Message }
+    } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    $good = [regex]::Match([string] $check.Output, '(?m)^Good "wdb-engine-release" signature for wdb-release with ED25519 key (SHA256:[A-Za-z0-9+/]{43})')
+    if ($check.ExitCode -ne 0 -or -not $good.Success) {
+        $why = (([string] $check.Output) -replace '[\x00-\x1F]', ' ').Trim()
+        if ($why.Length -gt 200) { $why = $why.Substring(0, 200) }
+        return (& $fail 'SignatureInvalid' "The signature of the application engine release is not valid ($why).")
+    }
+    if ($good.Groups[1].Value -cne $r.KeyFingerprint) { return (& $fail 'UntrustedKey' "The release was signed with key $($good.Groups[1].Value), not the WDB release key $($r.KeyFingerprint).") }
+    try { $rel = ConvertTo-WddHashtable ([System.Text.Encoding]::ASCII.GetString($bytes) | ConvertFrom-Json) } catch { return (& $fail 'SignatureInvalid' 'The signed release manifest is not valid JSON.') }
+    if ($rel -isnot [hashtable] -or [string] $rel['format'] -ne 'windows-deployment-builder/engine-release' -or [int] $rel['formatVersion'] -ne 1 -or [string] $rel['component'] -ne 'application-engine' -or
+        [string] $rel['version'] -cne $r.Version -or [string] $rel['releaseTag'] -cne $r.ReleaseTag -or [int] $rel['configSchemaVersion'] -ne [int] $pin['configSchemaVersion'] -or
+        $rel['signer'] -isnot [hashtable] -or [string] $rel['signer']['keyFingerprint'] -cne $r.KeyFingerprint) {
+        return (& $fail 'VersionMismatch' "The signed release is not application engine $($r.Version) ($($r.ReleaseTag)) as this package expects.")
+    }
+    $listed = @(@($rel['files']) | Where-Object { $_ -is [hashtable] })
+    if (-not @($listed | Where-Object { $_['name'] -eq 'ApplicationEngine.ps1' }).Count -or -not @($listed | Where-Object { $_['name'] -eq 'Install-ApplicationEngine.ps1' }).Count) { return (& $fail 'VersionMismatch' 'The signed release does not list the application engine.') }
+    $verified = @()
+    foreach ($f in $listed) {
+        $rp = [string] $f['packagePath']
+        if (-not (Test-WddRelativePath $rp) -or $rp -notmatch '^scripts/applications/[^/\\]+\.ps1$' -or [string] $f['textSha256'] -notmatch '^[0-9A-F]{64}$') { return (& $fail 'VersionMismatch' 'The signed release lists an invalid file.') }
+        $fp = Join-Path $PackageRoot ($rp -replace '/', '\')
+        # A file the release marks as not required (WdbMigration.ps1) may be absent; when present it must be the signed one.
+        if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) { if ($f['required'] -eq $false) { continue }; return (& $fail 'MissingFiles' "The engine file $rp is missing.") }
+        if ((Get-WddTextHash $fp) -ne [string] $f['textSha256']) { return (& $fail 'EngineModified' "The engine file $rp is not the signed one (its SHA-256 differs from release $($r.ReleaseTag)).") }
+        $verified += $rp
+    }
+    $r.Files = @($verified)
+    # The configuration must be the schema this engine release reads (the configuration is data only).
+    $cfgPath = Join-Path $PackageRoot 'scripts\applications\applications-config.json'
+    if (Test-Path -LiteralPath $cfgPath) {
+        try { $cfg = ConvertTo-WddHashtable (Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return (& $fail 'VersionMismatch' 'The application configuration is not valid JSON.') }
+        if ($cfg -isnot [hashtable] -or [int] $cfg['schemaVersion'] -ne [int] $rel['configSchemaVersion']) { return (& $fail 'VersionMismatch' "The application configuration is not schema $($rel['configSchemaVersion']), which engine $($r.Version) reads.") }
+    }
+    $r.Ok = $true; $r.Status = 'Verified'
+    $r.Message = "Application engine $($r.Version) verified: release $($r.ReleaseTag), $($verified.Count) file(s), signed by $script:WddReleasePrincipal with key $($r.KeyFingerprint)."
+    return $r
 }
 
 <#

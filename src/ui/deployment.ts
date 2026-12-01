@@ -8,6 +8,7 @@ import { driverMediaBlock } from '../engine/drivers';
 import { clear, download, h } from './dom';
 import { icon, type IconName } from './icons';
 import { usbInstructionsBody } from './usb-instructions';
+import { engineReleaseCard, reviewInstallCard } from './review-install';
 
 /** The standalone Windows Update recovery download (scripts/build-update-recovery-kit.ts). */
 const RECOVERY_KIT_URL = `downloads/${RECOVERY_KIT_FILE}`;
@@ -31,6 +32,7 @@ const ROLE_LABELS: Record<string, string> = {
   configuration: 'configuration',
   profile: 'profile',
   documentation: 'documentation',
+  release: 'signed release',
 };
 
 export interface DeploymentPageHandle {
@@ -59,6 +61,8 @@ export function renderDeploymentPage(): DeploymentPageHandle {
   const contents = h('ul', { class: 'pkg-tree', 'data-testid': 'package-contents' });
   const stages = h('ol', { class: 'pkg-stages', 'data-testid': 'package-stages' });
   const usbBody = h('div', { class: 'usb-body', 'data-testid': 'usb-instructions' });
+  // Engine 1.9.0: Review Install, rebuilt from the current selection on every change.
+  const reviewSlot = h('div', { class: 'review-install-slot' });
   let usbAnswerFile = '';
   const usbBackup = h('p', { class: 'desc', 'data-testid': 'usb-backup-note' });
   const usbDrivers = h('p', { class: 'desc', 'data-testid': 'usb-drivers-note' });
@@ -84,6 +88,7 @@ export function renderDeploymentPage(): DeploymentPageHandle {
         'div',
         { class: 'review-main' },
         status,
+        reviewSlot,
         card(
           'choices-card',
           head('What to download', 'download', 'Three ways to take the configuration with you.'),
@@ -113,6 +118,7 @@ export function renderDeploymentPage(): DeploymentPageHandle {
             '. No drive letter is assumed and the USB drive is not needed after Setup.',
           ),
         ),
+        engineReleaseCard(),
         card(
           'usb-prep-card',
           h(
@@ -168,6 +174,8 @@ export function renderDeploymentPage(): DeploymentPageHandle {
       profileRef = p;
       resultRef = result;
       pkg = null;
+      clear(reviewSlot);
+      reviewSlot.append(reviewInstallCard(p));
       if (usbAnswerFile !== p.output.answerFileName) {
         usbAnswerFile = p.output.answerFileName;
         clear(usbBody);

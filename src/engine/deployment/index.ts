@@ -19,7 +19,9 @@ import { resolveIdentity } from '../naming';
 import { exportProfile, hasSecrets } from '../profiles';
 import { orchestrationAsset } from '../orchestration';
 import { DATA_ROOT, EMBEDDED_UPDATE_FILES, ENGINE_VERSION, POLICY_RESULT_FILE, TASK_NAME, TASK_PATH, ongoingPolicyDeferred, resolveDrivers, updateEngineAssets } from '../windows-update';
-import { APP_ENGINE_VERSION, APP_PROFILE_FILE, APP_TASK_NAME, RESTORATION_FILE, RETRY_TIMING, applicationAssets, applicationsActive, embeddedAppFiles } from '../applications';
+import { APP_ENGINE_FILE, APP_ENGINE_VERSION, APP_PROFILE_FILE, APP_TASK_NAME, RESTORATION_FILE, RETRY_TIMING, applicationAssets, applicationsActive, embeddedAppFiles } from '../applications';
+import { ALLOWED_SIGNERS_FILE, ENGINE_RELEASE, RELEASE_DIR, RELEASE_MANIFEST_FILE, RELEASE_NAMESPACE, RELEASE_PRINCIPAL, RELEASE_SIGNATURE_FILE, RELEASE_TEXT, REVOKED_KEYS_FILE, releaseLinks } from '../release';
+import { verifyText } from '../release/verify-text';
 import { migrationActive, settingsRestoreActive } from '../migration/plan';
 import { adapterById } from '../migration/adapters';
 import { allProfiles, effectiveDevices, resolveSelection } from '../applications/selection';
@@ -124,7 +126,7 @@ export const ORCHESTRATOR_LIMITS = {
   finalizeAttempts: 3,
 } as const;
 
-export type FileRole = 'entry' | 'orchestrator' | 'engine' | 'configuration' | 'profile' | 'documentation';
+export type FileRole = 'entry' | 'orchestrator' | 'engine' | 'configuration' | 'profile' | 'documentation' | 'release';
 
 export interface PackageFile {
   /** Path inside WindowsDeployment/ (forward slashes). */
@@ -194,6 +196,47 @@ function migrationManifest(p: Profile) {
 
 const embeddedDeploymentPath = (path: string) => `Deployment\\${path.replace(/\//g, '\\')}`;
 
+/** True when the package carries the application engine (and so its signed release). */
+export const engineReleaseIncluded = (p: Profile): boolean => applicationAssets(p).some((a) => a.name === APP_ENGINE_FILE) && embeddedAppFiles(p).includes(APP_ENGINE_FILE);
+
+/** The signed release files (WindowsDeployment\release\), exactly as signed and committed. */
+function releaseFiles(): { name: string; content: string; description: string }[] {
+  return [
+    { name: RELEASE_MANIFEST_FILE, content: RELEASE_TEXT.manifest, description: `Signed manifest of application engine release ${ENGINE_RELEASE.releaseTag}: version, source commit and the SHA-256 of every engine file` },
+    { name: RELEASE_SIGNATURE_FILE, content: RELEASE_TEXT.signature, description: 'Signature of the release manifest (ssh-keygen -Y sign, Ed25519, namespace wdb-engine-release)' },
+    { name: ALLOWED_SIGNERS_FILE, content: RELEASE_TEXT.allowedSigners, description: `The WDB release public key (${ENGINE_RELEASE.signer.keyFingerprint}); compare it with the key published with the release` },
+    ...(RELEASE_TEXT.revokedKeys.trim() ? [{ name: REVOKED_KEYS_FILE, content: RELEASE_TEXT.revokedKeys, description: 'Release keys revoked when this package was built' }] : []),
+  ];
+}
+
+/** Engine 1.9.0: the exact engine release a deployment expects (both manifests; checked before the engine starts). */
+export function engineReleasePin() {
+  const m = ENGINE_RELEASE;
+  const links = releaseLinks(m);
+  return {
+    component: m.component,
+    version: m.version,
+    releaseTag: m.releaseTag,
+    sourceRepository: m.sourceRepository,
+    sourceCommit: m.sourceCommit,
+    sourceUrl: links.source,
+    releaseUrl: links.release,
+    configSchemaVersion: m.configSchemaVersion,
+    principal: RELEASE_PRINCIPAL,
+    namespace: RELEASE_NAMESPACE,
+    keyFingerprint: m.signer.keyFingerprint,
+    manifestSha256: sha256(utf8(RELEASE_TEXT.manifest)),
+    files: {
+      manifest: `${RELEASE_DIR}/${RELEASE_MANIFEST_FILE}`,
+      signature: `${RELEASE_DIR}/${RELEASE_SIGNATURE_FILE}`,
+      allowedSigners: `${RELEASE_DIR}/${ALLOWED_SIGNERS_FILE}`,
+      revokedKeys: RELEASE_TEXT.revokedKeys.trim() ? `${RELEASE_DIR}/${REVOKED_KEYS_FILE}` : '',
+    },
+    /** The engine never starts without a good signature and matching files (no bypass). */
+    required: true,
+  };
+}
+
 /** Every file of the WindowsDeployment folder except the manifest itself. */
 export function packageFiles(p: Profile): PackageFile[] {
   const files: PackageFile[] = [
@@ -253,6 +296,12 @@ export function packageFiles(p: Profile): PackageFile[] {
       description: a.description,
       embedded: embeddedAppFiles(p).includes(a.name) ? `Applications\\${a.name}` : null,
     });
+  }
+  // Engine 1.9.0: the signed application engine release, checked before the engine starts. The text
+  // is shipped exactly as signed (no line-end conversion) and embedded so the check needs no USB drive.
+  if (engineReleaseIncluded(p)) {
+    for (const r of releaseFiles()) files.push({ path: `${RELEASE_DIR}/${r.name}`, content: r.content, role: 'release', description: r.description, embedded: embeddedDeploymentPath(`${RELEASE_DIR}/${r.name}`) });
+    files.push({ path: `${RELEASE_DIR}/VERIFY.txt`, content: crlf(verifyText(ENGINE_RELEASE, releaseLinks(), 'package')), role: 'documentation', description: 'How to verify the application engine independently, with the public key published with the release', embedded: null });
   }
   // Schema 9: the optional Office LTSC stage (README in the package only) and the activation stage.
   for (const a of officeAssets(p)) {
@@ -335,6 +384,8 @@ export function buildManifest(p: Profile) {
     /** package: the ZIP's manifest (every file); answerFile: the copy embedded in the answer file (embedded files only). */
     scope: 'package' as 'package' | 'answerFile',
     generator: { name: 'Windows Deployment Builder', orchestrator: DEPLOYMENT_VERSION, windowsUpdateEngine: ENGINE_VERSION, applicationEngine: APP_ENGINE_VERSION, ...(drv ? { driverEngine: DRIVER_ENGINE_VERSION } : {}), ...(healthActive(p) ? { healthEngine: HEALTH_ENGINE_VERSION } : {}), ...(officeActive(p) ? { officeEngine: OFFICE_ENGINE_VERSION } : {}) },
+    /** Engine 1.9.0: the signed application engine release this deployment runs (verified before it starts). */
+    ...(engineReleaseIncluded(p) ? { engineRelease: engineReleasePin() } : {}),
     dataRoot: DATA_ROOT,
     packageFolder: PACKAGE_DIR,
     /** Orchestrator 1.2.0: the progress window at sign-in and the read-only deployment monitor. */
