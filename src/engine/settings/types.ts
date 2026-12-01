@@ -67,6 +67,8 @@ export interface SettingDef {
   /** Traceable mapping: XML element path, registry value, policy, or command. */
   mapping: string;
   advanced: boolean;
+  /** Writes the value when the control changes, for a setting that also updates a related one (default: set `path`). */
+  apply?: (p: Profile, value: unknown) => void;
   /** Hide the control unless this returns true (values are kept either way). */
   visibleWhen?: (p: Profile) => boolean;
   placeholder?: string;

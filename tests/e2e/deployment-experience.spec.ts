@@ -71,7 +71,13 @@ test('device type and touchscreen drive the recommendations and the suggested na
   await expect(name).toHaveValue('Joe-Desktop');
   await expect(rec).toContainText('No device-specific applications');
 
+  // A tablet / 2-in-1 has a touchscreen: choosing it ticks Yes; another device type leaves the answer.
+  await wiz(page).getByTestId('wiz-device-tablet').check();
+  await expect(wiz(page).getByTestId('wiz-touch-yes')).toBeChecked();
+  await wiz(page).getByTestId('wiz-touch-no').check();
+
   await wiz(page).getByTestId('wiz-device-laptop').check();
+  await expect(wiz(page).getByTestId('wiz-touch-no')).toBeChecked();
   await expect(name).toHaveValue('Joe-Laptop');
   await expect(rec).toContainText('Recommended for this device: Laptop');
   await expect(wiz(page).getByTestId('wiz-location-toggle')).toBeVisible();
