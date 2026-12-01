@@ -23,8 +23,10 @@ export function noApps(p: Profile): void {
 }
 
 /**
- * Schema 12 changed these owner defaults (Owner-default (3)); schema 13 removes Get Help too. Tests that reproduce answer files of
- * earlier milestones set the earlier values, as they already do for the Phase 9 driver default.
+ * Schema 12 changed these owner defaults (Owner-default (3)); schema 13 removes Get Help too; the
+ * 2026-11-30 defaults hide recent files and "Recently added" and leave Insider enrollment
+ * unconfigured. Tests that reproduce answer files of earlier milestones set the earlier values, as
+ * they already do for the Phase 9 driver default.
  */
 export function preSchema12Defaults(p: Profile): void {
   Object.assign(p.setup, { bypassNetworkCheck: false, keepSensitiveFiles: false });
@@ -32,7 +34,8 @@ export function preSchema12Defaults(p: Profile): void {
   p.system.deleteWindowsOld = false;
   Object.assign(p.explorer, { hiddenFiles: 'hideAll', showEndTask: false });
   p.taskbar.icons = 'default';
-  Object.assign(p.start, { pinsMode: 'default', hideRecommendations: false });
+  Object.assign(p.start, { pinsMode: 'default', hideRecommendations: false, hideRecentFiles: false, hideRecentlyAddedApps: false });
+  p.security.disableInsiderBuilds = true;
   Object.assign(p.bloatware, {
     BingSearch: 'untouched', Camera: 'keep', Clock: 'keep', Copilot: 'untouched', Cortana: 'untouched', GetHelp: 'keep', MailCalendar: 'keep', Office365: 'untouched',
     Outlook: 'untouched', RdpClient: 'untouched', Recall: 'untouched', Solitaire: 'keep', StickyNotes: 'keep', ToDo: 'keep', WindowsMediaPlayer: 'untouched', ZuneMusic: 'keep',

@@ -190,7 +190,7 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
           'div',
           { class: 'notice-body' },
           h('strong', {}, 'This deployment uses the earlier profile defaults.'),
-          h('p', { class: 'desc' }, 'It was created before the application profiles were rebuilt, so its ticked profiles still select exactly the applications they did then. The new defaults (for example Gamer with every major launcher, Student / Office and Remote Support) apply only when you adopt them; your own ticks and unticks are kept.'),
+          h('p', { class: 'desc' }, `It was created before the built-in application profiles last changed, so its ticked profiles still select exactly the applications they did then. ${selectionRevision(sel) === 2 ? 'The new defaults (Everyday / Home with TeraCopy and HWMonitor)' : 'The new defaults (for example Everyday / Home with TeraCopy and HWMonitor, Gamer with every major launcher, Student / Office and Remote Support)'} apply only when you adopt them; your own ticks and unticks are kept.`),
           h('button', { type: 'button', class: 'btn sm', 'data-action': 'adopt-profile-defaults', onclick: () => confirm('Use the new profile defaults for this deployment? The ticked profiles, devices and your individual changes stay; the profiles may select different applications.') && mutate(adoptCurrentProfiles) }, icon('reset'), 'Use the new profile defaults'),
         ),
       ),
@@ -297,7 +297,7 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
         h('input', { type: 'checkbox', id, name: `applications.profile.${p.id}`, checked, onchange: (e: Event) => mutate((s) => toggleProfile(s, p.id, (e.target as HTMLInputElement).checked)) }),
       ),
       universal ? h('div', { class: 'badges' }, badge('Universal: every new deployment', 'ok')) : null,
-      earlier ? h('div', { class: 'badges' }, badge('Earlier profile defaults', 'warn', 'Saved before the built-in profiles were rebuilt: its parent profiles still select the applications they did then.')) : null,
+      earlier ? h('div', { class: 'badges' }, badge('Earlier profile defaults', 'warn', 'Saved before the built-in profiles last changed: its parent profiles still select the applications they did then.')) : null,
       p.description ? h('p', { class: 'choice-desc profile-desc' }, p.description) : null,
       h(
         'div',

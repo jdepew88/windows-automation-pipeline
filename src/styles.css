@@ -2691,6 +2691,48 @@ pre.preview {
   font-size: 13.5px;
   color: var(--text-2);
 }
+/* Prepare Your Windows Installation USB (src/ui/usb-instructions.ts) */
+.mct-link {
+  margin: 0 0 14px;
+  min-height: 44px;
+  font-size: 14px;
+  text-decoration: none;
+  white-space: normal;
+  text-align: left;
+}
+.usb-steps li strong {
+  color: var(--text);
+}
+.usb-sub {
+  margin: 4px 0 8px;
+  font-size: 13.5px;
+}
+.usb-existing {
+  display: flex;
+  gap: 10px;
+  margin: 4px 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+  font-size: 13px;
+  color: var(--text-2);
+}
+.usb-existing > .ico {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--warn-text);
+}
+.usb-existing p {
+  margin: 0 0 6px;
+}
+.usb-existing p:last-child {
+  margin-bottom: 0;
+}
+.usb-verify code {
+  overflow-wrap: anywhere;
+}
 .usb-layout {
   margin: 0 0 12px;
   padding: 12px 14px;

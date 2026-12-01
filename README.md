@@ -134,18 +134,33 @@ from the driver stage.
 
 Details: [docs/phase-9-deployment-verification-health/architecture.md](docs/phase-9-deployment-verification-health/architecture.md).
 
-## Prepare the installation USB (Phase 7)
+## Prepare Your Windows Installation USB
 
-**Deployment package › Prepare Installation USB** offers the local **USB Preparation Assistant**
-(`usb-preparation-assistant.zip`, Windows PowerShell 5.1). It takes the deployment package you
-downloaded and either adds it to an existing Windows USB (nothing is erased) or builds a new one from
-an official Windows 11 ISO (erases only the USB flash drive whose confirmation code you type). It
-checks the Windows image (edition by EditionId, architecture, build and how current it is), splits
-images over 4 GB for FAT32, copies a pinned Phase 6 settings backup to
-`WindowsDeployment\backups\<folder>`, verifies every file and writes a readiness report. It never
-erases the drive of the running Windows, internal or external hard disks or Ventoy drives, and never
-claims a boot test. Extracting the ZIP by hand still works. Details:
-[docs/phase-7-usb-media-preparation/user-guide.md](docs/phase-7-usb-media-preparation/user-guide.md).
+Microsoft's Media Creation Tool makes the Windows USB drive; WDB only provides the deployment files
+you copy onto it. Nothing in WDB creates, formats, partitions or erases a drive (the former USB
+Preparation Assistant was retired on 2026-11-30).
+
+[Download Microsoft's Windows 11 Media Creation Tool](https://www.microsoft.com/software-download/windows11)
+
+1. **Download the installer.** Download Microsoft's Windows 11 Media Creation Tool from the official Microsoft website.
+2. **Insert a USB drive.** Use an empty USB flash drive with more than 16 GB of capacity. Microsoft's tool may erase everything on it.
+3. **Run the tool.** Open Microsoft's Media Creation Tool and follow its prompts to create Windows installation media.
+4. **Select your USB drive.** Choose the correct USB device and allow Microsoft's tool to finish preparing it.
+5. **Copy your WDB deployment.** Extract the contents of the WDB deployment ZIP directly to the root of the finished Windows USB drive.
+
+```text
+USB Drive\
+├── autounattend.xml
+├── WindowsDeployment\
+└── Windows-Deployment-Builder.json
+```
+
+These are the three WDB items, next to Microsoft's own installation files, which stay as they are.
+Extract the ZIP (do not copy the .zip itself). Extracting over an earlier WDB deployment replaces its
+files but leaves files only it had, and keeps no backup: move the old WDB items (and an old
+`$WinPEDriver$` folder) to your computer before extracting.
+Optional and read-only: `powershell -ExecutionPolicy Bypass -File E:\WindowsDeployment\setup.ps1 -Verify`.
+Details: [docs/phase-4-usb-deployment/usb-preparation.md](docs/phase-4-usb-deployment/usb-preparation.md).
 
 ## Reconstruct an existing computer (Phase 6)
 
@@ -206,7 +221,8 @@ needs a person ends up in the follow-up list and in `restoration.json`. Details:
 - **Application provisioning (Phases 3 and 4.2), on, with Core Essentials.** Every new deployment
   installs Google Chrome, VLC, 7-Zip, TeraCopy, Bitwarden and the Visual C++ runtimes; RustDesk is
   listed as a manual step because it has no WinGet or Store package. Each of them can be unticked.
-  - **Choosing applications:** tick profiles (Everyday Essentials, Gaming, General Developer,
+  - **Choosing applications:** tick profiles (Everyday / Home, which selects TeraCopy and CPUID
+    HWMonitor since 2026-11-30, Gaming, General Developer,
     Network Engineer / Developer / Technician, Music Enthusiast, Laptop, Touchscreen), answer the
     mobile-device questions (an iPhone or iPad adds Apple Devices), then tick or untick single apps
     from a catalog of 115 apps verified on 2026-10-21, or add any exact WinGet/Store ID.
@@ -244,7 +260,8 @@ from code).
 3. **Go to Applications**: Steam and the Epic Games Launcher are ticked. Click a tile to untick or
    add an app; switch layouts with Logos / Grid / Compact / Detailed.
 4. **Final Review**: check the summary, confirm the administrator-without-password consideration,
-   and **Generate Deployment ZIP**. Extract it to a Windows 11 installation USB drive.
+   and **Generate Deployment ZIP**. Extract it to the root of a Windows 11 installation USB drive
+   made with Microsoft's Media Creation Tool.
 
 ## Quick start (Advanced Configuration): a gaming PC with a PDF reader, on a USB drive
 
@@ -306,9 +323,8 @@ from code).
 - [docs/phase-6-application-backup-restore/collector.md](docs/phase-6-application-backup-restore/collector.md): using `WdbMigration.ps1` on the existing computer
 - [docs/phase-6-application-backup-restore/inventory-and-matching.md](docs/phase-6-application-backup-restore/inventory-and-matching.md), [backup-format.md](docs/phase-6-application-backup-restore/backup-format.md), [adapters.md](docs/phase-6-application-backup-restore/adapters.md), [security.md](docs/phase-6-application-backup-restore/security.md)
 - [docs/phase-6-application-backup-restore/testing.md](docs/phase-6-application-backup-restore/testing.md), [bare-metal-checklist.md](docs/phase-6-application-backup-restore/bare-metal-checklist.md) and [implementation-report.md](docs/phase-6-application-backup-restore/implementation-report.md)
-- [docs/phase-7-usb-media-preparation/user-guide.md](docs/phase-7-usb-media-preparation/user-guide.md): preparing, updating, verifying and repairing installation USBs
-- [docs/phase-7-usb-media-preparation/architecture.md](docs/phase-7-usb-media-preparation/architecture.md), [disk-safety.md](docs/phase-7-usb-media-preparation/disk-safety.md), [windows-image.md](docs/phase-7-usb-media-preparation/windows-image.md), [media-layout.md](docs/phase-7-usb-media-preparation/media-layout.md), [security.md](docs/phase-7-usb-media-preparation/security.md)
-- [docs/phase-7-usb-media-preparation/testing.md](docs/phase-7-usb-media-preparation/testing.md), [physical-usb-checklist.md](docs/phase-7-usb-media-preparation/physical-usb-checklist.md) and [implementation-report.md](docs/phase-7-usb-media-preparation/implementation-report.md)
+- [docs/phase-7-usb-media-preparation/README.md](docs/phase-7-usb-media-preparation/README.md): the USB Preparation Assistant (retired 2026-11-30) and what remains of its contract
+- [docs/defaults-and-usb-cleanup/README.md](docs/defaults-and-usb-cleanup/README.md): 2026-11-30 defaults (Everyday / Home with TeraCopy and HWMonitor, recent items hidden, Insider not configured) and the Media Creation Tool USB workflow
 - [docs/phase-8-hardware-aware-drivers/architecture.md](docs/phase-8-hardware-aware-drivers/architecture.md), [inventory-and-identification.md](docs/phase-8-hardware-aware-drivers/inventory-and-identification.md), [matching-and-sources.md](docs/phase-8-hardware-aware-drivers/matching-and-sources.md), [windows-update.md](docs/phase-8-hardware-aware-drivers/windows-update.md), [offline-setup-network.md](docs/phase-8-hardware-aware-drivers/offline-setup-network.md), [sequencing-and-recovery.md](docs/phase-8-hardware-aware-drivers/sequencing-and-recovery.md), [security.md](docs/phase-8-hardware-aware-drivers/security.md), [phase9-integration.md](docs/phase-8-hardware-aware-drivers/phase9-integration.md)
 - [docs/phase-8-hardware-aware-drivers/testing.md](docs/phase-8-hardware-aware-drivers/testing.md), [bare-metal-checklist.md](docs/phase-8-hardware-aware-drivers/bare-metal-checklist.md) and [implementation-report.md](docs/phase-8-hardware-aware-drivers/implementation-report.md)
 - [docs/phase-9-deployment-verification-health/architecture.md](docs/phase-9-deployment-verification-health/architecture.md), [health-states.md](docs/phase-9-deployment-verification-health/health-states.md), [checks.md](docs/phase-9-deployment-verification-health/checks.md), [reports.md](docs/phase-9-deployment-verification-health/reports.md), [security.md](docs/phase-9-deployment-verification-health/security.md)

@@ -52,8 +52,8 @@ describe('one catalog for both tools', () => {
   });
 
   it('new deployments and the Application Manager use the current profiles; allProfiles shows each built-in once', () => {
-    expect(CURRENT_PROFILE_REVISION).toBe(2);
-    expect(fresh().profileRevision).toBe(2);
+    expect(CURRENT_PROFILE_REVISION).toBe(3);
+    expect(fresh().profileRevision).toBe(3);
     expect(allProfiles(fresh()).map((p) => p.id)).toEqual(BUILTIN_PROFILES.map((p) => p.id));
     expect(readFileSync(new URL('../../src/manager/main.ts', import.meta.url), 'utf8')).toMatch(/profileRevision: CURRENT_PROFILE_REVISION/);
   });
@@ -88,11 +88,11 @@ describe('every catalog application is discoverable in the Deployment Builder', 
   });
 });
 
-describe('profiles, revision 2', () => {
+describe('profiles, revision 3 (revision 2 plus TeraCopy and HWMonitor in Everyday / Home)', () => {
   it('the profiles and their default application counts', () => {
     const counts = Object.fromEntries(BUILTIN_PROFILES.map((p) => [p.id, p.packages.length]));
     expect(counts).toEqual({
-      core: 9, everyday: 5, gaming: 7, music: 5, 'student-office': 6, creator: 6, developer: 5, 'network-engineer': 8, 'remote-support': 1,
+      core: 9, everyday: 7, gaming: 7, music: 5, 'student-office': 6, creator: 6, developer: 5, 'network-engineer': 8, 'remote-support': 1,
       workstation: 7, 'apple-devices': 1, 'android-devices': 0, laptop: 1, touch: 1,
     });
     expect(BUILTIN_PROFILES.every((p) => p.inherits.length === 0)).toBe(true);
@@ -255,7 +255,7 @@ describe('older configurations are never changed silently', () => {
     expect(usesEarlierProfiles(sel)).toBe(true);
     removePackage(sel, key('epic'));
     adoptCurrentProfiles(sel);
-    expect(sel.profileRevision).toBe(2);
+    expect(sel.profileRevision).toBe(CURRENT_PROFILE_REVISION);
     expect(sel.selectedProfiles).toEqual(['core', 'gaming', 'developer']);
     expect(ids(sel)).toEqual(expect.arrayContaining(['discord', 'battlenet', 'sumatrapdf']));
     expect(ids(sel)).not.toContain('epic'); // the user's own removal survives adoption
@@ -281,11 +281,11 @@ describe('older configurations are never changed silently', () => {
     expect(ids(now)).toEqual(expect.arrayContaining(['discord', 'battlenet', 'sumatrapdf']));
   });
 
-  it('a custom profile saved now records revision 2; an imported older profile file keeps working unchanged', () => {
+  it('a custom profile saved now records the current revision; an imported older profile file keeps working unchanged', () => {
     const s = fresh();
     toggleProfile(s, 'music', true);
     const p = saveAsNewProfile(s, 'Music PC');
-    expect(p.builtinRevision).toBe(2);
+    expect(p.builtinRevision).toBe(CURRENT_PROFILE_REVISION);
     const file = JSON.parse(exportAppProfiles([p], null)) as { profiles: AppProfile[] };
     delete file.profiles[0]!.builtinRevision;
     const imported = importAppProfiles(JSON.stringify(file), []);

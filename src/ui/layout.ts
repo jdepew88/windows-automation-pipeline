@@ -62,7 +62,7 @@ export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
       page('deferred', 'Later milestones', 'clock'),
       page('health', 'Verification & Health', 'shieldCheck'),
       page('deployment', 'Deployment package', 'usb'),
-      { target: 'usb-prep', page: 'deployment', label: 'Prepare Installation USB', icon: 'usb' },
+      { target: 'usb-prep', page: 'deployment', label: 'Prepare Your Windows Installation USB', icon: 'usb' },
       { target: 'deployment-assets', page: 'review', label: 'Deployment assets', icon: 'archive' },
       page('review', 'Review & download', 'download'),
     ],

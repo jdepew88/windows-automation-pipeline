@@ -88,6 +88,6 @@ These stay as they were, and the tests confirm it:
 - monitor token authentication;
 - the three-item ZIP.
 
-The package folder keeps the name `WindowsDeployment/` (not `deployment/`): the answer file, the USB Preparation Assistant and the recovery tool use that path, and renaming it would break packages already on USB drives.
+The package folder keeps the name `WindowsDeployment/` (not `deployment/`): the answer file, the USB instructions and the recovery tool use that path, and renaming it would break packages already on USB drives.
 
 See `physical-test.md` for the hardware checklist.

@@ -422,6 +422,17 @@ const DECIDED: Record<string, Decision & { patch?: Record<string, unknown>; manu
     reason: 'OpenJS.NodeJS.LTS 26.13.1: wix, Scope machine, x64 + arm64, Commands node/npm/npx/corepack; the manifest has no AppsAndFeaturesEntries or InstallationMetadata. The same nodejs.org MSI family records AppsAndFeatures DisplayName "Node.js" (publisher Node.js Foundation) in OpenJS.NodeJS 26.0.0-26.5.0, so "Node.js" is the uninstall evidence. No manifest names %ProgramFiles%\\nodejs\\node.exe, so no file evidence is written (PATH is never used). OpenJS.NodeJS (Current, 26.12.1) is a separate package and not in the catalog.',
     verify: { uninstall: ['Node.js'] },
   },
+  // 2026-11-30: Everyday / Home selects TeraCopy and HWMonitor (profiles revision 3).
+  teracopy: {
+    decision: 'repair',
+    reason: 'CodeSector.TeraCopy 4.0.5 (winget-pkgs manifests/c/CodeSector/TeraCopy/4.0.5): exe, Scope machine, InstallModes interactive/silent/silentWithProgress, Silent "/exenoupdates /exenoui /quiet /norestart"; the manifest has no AppsAndFeaturesEntries. On a computer where WinGet installed it, `winget list` reports the Apps & Features name "TeraCopy" for CodeSector.TeraCopy (owner inventory 2026-11-25), so "TeraCopy" is the uninstall evidence.',
+    verify: { uninstall: ['TeraCopy'] },
+  },
+  hwmonitor: {
+    decision: 'repair',
+    reason: 'CPUID.HWMonitor 1.68 (winget-pkgs manifests/c/CPUID/HWMonitor/1.68): inno, Scope machine, x86, ProductCode "CPUID HWMonitor_is1", DefaultInstallLocation %ProgramFiles%\\CPUID\\HWMonitor; WinGet supplies the inno silent switches. No AppsAndFeaturesEntries; `winget list` reports the Apps & Features name "CPUID HWMonitor 1.55" for CPUID.HWMonitor (owner inventory 2026-11-25), so the version-free prefix "CPUID HWMonitor" is the uninstall evidence.',
+    verify: { uninstall: ['CPUID HWMonitor'] },
+  },
   'acrobat-reader': {
     decision: 'keep',
     reason: 'Adobe.Acrobat.Reader.64-bit 26.003.22110: exe, Scope machine, Silent "-sfx_nu /sAll /rs /msi", ProductCode {AC76BA86-1033-FF00-7760-BC15014EA700}; AppsAndFeaturesEntries DisplayName "Adobe Acrobat (64-bit)" (the unified Acrobat/Reader name) confirms the existing detectNames; ExpectedReturnCodes 3010/1641 mean a restart may be required.',

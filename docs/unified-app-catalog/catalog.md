@@ -145,12 +145,16 @@ RustDesk was rechecked: there is no `manifests/r/RustDesk` folder in winget-pkgs
 
 ## Profiles (revision 2)
 
+Revision 3 (2026-11-30) is revision 2 with two more Everyday / Home defaults, TeraCopy and CPUID
+HWMonitor (7 defaults); revision 2 is frozen in `profiles-v2.json`. See
+[../defaults-and-usb-cleanup/README.md](../defaults-and-usb-cleanup/README.md).
+
 Profiles are additive: ticking several combines their defaults, each package is installed once and shows every profile that selected it; explicit additions and removals survive profile changes. None of them inherits another any more, and competing tools (PDF readers, remote support, antivirus) are never defaults of two profiles that can be combined.
 
 | Profile | Defaults | Default applications | Recommended (optional) |
 | --- | ---: | --- | ---: |
 | Core Essentials (`core`) | 9 | Google Chrome, 7-Zip, VLC media player, Notepad++, Bitwarden, SumatraPDF, ImageGlass, Visual C++ Redistributable 2015-2026 (x64), Visual C++ Redistributable 2015-2026 (x86) | 9 |
-| Everyday / Home (`everyday`) | 5 | Zoom Workplace, Microsoft Teams, LibreOffice, Everything, Revo Uninstaller | 25 |
+| Everyday / Home (`everyday`) | 5 (7 in revision 3) | Zoom Workplace, Microsoft Teams, LibreOffice, Everything, Revo Uninstaller (revision 3 adds TeraCopy and CPUID HWMonitor) | 25 |
 | Gamer (`gaming`) | 7 | Steam, Epic Games Launcher, Battle.net (manual follow-up), GOG GALAXY, Ubisoft Connect, Rockstar Games Launcher, Discord | 19 |
 | Music Lover (`music`) | 5 | Spotify, MusicBee, Audacity, mpv.net, Mp3tag | 16 |
 | Student / Office (`student-office`) | 6 | LibreOffice, Mozilla Thunderbird, Microsoft Teams, PDFsam Basic, Zotero, Anki | 18 |
@@ -168,8 +172,8 @@ Microsoft Office LTSC stays a separate, optional choice (its own card on the App
 
 ## Compatibility: nothing saved changes by itself
 
-- Revision 1 of the built-in profiles (the Phase 10 definitions) is frozen in `src/data/apps/profiles-v1.json`; revision 2 is `profiles.json`.
-- A deployment records the revision it uses (`applications.selection.profileRevision`, profile schema 11). The v10→v11 migration sets revision 1 for every older profile, with a note, so it selects exactly the applications it did before. **Use the new profile defaults** (Applications page, Quick Deployment step 2, and the Application Manager's Profiles tab) adopts revision 2 explicitly; ticked profiles, devices, additions and removals are kept.
+- Revision 1 of the built-in profiles (the Phase 10 definitions) is frozen in `src/data/apps/profiles-v1.json`; revision 2 is frozen in `profiles-v2.json`; revision 3 (2026-11-30) is `profiles.json`.
+- A deployment records the revision it uses (`applications.selection.profileRevision`, profile schema 11). The v10→v11 migration sets revision 1 for every older profile, with a note, so it selects exactly the applications it did before. **Use the new profile defaults** (Applications page, Quick Deployment step 2, and the Application Manager's Profiles tab) adopts the current revision (3) explicitly; ticked profiles, devices, additions and removals are kept.
 - A saved custom profile records the revision its parent profiles refer to (`builtinRevision`). One saved before the rebuild keeps resolving its parents in revision 1 even inside a new deployment (they appear as "… (earlier defaults)"); its card offers **Use the new defaults**.
 - Saved profiles whose id became a built-in id (`student-office`, `remote-support`) are renamed by the migration and in the browser library, and every reference follows.
 - Schema 10 is main's preview-update setting (Windows Update 2.1.0); this branch's profile revision became schema 11 when main was merged in. The unmerged `feature/disk-preparation` branch also numbers its migration 10 and must renumber when it merges.

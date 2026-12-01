@@ -38,7 +38,7 @@ export interface CustomerType {
 }
 
 export const CUSTOMER_TYPES: readonly CustomerType[] = [
-  { profile: 'everyday', label: 'Everyday / Home', hint: 'Zoom, Teams, LibreOffice, Everything and Revo Uninstaller' },
+  { profile: 'everyday', label: 'Everyday / Home', hint: 'Zoom, Teams, LibreOffice, Everything, TeraCopy, HWMonitor and Revo Uninstaller' },
   { profile: 'gaming', label: 'Gamer', hint: 'Steam, Epic, Battle.net, GOG, Ubisoft, Rockstar and Discord' },
   { profile: 'music', label: 'Music Lover', hint: 'Spotify, MusicBee, Audacity, mpv.net and Mp3tag' },
   { profile: 'student-office', label: 'Student / Office', hint: 'LibreOffice, Thunderbird, Teams, PDFsam, Zotero and Anki' },

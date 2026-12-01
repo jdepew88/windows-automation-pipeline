@@ -29,6 +29,7 @@ import { isEffective, PHASES } from '../../features/scripts';
 import { sha256, utf8 } from './sha256';
 import { createZip } from './zip';
 import { mediaBlock } from '../media';
+import { usbInstructionsText, type UsbNames } from '../usb';
 import { DISPLAY_SCRIPT, displayActive, displayManifest } from '../display';
 import { EMBEDDED_HEALTH_FILES, HEALTH_DIR, HEALTH_ENGINE_VERSION, HEALTH_REPORT_DIR, HEALTH_REPORT_FILE, HEALTH_SHORTCUT, HEALTH_TOOL, healthActive, healthAssets } from '../health';
 import { OFFICE_CATALOG, OFFICE_ENGINE_VERSION, OFFICE_FINAL_STATUSES, OFFICE_INSTALLER_FILE, OFFICE_REPOSITORY, OFFICE_SOURCES, OFFICE_STAGE, OFFICE_TASK_NAME, embeddedOfficeFile, officeActive, officeAssets, officeConfiguration, officeProduct } from '../office';
@@ -649,8 +650,8 @@ export function buildDeploymentPackage(p: Profile, result: GenerateResult): Depl
   if (!result.ok || !result.xml) throw new Error('The deployment package needs a valid answer file.');
   const built = buildManifest(p);
   const files = built.files;
-  // Phase 7: the package copy of the manifest also pins the answer file and states what the
-  // installation media must provide (the copy embedded in the answer file is unchanged).
+  // The package copy of the manifest also pins the answer file and states where the package's
+  // items go on the USB drive (media contract 2; the copy embedded in the answer file has no media block).
   const answerBytes = utf8(result.xml);
   const manifest = { ...built.manifest, media: mediaBlock(p, result.fileName, answerBytes) };
   const json = asciiJson(manifest);
@@ -669,7 +670,7 @@ export function buildDeploymentPackage(p: Profile, result: GenerateResult): Depl
   if (p.output.answerFileName !== 'autounattend.xml') warnings.push(`The answer file is named ${p.output.answerFileName}, so Windows Setup will not find it automatically. Choose "autounattend.xml" under Output for a USB installation.`);
   if (!deploymentActive(p)) warnings.push('Windows Update automation is off and no applications are selected, so nothing runs after installation; the package contains the answer file and the tools only.');
   if (manifest.applications.packages.some((x) => x.requiresAttention)) warnings.push('Some selected applications are unresolved or need interaction; they are reported for follow-up and not installed automatically.');
-  if (driversActive(p) && p.drivers.bundle && p.drivers.includeOfflinePackages) warnings.push(`The offline driver bundle ${p.drivers.bundle.folderName} is not part of this ZIP: put it on the USB drive as WindowsDeployment\\drivers\\${p.drivers.bundle.folderName} (the USB Preparation Assistant does this and verifies it).`);
+  if (driversActive(p) && p.drivers.bundle && p.drivers.includeOfflinePackages) warnings.push(`The offline driver bundle ${p.drivers.bundle.folderName} is not part of this ZIP: after extracting the ZIP, copy it to the USB drive as WindowsDeployment\\drivers\\${p.drivers.bundle.folderName} (WindowsDeployment\\docs\\INSTALLATION.txt).`);
   return {
     fileName: PACKAGE_FILE_NAME,
     zip: createZip(zipEntries.map((e) => ({ path: e.path, data: e.data }))),
@@ -765,9 +766,11 @@ Offline driver bundle (not included in this ZIP)
     ${MEDIA_DRIVERS_DIR.replace(/\//g, '\\')}\\${d.bundle.folderName}
   The deployment accepts only that bundle (manifest SHA-256 ${d.bundle.manifestSha256}) and installs a
   package from it only for a device whose hardware IDs it matches.${critical.length ? `
-  ${critical.length} storage driver(s) must be available to Windows Setup: copy those packages to
-    ${MEDIA_WINPE_DRIVERS_DIR}\\${d.bundle.folderName}\\<package folder>
-  (the USB Preparation Assistant does both and verifies them).` : ''}
+  Required: ${critical.length} storage driver(s) must be available to Windows Setup so it can see the
+  disk. Copy the folder of each of these packages (its "folder" in the bundle's
+  drivers-manifest.json) to ${MEDIA_WINPE_DRIVERS_DIR}\\${d.bundle.folderName}\\ at the root of the USB drive:
+${critical.map((x) => `    ${x.id}  ${x.inf} (${x.provider})`).join('\n')}
+  Windows Setup loads drivers from that folder by itself; the Windows files are not changed.` : ''}
 `;
 }
 
@@ -829,12 +832,20 @@ function remoteMonitorGuide(p: Profile): string {
 `;
 }
 
+/** The names the USB instructions show for this package. */
+const usbNames = (p: Profile): UsbNames => ({ answerFile: p.output.answerFileName, packageDir: PACKAGE_DIR, profileFile: PROFILE_FILE_NAME });
+
 function readme(p: Profile): string {
   return `Windows Deployment Builder - deployment package ${DEPLOYMENT_VERSION}
 ==================================================
 
-This ZIP turns an ordinary Windows 11 installation USB drive (made from official Microsoft media)
-into an automated deployment. It does not contain Windows itself.
+This ZIP turns an ordinary Windows 11 installation USB drive, made with Microsoft's Media Creation
+Tool, into an automated deployment. It does not contain Windows itself, and nothing in it creates,
+formats or partitions a drive.
+
+${usbInstructionsText(usbNames(p))}
+Contents
+--------
 
   ${p.output.answerFileName.padEnd(26)} Windows Setup answer file. It also carries every script below
                              (embedded), so the installed computer does not need the USB
@@ -846,7 +857,9 @@ into an automated deployment. It does not contain Windows itself.
     scripts\\                 Orchestrator, Windows Update engine, application engine${driversActive(p) ? ', driver engine' : ''}.
     profiles\\                This configuration (no passwords) and the application selection.
     config\\orchestration.json
-    docs\\INSTALLATION.txt    Step-by-step USB preparation and installation.
+    docs\\INSTALLATION.txt    Preparing the USB drive, then installing Windows from it.
+  ${PROFILE_FILE_NAME}  Reusable configuration: import it in Windows Deployment Builder
+                             to change a setting and build this deployment again.
 
 Stages after installation:
 ${stageLines(p)}
@@ -870,48 +883,22 @@ function installation(p: Profile): string {
   return `Installing Windows with this deployment package
 ================================================
 
-You need: a USB drive (8 GB or more; it will be erased when you create the Windows media), the
-official Windows 11 media, and this ZIP.
+${usbInstructionsText(usbNames(p))}${backupText(p)}${driversText(p)}
+Installing Windows from the USB drive (a separate task, once the drive is ready)
+--------------------------------------------------------------------------------
 
-1. Create a normal Windows 11 installation USB drive
-   - Media Creation Tool (Microsoft): choose "USB flash drive". Recommended.
-   - Rufus with an official ISO: when Rufus offers "Customize Windows installation" options,
-     turn ALL of them off. Rufus otherwise adds its own answer file, which conflicts with this one.
-   - Copying an ISO's files to a USB drive by hand: the drive must be FAT32 for UEFI boot, and
-     sources\\install.wim is often larger than 4 GB, so this usually needs the wim to be split
-     (dism /Split-Image). Use one of the tools above instead.
+- Start the target computer from the USB drive and let Windows Setup start. Setup applies the
+  answer file. It stops at "Where do you want to install Windows?": SELECT THE DISK YOURSELF.
+  Check the size and name carefully; nothing chooses it for you, and other drives are never
+  touched by this package.
 
-2. Copy the package onto the USB drive
-   Extract the ZIP to the ROOT of the USB drive (the drive itself, not a subfolder), so that you see:
-
-     USB drive\\
-       boot\\  efi\\  sources\\  setup.exe        (from Microsoft)
-       ${p.output.answerFileName}                (from this ZIP)
-       ${PACKAGE_DIR}\\                  (from this ZIP)
-       ${PROFILE_FILE_NAME}   (from this ZIP)
-
-   Copy these next to the Windows files: do not format the drive again and do not delete, rename
-   or overwrite boot, efi, sources or setup.exe. ${p.output.answerFileName} is read by Windows Setup;
-   ${PROFILE_FILE_NAME} is not an answer file: keep it, import it on the website to change a
-   setting and generate this deployment again.
-
-   In Windows' "Extract all" dialog, remove the folder name the dialog suggests and pick the
-   drive letter of the USB drive. If ${p.output.answerFileName} ends up in a subfolder, Windows
-   Setup will not find it.
-
-3. Boot the target computer from the USB drive and let Setup start.
-   Setup applies the answer file. It stops at "Where do you want to install Windows?":
-   SELECT THE DISK YOURSELF. Check the size and name carefully; nothing chooses it for you, and
-   other drives are never touched by this package.
-
-4. Windows installs, restarts and signs in. At the first sign-in the deployment starts by itself:
+- Windows installs, restarts and signs in. At the first sign-in the deployment starts by itself:
 ${stageLines(p)}
-   A "Deployment progress" window opens, and opens again after every restart and sign-in while
-   the deployment runs. You can close it; the deployment continues. The computer restarts by
-   itself when updates or applications need it, and the deployment resumes by itself.
-${monitorText(p).replace(/^(?=.)/gm, '   ')}
-
-5. When it is finished, "Deployment report" appears on the desktop.
+  A "Deployment progress" window opens, and opens again after every restart and sign-in while
+  the deployment runs. You can close it; the deployment continues. The computer restarts by
+  itself when updates or applications need it, and the deployment resumes by itself.
+${monitorText(p).replace(/^(?=.)/gm, '  ')}
+- When it is finished, "Deployment report" appears on the desktop.
 
 Internet: Windows Update and the applications need an Internet connection. Without one those
 stages wait and retry within their limits, then end as Offline; installation itself works offline.
@@ -921,7 +908,7 @@ Recovery: see the report, or run (elevated)
   ... -Status                 shows progress
   ... -RestartStage <stage>   starts windowsUpdate, applications or drivers again
 ${recoveryText(p)}
-${backupText(p)}${driversText(p)}Remove the USB drive, or at least ${p.output.answerFileName}, after installing: another computer
+Remove the USB drive, or at least ${p.output.answerFileName}, after installing: another computer
 booted from it would be installed with the same settings, and the file may contain passwords.
 `;
 }

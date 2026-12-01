@@ -94,12 +94,15 @@ Unit test coverage by acceptance criterion:
   [bare-metal-review](deployment-reliability/bare-metal-review.md).
 - **Phase 8 (hardware-aware drivers)**: `drivers.test.ts`, `Drivers.Tests.ps1` (the engine of the
   real generated package against simulated hardware: fixtures A-H, selection, Windows Update,
-  restarts, recovery, orchestrator and recovery-tool integration), driver scenarios in
-  `Media.Tests.ps1` and `drivers.spec.ts`; see
+  restarts, recovery, orchestrator and recovery-tool integration) and `drivers.spec.ts`; see
   [phase-8-hardware-aware-drivers/testing.md](phase-8-hardware-aware-drivers/testing.md).
-- **Phase 7 (USB media preparation)**: `media.test.ts`, `Media.Tests.ps1` (the assistant against
-  the real generated packages, simulated disks and synthetic Windows images) and `usb.spec.ts`; see
-  [phase-7-usb-media-preparation/testing.md](phase-7-usb-media-preparation/testing.md).
+- **USB preparation and the 2026-11-30 defaults**: `usb.test.ts` (the five steps and official link,
+  the retired assistant absent everywhere, ZIP root items, manifest integrity, the `media` block),
+  `defaults-cleanup.test.ts` (Everyday / Home with TeraCopy and HWMonitor, profile revision 3,
+  privacy and Insider defaults, profile round trip), the `setup.ps1 -Verify` scenario in
+  `Deployment.Tests.ps1` (a simulated Media Creation Tool drive is never changed) and `usb.spec.ts`;
+  see [defaults-and-usb-cleanup/README.md](defaults-and-usb-cleanup/README.md). The Phase 7 USB
+  Preparation Assistant and its tests were retired.
 - **Phase 6 (application inventory, backup and restore)**: `migration.test.ts`,
   `Migration.Tests.ps1` (collector, backup, validation, restore on a simulated computer), the
   Phase 6 scenarios in `Applications.Tests.ps1` and `Deployment.Tests.ps1` (a second real generated

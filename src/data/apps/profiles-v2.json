@@ -1,0 +1,147 @@
+{
+  "$comment": "FROZEN: revision 2 of the built-in application profiles (the 2026-11-26 rebuild), kept unchanged so deployments and saved profiles created with it keep exactly the applications they selected (src/engine/applications/builtin.ts). Do not edit. Original note: Built-in application profiles, revision 2 (2026-11-26 rebuild; revision 1 is frozen in profiles-v1.json for older deployments and saved profiles). Templates only: they reference catalog ids, are validated at load (src/engine/applications/builtin.ts) and are never edited by the UI. Profiles are additive: ticking several combines their 'defaults' (each app installed once); 'optional' apps are shown unticked as recommendations. Competing tools (PDF readers, remote support, antivirus) are never defaults of two profiles that are meant to be combined. Device profiles are activated by the device answers, not by a checkbox.",
+  "profilesVersion": 2,
+  "universal": ["core"],
+  "profiles": [
+    {
+      "id": "core",
+      "name": "Core Essentials",
+      "category": "core",
+      "description": "The foundation of every new deployment: Chrome, 7-Zip, VLC, Notepad++, Bitwarden, SumatraPDF (a lightweight PDF reader), ImageGlass (a photo viewer) and the Visual C++ runtimes most programs need. Technical utilities stay optional. Every app stays individually removable.",
+      "inherits": [],
+      "defaults": ["chrome", "7zip", "vlc", "notepadpp", "bitwarden", "sumatrapdf", "imageglass", "vcredist-x64", "vcredist-x86"],
+      "optional": ["teracopy", "everything", "powertoys", "quicklook", "firefox", "edge", "acrobat-reader", "xnview", "peazip"],
+      "activation": "selectable"
+    },
+    {
+      "id": "everyday",
+      "name": "Everyday / Home",
+      "category": "everyday",
+      "description": "A typical family member or customer: Zoom and Teams for calls, LibreOffice for documents, Everything for finding files and Revo Uninstaller for clean removals. Messaging, email, cloud storage, music and a remote-support tool are recommendations, never installed twice or in competing pairs.",
+      "inherits": [],
+      "defaults": ["zoom", "teams", "libreoffice", "everything", "revo-uninstaller"],
+      "optional": ["whatsapp", "signal", "thunderbird", "webex", "google-drive", "onedrive", "spotify", "firefox", "edge", "xnview", "quicklook", "powertoys", "kindle", "calibre", "acrobat-reader", "onlyoffice", "naps2", "pdfsam", "greenshot", "paint-net", "localsend", "malwarebytes", "teamviewer", "rustdesk", "anydesk"],
+      "activation": "selectable"
+    },
+    {
+      "id": "gaming",
+      "name": "Gamer",
+      "category": "gaming",
+      "description": "The major game launchers (Steam, Epic Games, Battle.net, GOG GALAXY, Ubisoft Connect, Rockstar Games) and Discord. EA app, Playnite, RetroArch, OBS Studio and gaming utilities are recommendations. No accounts are signed in and no games are downloaded.",
+      "inherits": [],
+      "defaults": ["steam", "epic", "battlenet", "gog-galaxy", "ubisoft-connect", "rockstar-launcher", "discord"],
+      "optional": ["ea-app", "playnite", "retroarch", "obs-studio", "msi-afterburner", "rtss", "heroic", "amazon-games", "itch", "geforce-now", "prism-launcher", "minecraft-launcher", "moonlight", "parsec", "scummvm", "launchbox", "psplus", "ps-remote-play", "hidhide"],
+      "activation": "selectable"
+    },
+    {
+      "id": "music",
+      "name": "Music Lover",
+      "category": "music",
+      "description": "Spotify for streaming, MusicBee for the local library, Audacity for editing, mpv.net for playback and Mp3tag for tags. Other players, streaming services and audio tools are recommendations (VLC is already in Core Essentials).",
+      "inherits": [],
+      "defaults": ["spotify", "musicbee", "audacity", "mpv-net", "mp3tag"],
+      "optional": ["foobar2000", "mediamonkey", "dopamine", "itunes", "apple-music", "ffmpeg", "aimp", "musicbrainz-picard", "exact-audio-copy", "tidal", "deezer", "tauon", "museeks", "voicemeeter", "reaper", "musescore"],
+      "activation": "selectable"
+    },
+    {
+      "id": "student-office",
+      "name": "Student / Office",
+      "category": "student",
+      "description": "Documents, email, classes and study: LibreOffice, Thunderbird, Teams, PDFsam, Zotero and Anki. Other office suites, note apps and meeting tools are recommendations. Microsoft Office LTSC stays a separate, optional choice below.",
+      "inherits": [],
+      "defaults": ["libreoffice", "thunderbird", "teams", "pdfsam", "zotero", "anki"],
+      "optional": ["onlyoffice", "obsidian", "joplin", "notion", "evernote", "drawio", "naps2", "zoom", "webex", "google-drive", "onedrive", "acrobat-reader", "xournalpp", "greenshot", "musescore", "m365-copilot", "chatgpt", "claude-desktop"],
+      "activation": "selectable"
+    },
+    {
+      "id": "creator",
+      "name": "Content Creator",
+      "category": "creator",
+      "description": "Streaming, images, audio and video: OBS Studio, GIMP, Inkscape, Audacity, HandBrake and ShareX. Krita, Blender, video editors and the Adobe and Autodesk app managers are recommendations. No accounts are signed in.",
+      "inherits": [],
+      "defaults": ["obs-studio", "gimp", "inkscape", "audacity", "handbrake", "sharex"],
+      "optional": ["krita", "blender", "kdenlive", "shotcut", "openshot", "darktable", "digikam", "paint-net", "figma", "screentogif", "greenshot", "ffmpeg", "mkvtoolnix", "mediainfo", "reaper", "voicemeeter", "photodemon", "freecad", "adobe-creative-cloud", "autodesk-access"],
+      "activation": "selectable"
+    },
+    {
+      "id": "developer",
+      "name": "Developer",
+      "category": "developer",
+      "description": "A sensible development foundation: Git, Visual Studio Code, Python, Node.js LTS and the GitHub CLI. Docker Desktop, GitHub Desktop, Cursor, Claude Code, PowerShell 7, WSL, IDEs, languages and AI tools are recommendations.",
+      "inherits": [],
+      "defaults": ["git", "vscode", "python-314", "nodejs-lts", "github-cli"],
+      "optional": ["docker-desktop", "github-desktop", "cursor", "claude-code", "powershell", "wsl", "windows-terminal", "claude-desktop", "chatgpt", "sublime-text", "visual-studio-community", "go", "rustup", "jetbrains-toolbox", "dbeaver", "windsurf", "zed", "nvm-windows", "neovim", "postman", "miniconda", "android-studio", "podman-desktop", "ubuntu-2404", "python-313", "cmake", "drawio", "winmerge", "ripgrep", "gsudo", "lm-studio", "ollama", "gpt4all"],
+      "activation": "selectable"
+    },
+    {
+      "id": "network-engineer",
+      "name": "IT Technician / Network Engineer",
+      "category": "network",
+      "description": "Diagnostics, system utilities, networking and remote administration: HWiNFO, CrystalDiskInfo, Sysinternals, WinSCP, PuTTY, Wireshark, Rufus and Revo Uninstaller. Scanners, VPN clients, USB tools and more diagnostics are recommendations. VPNs and remote tools are installed only, never configured.",
+      "inherits": [],
+      "defaults": ["hwinfo", "crystaldiskinfo", "sysinternals", "winscp", "putty", "wireshark", "rufus", "revo-uninstaller"],
+      "optional": ["crystaldiskmark", "cpu-z", "gpu-z", "hwmonitor", "bluescreenview", "ddu", "bulk-crap-uninstaller", "ventoy", "balena-etcher", "raspberry-pi-imager", "nmap", "advanced-ip-scanner", "angry-ip-scanner", "mremoteng", "mobaxterm", "tabby", "termius", "filezilla", "tailscale", "wireguard", "openvpn-connect", "speedtest", "powershell", "windows-terminal", "winmerge", "wiztree", "treesize-free", "everything", "powertoys", "virtualbox", "qemu", "teamviewer", "rustdesk", "anydesk", "osfmount", "sd-card-formatter", "guiformat", "bind9", "gsudo"],
+      "activation": "selectable"
+    },
+    {
+      "id": "remote-support",
+      "name": "Remote Support",
+      "category": "remote",
+      "description": "Lets a technician help this computer remotely: TeamViewer is installed automatically; RustDesk (open source, a manual download because it has no WinGet package) and AnyDesk are alternatives. Tick both deliberately if needed. Installation never turns on unattended access or sets a password: the user accepts each session.",
+      "inherits": [],
+      "defaults": ["teamviewer"],
+      "optional": ["rustdesk", "anydesk", "chrome-remote-desktop"],
+      "activation": "selectable"
+    },
+    {
+      "id": "workstation",
+      "name": "Personal Workstation",
+      "category": "workstation",
+      "description": "The owner's personal additions: VPN, game streaming, media centre, downloads, PlayStation Remote Play and OpenRGB. Peripheral software (Corsair, Logitech, NZXT) and VMware Workstation Pro are optional: install them only for the hardware and needs of the computer. Nothing is signed in or configured.",
+      "inherits": [],
+      "defaults": ["pia", "parsec", "stremio", "jdownloader", "qbittorrent", "ps-remote-play", "openrgb"],
+      "optional": ["sabnzbd", "vmware-workstation", "corsair-icue", "logitech-ghub", "nzxt-cam"],
+      "activation": "selectable"
+    },
+    {
+      "id": "apple-devices",
+      "name": "iPhone / iPad",
+      "category": "devices",
+      "description": "Activated by an iPhone or iPad under Mobile devices & ecosystem: Apple Devices is recommended and ticked; Apple Music, iTunes and iCloud stay optional.",
+      "inherits": [],
+      "defaults": ["apple-devices"],
+      "optional": ["apple-music", "itunes", "icloud", "localsend"],
+      "activation": "devices-apple"
+    },
+    {
+      "id": "android-devices",
+      "name": "Android",
+      "category": "devices",
+      "description": "Activated by an Android phone or tablet. Basic USB file transfer needs no extra software, so nothing is ticked; sharing, phone-link and manufacturer tools are optional.",
+      "inherits": [],
+      "defaults": [],
+      "optional": ["google-quick-share", "kde-connect", "localsend", "samsung-smart-switch"],
+      "activation": "devices-android"
+    },
+    {
+      "id": "laptop",
+      "name": "Laptop",
+      "category": "laptop",
+      "description": "Portable computers: BatteryInfoView to check battery wear, with manufacturer update tools for Dell and Lenovo to choose from.",
+      "inherits": [],
+      "defaults": ["batteryinfoview"],
+      "optional": ["dell-command-update", "lenovo-system-update", "lenovo-vantage", "onedrive"],
+      "activation": "selectable"
+    },
+    {
+      "id": "touch",
+      "name": "Touchscreen / 2-in-1",
+      "category": "touch",
+      "description": "Pen and touch: Xournal++ for handwritten notes and PDF annotation, with Joplin to choose from.",
+      "inherits": [],
+      "defaults": ["xournalpp"],
+      "optional": ["joplin"],
+      "activation": "selectable"
+    }
+  ]
+}

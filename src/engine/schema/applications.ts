@@ -51,11 +51,12 @@ export const APP_PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
 /**
  * Revision of the built-in application profiles (src/data/apps): 1 = the original Phase 4.2/10
- * definitions (frozen in profiles-v1.json), 2 = the 2026-11-26 rebuild (profiles.json). A deployment
- * and a saved custom profile keep the revision they were created with, so new defaults never change
- * them silently; adopting the current revision is an explicit action. Absent means 1.
+ * definitions (frozen in profiles-v1.json), 2 = the 2026-11-26 rebuild (frozen in profiles-v2.json),
+ * 3 = 2026-11-30, Everyday / Home adds TeraCopy and HWMonitor (profiles.json). A deployment and a
+ * saved custom profile keep the revision they were created with, so new defaults never change them
+ * silently; adopting the current revision is an explicit action. Absent means 1.
  */
-export const ProfileRevisionSchema = z.union([z.literal(1), z.literal(2)]);
+export const ProfileRevisionSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
 
 /**
  * Phase 4.2: the customer's devices. Only the kind of device is recorded, never a device name,

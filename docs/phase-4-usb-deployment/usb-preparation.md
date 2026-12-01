@@ -1,49 +1,84 @@
-# Preparing a USB deployment (Phase 4)
+# Preparing a USB deployment
 
-> Since Phase 7 the **USB Preparation Assistant** does steps 1 and 2 for you and verifies the drive:
-> see `../phase-7-usb-media-preparation/user-guide.md`. The manual procedure below still works.
+Microsoft's Media Creation Tool makes the bootable Windows 11 USB drive. Windows Deployment Builder
+(WDB) only provides the deployment files you copy onto it. Nothing in WDB creates, formats,
+partitions or erases a drive. (The USB Preparation Assistant of Phase 7 was retired on 2026-11-30;
+see `../phase-7-usb-media-preparation/README.md`.)
 
-What you need: a USB drive of 8 GB or more (it is erased when the Windows media is created),
-official Windows 11 installation media from Microsoft, and the deployment package
-(`windows-deployment-package.zip`) from the website's **Deployment package** page.
+The website's **Deployment package › Prepare Your Windows Installation USB** section, the Quick
+Deployment review, and `README.txt` / `docs\INSTALLATION.txt` inside the ZIP all show the same
+steps; they come from one source, `src/engine/usb.ts`.
 
-The package does **not** contain Windows. It adds an answer file and a `WindowsDeployment` folder
-to a normal installation drive.
+## 1. Prepare Your Windows Installation USB
 
-## 1. Create the Windows 11 installation drive
+[**Download Microsoft's Windows 11 Media Creation Tool**](https://www.microsoft.com/software-download/windows11)
 
-| Method | Notes |
-|---|---|
-| **Media Creation Tool** (Microsoft) → "USB flash drive" | Recommended. FAT32, boots on UEFI, `install.esd`. Nothing to change. |
-| **Rufus** with an official Windows 11 ISO | Supported, with one rule: when Rufus shows the **"Windows User Experience" / customization** dialog (remove requirements, create a local account, skip privacy questions, …), **untick every option**. Rufus implements those options with its own answer file, which would conflict with ours. Rufus usually formats NTFS with a small UEFI:NTFS boot partition; that is fine. |
-| **Copying an ISO's files by hand** | Works only if the drive is FAT32 (UEFI firmware boots FAT32) and every file is under 4 GB. `sources\install.wim` on current ISOs is usually larger, so it must be split first (`dism /Split-Image … /FileSize:3800` to `install.swm`). Use one of the tools above unless you know you need this. |
-| Ventoy and similar multi-ISO tools | Not supported: the ISO is booted from inside an image file, so an `autounattend.xml` next to it is not seen (Ventoy has its own auto-install plugin). Untested. |
+1. **Download the installer.** Download Microsoft's Windows 11 Media Creation Tool from the official Microsoft website.
+2. **Insert a USB drive.** Use an empty USB flash drive with more than 16 GB of capacity. Microsoft's tool may erase everything on it, so copy anything you want to keep somewhere else first.
+3. **Run the tool.** Open Microsoft's Media Creation Tool and follow its prompts to create Windows installation media.
+4. **Select your USB drive.** Choose the correct USB device and allow Microsoft's tool to finish preparing it.
+5. **Copy your WDB deployment.** Extract the contents of the WDB deployment ZIP directly to the root of the finished Windows USB drive.
 
-## 2. Put the package on the drive
+WDB files added to the USB drive:
 
-Extract the ZIP to the **root** of the USB drive, so that the answer file is next to `setup.exe`:
-
-```
-USB drive (for example E:\)
-├── boot\  efi\  sources\  support\  setup.exe  …   (from Microsoft; leave unchanged)
-├── autounattend.xml                               (from the ZIP)
-└── WindowsDeployment\                             (from the ZIP)
-    ├── setup.cmd  setup.ps1  deployment-manifest.json  README.txt
-    ├── scripts\  profiles\  config\  docs\
+```text
+USB Drive\
+├── autounattend.xml
+├── WindowsDeployment\
+└── Windows-Deployment-Builder.json
 ```
 
-With Windows' **Extract all…**: in the destination box remove the folder name it suggests and type
-only the drive (for example `E:\`). If you see `E:\windows-deployment-package\autounattend.xml`,
-move both items up one level.
+These are the three items WDB adds to the root of the drive. They are not the whole drive: the
+Media Creation Tool has already put the Windows installation files and folders there (such as
+`setup.exe`, `sources`, `boot` and `efi`). Keep Microsoft's files exactly as they are.
 
-Windows Setup looks for `autounattend.xml` in the root of removable drives (the "implicit answer
-file search"). It must be named exactly `autounattend.xml`; the website's **Output** setting
-"notautounattend.xml" is for archiving and is reported as a warning on the Deployment package page.
+**Extract the ZIP, do not just copy it.** In File Explorer, right-click the ZIP, choose
+**Extract All…**, click **Browse** and pick the USB drive itself (for example `E:\`), so the three
+items land at the top level of the drive. If you see `E:\windows-deployment-package\autounattend.xml`,
+move the three items up one level: Windows Setup only finds `autounattend.xml` at the root of the
+drive, and only by exactly that name (the **Output** setting "notautounattend.xml" is for archiving).
 
-Optional check (on any Windows PC, as administrator): `E:\WindowsDeployment\setup.cmd -Verify`
-verifies every file against the manifest and changes nothing.
+`Windows-Deployment-Builder.json` is the reusable configuration: import it on the website later to
+change a setting and build the deployment again. Passwords are only in it if you chose that under
+**Output**.
 
-## 3. Install
+### A drive that already has a WDB deployment
+
+If `autounattend.xml` or `WindowsDeployment` is already on the drive, extracting a new ZIP replaces
+the older deployment's files with the same names (Windows asks first), but files only the older
+deployment had stay behind, such as its drivers or settings backup. Extracting does not keep a
+backup. Before you extract, move the older deployment's WDB items (`autounattend.xml`,
+`WindowsDeployment`, `Windows-Deployment-Builder.json`, and a `$WinPEDriver$` folder if an earlier
+deployment added one) to a folder on your computer, where they stay as a backup. Never delete
+Microsoft's installation files.
+
+`setup.ps1 -Verify` (below) also reports a deployment extracted into a folder on the drive instead of
+its root.
+
+### Optional: check the copied files (advanced, read-only)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File E:\WindowsDeployment\setup.ps1 -Verify
+```
+
+Use your USB drive's letter. It compares every deployment file and `autounattend.xml` with the
+package's checksums, notes when no Windows installation files are next to it, and changes nothing.
+No administrator rights are needed. It is never required for the steps above.
+
+### Settings backup and offline drivers (only when the deployment uses them)
+
+These stay outside the ZIP; copy them after step 5. The Deployment package page and
+`docs\INSTALLATION.txt` name the exact folders.
+
+- Settings backup: copy the backup folder to `WindowsDeployment\backups\<folder>`.
+- Offline driver bundle: copy the bundle folder to `WindowsDeployment\drivers\<folder>`. When the
+  bundle carries storage drivers Windows Setup needs, copy those packages also to
+  `$WinPEDriver$\<folder>\` at the root of the drive (Windows Setup loads drivers from there).
+
+Other ways of making the Windows drive (third-party tools, copying an ISO by hand, multi-ISO boot
+tools) are not covered by these instructions.
+
+## 2. Install Windows from the USB drive
 
 1. Boot the target computer from the USB drive (boot menu key or firmware setting).
 2. Setup starts and applies the answer file (language, edition, account, privacy, …).

@@ -791,7 +791,7 @@ function profiles(): (HTMLElement | null)[] {
       ? h(
           'p',
           { class: 'mgr-notice', 'data-testid': 'mgr-legacy-profiles' },
-          'This selection was saved before the built-in profiles were rebuilt, so its profiles still select what they did then. ',
+          'This selection was saved before the built-in profiles last changed, so its profiles still select what they did then. ',
           btn('Use the new profile defaults', { class: 'btn sm', 'data-action': 'mgr-adopt-profiles', onclick: () => { if (confirm('Use the new built-in profile defaults? Your ticked profiles and individual changes stay; installed software is not changed.')) { adoptCurrentProfiles(ui.sel); changed(); } } }),
         )
       : null,

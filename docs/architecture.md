@@ -194,12 +194,13 @@ the application engine (1.3.0) then restores settings as `settings:<adapter>` op
 state, retry and recovery model, from a backup it finds by name and accepts only by hash, and writes
 `restoration.json`. See `docs/phase-6-application-backup-restore/architecture.md`.
 
-Phase 7 adds media preparation without touching installation: the local USB Preparation Assistant
-(`src/engine/media/scripts/WdbMediaAssistant.ps1`) reads the package's manifest, including its new
-package-scope `media` block (answer-file SHA-256, required edition and architecture, layout, pinned
-backup), and places and verifies `autounattend.xml`, `WindowsDeployment\` and the backup on an
-existing or newly created Windows USB. The website never accesses a disk and there is no local
-service. See `docs/phase-7-usb-media-preparation/architecture.md`.
+USB media: Microsoft's Media Creation Tool makes the Windows USB drive and the user extracts the
+deployment ZIP to its root (`src/engine/usb.ts` holds the one set of instructions every surface
+shows). The ZIP's manifest keeps a package-scope `media` block (contract 2: layout, answer-file
+SHA-256, pinned backup and driver locations), which `WindowsDeployment\setup.ps1 -Verify` uses for
+its optional read-only check. The Phase 7 USB Preparation Assistant, which created, erased and
+updated drives, was retired on 2026-11-30 (`docs/phase-7-usb-media-preparation/README.md`). The
+website never accesses a disk and nothing in WDB formats or partitions one.
 
 Phase 8 implements the `drivers` stage the Phase 3 contract reserved: `DriverEngine.ps1` (SYSTEM,
 launched once by the orchestrator like the other engines) inspects every device by hardware ID,

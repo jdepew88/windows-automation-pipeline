@@ -517,9 +517,6 @@ $scripts = @(
 		reg.exe add "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System" /v "PromptOnSecureDesktop" /t REG_DWORD /d 0 /f;
 	};
 	{
-		reg.exe add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\PreviewBuilds" /v "AllowBuildPreview" /t REG_DWORD /d 0 /f;
-	};
-	{
 		Set-ExecutionPolicy -Scope 'LocalMachine' -ExecutionPolicy 'RemoteSigned' -Force;
 	};
 	{
@@ -563,6 +560,9 @@ $scripts = @(
 	};
 	{
 		&amp; 'C:\\Windows\\Setup\\Scripts\\SetStartPins.ps1';
+	};
+	{
+		reg.exe add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Explorer" /v "HideRecentlyAddedApps" /t REG_DWORD /d 1 /f;
 	};
 );
 
@@ -728,6 +728,9 @@ $scripts = @(
 	};
 	{
 		reg.exe add "HKU\\DefaultUser\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced" /v "Start_IrisRecommendations" /t REG_DWORD /d 0 /f;
+	};
+	{
+		reg.exe add "HKU\\DefaultUser\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced" /v "Start_TrackDocs" /t REG_DWORD /d 0 /f;
 	};
 	{
 		reg.exe add "HKU\\DefaultUser\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce" /v "UnattendedSetup" /t REG_SZ /d "powershell.exe -WindowStyle \\""Normal\\"" -ExecutionPolicy \\""Unrestricted\\"" -NoProfile -File \\""C:\\Windows\\Setup\\Scripts\\UserOnce.ps1\\""" /f;

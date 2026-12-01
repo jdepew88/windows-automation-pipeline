@@ -274,6 +274,10 @@ test('the ZIP has exactly three root items; re-importing its profile restores th
   const contents = wiz(page).getByTestId('review-zip-contents');
   for (const item of ['autounattend.xml', 'WindowsDeployment\\', PROFILE]) await expect(contents).toContainText(item);
   await expect(wiz(page).getByTestId('deployment-instructions')).toContainText(PROFILE);
+  // The same five USB steps and official link as the Deployment package page.
+  await expect(wiz(page).getByTestId('deployment-instructions').locator('h3')).toHaveText('Prepare Your Windows Installation USB');
+  await expect(wiz(page).getByTestId('deployment-instructions').getByTestId('usb-steps').locator('> li')).toHaveCount(5);
+  await expect(wiz(page).getByTestId('media-creation-tool-link')).toHaveAttribute('href', 'https://www.microsoft.com/software-download/windows11');
   await expect(wiz(page).getByTestId('deployment-checklist').locator('li')).not.toHaveCount(0);
   await ackAll(page);
   const first = await download(page);

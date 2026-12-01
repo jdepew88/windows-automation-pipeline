@@ -36,8 +36,9 @@ installation flags a storage controller with a non-inbox driver and a disk below
 The bundle marks storage-class packages Setup-critical (the website lets the technician change the tick
 "Load during Windows Setup").
 
-Delivery: the USB Preparation Assistant copies only those packages to `$WinPEDriver$\<folder>\` at
-the root of the drive. Windows Setup scans `$WinPEDriver$` on every drive, loads the INF drivers it finds
+Delivery: the technician copies only those packages to `$WinPEDriver$\<folder>\` at the root of the
+drive after extracting the deployment ZIP (`docs\INSTALLATION.txt` in the ZIP lists them; the USB
+Preparation Assistant that did this was retired on 2026-11-30). Windows Setup scans `$WinPEDriver$` on every drive, loads the INF drivers it finds
 and schedules them for the installed Windows (Microsoft:
 [Limitations of $WinPeDriver$](https://learn.microsoft.com/en-us/troubleshoot/windows-client/setup-upgrade-and-drivers/limitations-dollar-sign-winpedriver-dollar-sign)).
 Microsoft advises not to mix driver versions across injection methods; the assistant therefore does not

@@ -130,7 +130,7 @@ windows-deployment-package.zip
 └── Windows-Deployment-Builder.json   the reusable configuration profile
 ```
 
-The deployment folder keeps its existing name, `WindowsDeployment`, because the runtime, the USB Preparation Assistant and the offline driver paths refer to it. Renaming it would change working runtime paths for no functional gain.
+The deployment folder keeps its existing name, `WindowsDeployment`, because the runtime, the USB instructions and the offline driver paths refer to it. Renaming it would change working runtime paths for no functional gain.
 
 The profile sits outside that folder, so it never changes the package identity. Importing it gives exactly the same configuration (a test checks this, and the answer file it generates is identical).
 

@@ -155,7 +155,7 @@ export const driversBundleEditor: CustomRenderer = (def, store) => {
         p.drivers.bundle = r.reference!;
         p.drivers.includeOfflinePackages = true;
       }, true);
-      notice(status, 'info', `Attached bundle ${r.reference.folderName}: ${r.reference.packages.length} driver package(s)`, ['Only the manifest was read. Keep the bundle folder; the USB Preparation Assistant copies it to the drive.', ...r.warnings]);
+      notice(status, 'info', `Attached bundle ${r.reference.folderName}: ${r.reference.packages.length} driver package(s)`, ['Only the manifest was read. Keep the bundle folder: after extracting the deployment ZIP onto the USB drive, copy it there as shown below.', ...r.warnings]);
     },
   });
   const el = customShell(def, h('div', {}, h('button', { type: 'button', class: 'btn', 'data-action': 'drv-attach-bundle', onclick: () => input.click() }, icon('archive'), 'Attach drivers-manifest.json…'), input, status, info));
