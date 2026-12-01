@@ -104,8 +104,9 @@ function applyDeviceChange(p: Profile, device: DeviceType, touch: Touchscreen): 
 
 export function setDeviceType(p: Profile, device: DeviceType): void {
   // Leaving "laptop" keeps the location setting as it is (it may be an explicit choice); the
-  // "location services are allowed" note under step 1 shows it.
-  applyDeviceChange(p, device, p.accounts.touchscreen);
+  // "location services are allowed" note under step 1 shows it. A tablet / 2-in-1 has a
+  // touchscreen, so choosing it answers that question too (it can still be changed afterwards).
+  applyDeviceChange(p, device, device === 'tablet' ? 'yes' : p.accounts.touchscreen);
 }
 
 export function setTouchscreen(p: Profile, touch: Touchscreen): void {

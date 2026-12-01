@@ -88,7 +88,7 @@ export function renderField(def: SettingDef, store: Store, custom: Record<string
 
 function renderStandard(def: SettingDef, store: Store): FieldHandle {
   const id = uid('f');
-  const set = (value: unknown, structural = true) => store.update((p) => setPath(p, def.path, value), structural);
+  const set = (value: unknown, structural = true) => store.update((p) => (def.apply ? def.apply(p, value) : setPath(p, def.path, value)), structural);
 
   switch (def.control) {
     case 'checkbox': {

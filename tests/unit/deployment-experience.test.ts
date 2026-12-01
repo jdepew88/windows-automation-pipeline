@@ -55,6 +55,25 @@ describe('computer naming from the account name and the device type', () => {
     expect(p.accounts.computerNameMode).toBe('custom');
   });
 
+  it('Tablet / 2-in-1 answers the touchscreen question with Yes (Quick and Advanced); it can be changed afterwards', () => {
+    const p = named();
+    expect(p.accounts).toMatchObject({ deviceType: 'desktop', touchscreen: 'no' });
+    setDeviceType(p, 'tablet');
+    expect(p.accounts.touchscreen).toBe('yes');
+    expect(p.applications.selection.selectedProfiles).toContain('touch');
+    setTouchscreen(p, 'no');
+    expect(p.accounts).toMatchObject({ deviceType: 'tablet', touchscreen: 'no' });
+    setDeviceType(p, 'laptop');
+    expect(p.accounts.touchscreen).toBe('no'); // other device types leave the answer alone
+    // Advanced: the same rule through the setting's apply hook.
+    const q = named();
+    const def = SETTINGS_BY_PATH.get('accounts.deviceType')!;
+    def.apply!(q, 'tablet');
+    expect(q.accounts).toMatchObject({ deviceType: 'tablet', touchscreen: 'yes' });
+    def.apply!(q, 'desktop');
+    expect(q.accounts).toMatchObject({ deviceType: 'desktop', touchscreen: 'yes' });
+  });
+
   it('several computers: a serial-number name (prefix + 4 characters) within 15 characters, with the suggested name as fallback', () => {
     expect(serialNamePrefix('Joe', 'laptop')).toBe('Joe-LT-');
     expect(serialNamePrefix('Maximilian', 'desktop')).toBe('Maximil-DT-');

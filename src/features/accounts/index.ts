@@ -223,10 +223,14 @@ export const settings: SettingDef[] = [
       { value: 'unspecified', label: 'Not specified' },
     ],
     description:
-      'Suggests the computer name (Joe-Desktop, Joe-Laptop, Joe-Tablet) and the device recommendations: a laptop suggests the Laptop application profile and keeps location available; a tablet or a touchscreen suggests the Touchscreen / 2-in-1 profile. Applications you chose yourself are never removed when this changes.',
+      'Suggests the computer name (Joe-Desktop, Joe-Laptop, Joe-Tablet) and the device recommendations: a laptop suggests the Laptop application profile and keeps location available; a tablet or a touchscreen suggests the Touchscreen / 2-in-1 profile. Choosing Tablet / 2-in-1 also answers "Yes" to the touchscreen question (you can change it). Applications you chose yourself are never removed when this changes.',
     applicability: 'All',
     stages: ['none'],
     mapping: 'No answer-file element: the suggested ComputerName and the application recommendations',
+    apply: (p, value) => {
+      p.accounts.deviceType = value as Profile['accounts']['deviceType'];
+      if (value === 'tablet') p.accounts.touchscreen = 'yes';
+    },
     advanced: false,
     verification: 'documented',
   },
