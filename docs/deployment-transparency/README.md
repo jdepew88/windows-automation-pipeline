@@ -58,8 +58,10 @@ profile, not something the deployment runs.
 ## The engine: fixed, versioned, signed
 
 The application engine (`ApplicationEngine.ps1`, `WinGetBootstrap.ps1`,
-`Install-ApplicationEngine.ps1`) is the same for every deployment; WDB never generates PowerShell
-from the applications you select. Each engine version is published as a GitHub Release (tag
+`Install-ApplicationEngine.ps1`, and the settings-restore library `WdbMigration.ps1` when a
+deployment restores application settings) is the same for every deployment; WDB never generates
+the engine from the applications you select. (The one script the engine writes at run time is a
+fixed wrapper that runs `winget` as the signed-in user, built only from validated tokens.) Each engine version is published as a GitHub Release (tag
 `app-engine-<version>`) with a release manifest listing the SHA-256 of every engine file, the
 source commit and the configuration schema it reads. The manifest is signed with the WDB release
 key (Ed25519, `ssh-keygen -Y sign`, namespace `wdb-engine-release`). The private key is kept
@@ -80,7 +82,11 @@ commit, key fingerprint, the manifest's SHA-256). The Deployment package page li
 source commit and release tag of the engine a package uses, never to `main`.
 
 **Before the engine starts** (first launch, every relaunch by the monitor, every recovery-tool
-action that would run it, and before the recovery tool even loads its code), the deployment:
+action that would run it, and before the recovery tool even loads its code), the deployment
+verifies the copy in its staged package. The installer copies those verified files into
+`C:\ProgramData\WindowsDeploymentBuilder\Applications` (Administrators only) and checks each copy;
+the scheduled task then runs that copy at sign-in and hourly without checking it again. The
+deployment:
 
 1. checks that the release manifest is the one the package was built with (SHA-256);
 2. checks its signature with **Windows' own `ssh-keygen.exe`** (`C:\Windows\System32\OpenSSH`,
@@ -89,12 +95,23 @@ action that would run it, and before the recovery tool even loads its code), the
 4. requires the signed release to be exactly the pinned version and configuration schema (no
    silent substitution of another engine, newer or older);
 5. checks every engine file against the signed SHA-256 (line ends normalised, as Windows Setup
-   writes the copies it extracts from the answer file).
+   writes the copies it extracts from the answer file), and that the installer it is about to
+   start is one of them;
+6. refuses a package whose engine is 1.9.0 or later but names no signed release.
 
-All of this works offline; GitHub is never contacted during installation.
+All of this works offline; GitHub is never contacted during installation. It takes about 0.2 s.
 
-**When verification fails** the engine is not run, there is no fallback and nothing is downloaded
-instead. The application stage is reported as not started with the reason (for example
+**What this check is, and what it is not.** The check uses what the package itself contains: the
+pinned key fingerprint, the public key and the verifier's own code are package files. It reliably
+detects a damaged or changed engine, an engine from another release, and a package that mixes
+files of different builds. It is **not** a defence against someone who deliberately edits the
+package: whoever can change the engine can change the package's manifest and key as well, and
+then the package is internally consistent again. The security boundary is the **independent**
+check of the package with the key published at the release tag ([verify-engine.md](verify-engine.md)),
+which VERIFY.txt and the website's "Signed application engine" card lead to.
+
+**When verification fails** the engine is not run, nothing is downloaded instead, and there is no
+switch that skips the check. The application stage is reported as not started with the reason (for example
 `EngineModified`, `SignatureInvalid`, `UntrustedKey`, `VersionMismatch`, `MissingFiles`,
 `VerifierUnavailable`) in the progress window, the deployment monitor, the activity log and the
 final report. Windows Update and the other stages continue. Do not use that package: download the
@@ -134,12 +151,16 @@ Nothing is invented: an installer WinGet downloaded itself during the installati
 verified unless its SHA-256 matched WinGet's manifest, and a successful `winget install` exit code
 is reported separately from the installation verification.
 
-Secrets: the report is built from an allowlist of fields, not from command output. Every text is
-cleaned (control characters removed) and masked (`password=`, `token=`, `key=`, product keys,
-user names and passwords in URLs, credential-like query parameters); local paths are reduced to
-file names. The monitor and the progress window read it again through a second allowlist.
+Secrets: the report is built from an allowlist of fields, not from raw command output (the
+messages it carries are the engine's own, a few of which quote WinGet). Every text is cleaned
+(control, invisible and direction-changing characters removed) and masked (`password=`, `token=`,
+`key=`, product keys, user names and passwords in URLs, credential-like query parameters such as
+`sig=` or `X-Amz-Signature=`, and the user name in `C:\Users\<name>` paths); downloaded files are
+shown by file name. Verification notes can still name the Windows account the applications were
+installed for. The monitor and the progress window read the report again through a second
+allowlist.
 
-Cost (measured on a desktop PC): the engine verification takes under 0.1 s per launch. The audit
+Cost (measured on a desktop PC): the engine verification takes about 0.2 s per launch. The audit
 adds one Authenticode check per downloaded exe or msi (about 0.3 s per 100 MB, reading a file that
 was just hashed) and, when something changed, a JSON and text write at most every 15 seconds
 (about 0.5 s for 160 applications with a dozen events each; about 1 MB of JSON). No extra WinGet
@@ -150,13 +171,13 @@ query is made per package, and downloads keep running in their own processes mea
 | Threat | What helps | What remains |
 |---|---|---|
 | Network interception (installers) | WinGet's SHA-256 check against the manifest; WDB's own check of downloaded files | Relies on the manifest from the WinGet source (served over HTTPS and signed by Microsoft for the default source). HTTPS alone does not prove who published an installer. |
-| Modified configuration JSON | Strict schema, no commands, argument allowlist, refusal of unknown fields | A modified configuration can still select different (valid) packages. Check the ZIP you use. |
+| Modified configuration JSON | Strict schema, no commands, argument allowlist, refusal of unknown package fields; the data folder must be a plain local folder (the deployment's own) and task names plain names | A modified configuration can still select different (valid) packages or change limits and timing. Unknown top-level fields are ignored, not refused. Check the ZIP you use. |
 | Malicious package identifiers | Identifier and source patterns; structured process start | A valid identifier of an unwanted package is installed like any other. |
-| Replaced engine script | Signed release, checked with Windows' ssh-keygen before every start | — |
-| Whole package replaced (engine, signature and key together) | Not detectable from inside the package. **Verify independently** with the key published at the release tag ([verify-engine.md](verify-engine.md)); the website and VERIFY.txt show the fingerprint. | Users who skip the independent check trust whoever gave them the ZIP. |
+| Damaged, mixed or naively changed engine | Signed release, checked with Windows' ssh-keygen before every start | A deliberate edit of the package can also change its manifest and key (next row). |
+| Package deliberately changed or replaced (engine, manifest, signature and key together) | Not detectable from inside the package. **Verify independently** with the key published at the release tag ([verify-engine.md](verify-engine.md)); the website and VERIFY.txt show the fingerprint. | Users who skip the independent check trust whoever gave them the ZIP. |
 | Compromised website JavaScript | Same as above: the package could be built with another key; the published fingerprint and the GitHub release reveal it | Build packages only from the official site, and verify. |
 | Compromised GitHub account or release assets | The private key is not on GitHub; an attacker cannot sign a release | They could publish a different key on GitHub. Compare the fingerprint in several places (release notes, this repository at the tag, the website). |
-| Compromised signing key | Revocation (`revoked_keys`) in new packages; rotation | Packages built before the revocation still trust the key. |
+| Compromised signing key | Rotation and revocation (`revoked_keys`) for new packages and for independent checks | Each package trusts exactly the key its release was signed with; packages built before the revocation still trust it. Tags can be moved: compare the fingerprint, not just the link. |
 | Malicious upstream software | None from WDB: WinGet installs what the publisher released | Signatures and hashes show that a file is the one published, not that it is safe. |
 | A compromised or malicious target computer | None | An administrator on the target computer can change anything after verification. |
 

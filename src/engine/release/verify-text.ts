@@ -24,9 +24,10 @@ winget-packages.json). Each engine version is published as a signed release:
 
 Before it starts the engine, the deployment checks the signature with Windows' own
 ssh-keygen.exe and every engine file against the signed SHA-256 digests, and does not run an
-engine that fails. That check uses the public key inside this package, so it detects a changed
-or damaged engine, not a package that was replaced as a whole. To rule that out, check the
-signature yourself with the public key from the release tag, as below.
+engine that fails. That check uses the public key inside this package, so it detects a damaged
+engine or one from another release, but not a package someone changed deliberately (they could
+replace the key too). To rule that out, check the signature yourself with the public key from
+the release tag, as below.
 
 1. Get the public key independently, not from this ${where === 'package' ? 'USB drive or ZIP' : 'download'}:
      ${links.publicKey}

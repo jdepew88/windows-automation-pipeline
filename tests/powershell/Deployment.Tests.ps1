@@ -245,6 +245,17 @@ Test-Scenario 'engine 1.9.0: the application engine starts only as the signed re
     Assert-Equal $st.stages.applications.engineVerification.status 'Verified' 'verified before the first launch'
     Assert-True ($st.stages.applications.engineVerification.message -match 'release app-engine-1\.9\.0') $st.stages.applications.engineVerification.message
     $launched = @($script:Installers).Count
+    # The installer that starts must be a file of the signed release (the launcher path is package data).
+    $evil = Join-Path $script:Paths.Package 'scripts\applications\Evil.ps1'
+    Copy-Item -LiteralPath (Join-Path $script:Paths.Package 'scripts\applications\Install-ApplicationEngine.ps1') -Destination $evil
+    $state0 = (Read-WddDeploymentState $script:Paths).State
+    $state0.stages['applications'] = @{ launchResult = ''; attempts = 0; launchedUtc = $null; exitCode = $null; message = '' }
+    $other = @(Get-WddEngineStages $script:Manifest | Where-Object { $_.id -eq 'applications' })[0].Clone()
+    $other.launcher = 'scripts/applications/Evil.ps1'
+    $rec0 = Invoke-WddLaunchStage $other $script:Paths $state0 (Get-WddIdentity) 2
+    Assert-Equal "$($rec0.launchResult) $($rec0.engineVerification.reason)" 'LaunchFailed LauncherNotSigned' 'a launcher outside the signed release is refused'
+    Assert-Equal @($script:Installers).Count $launched 'nothing started'
+    Remove-Item -LiteralPath $evil
     # Changed after staging (another program, a technician): the next launch refuses it.
     $engine = Join-Path $script:Paths.Package 'scripts\applications\ApplicationEngine.ps1'
     [IO.File]::AppendAllText($engine, "`r`nStart-Process calc.exe")

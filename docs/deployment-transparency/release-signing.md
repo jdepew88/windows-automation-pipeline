@@ -27,9 +27,10 @@
    This writes `release/application-engine/wdb-engine-release.json` (source commit, configuration
    schema, the SHA-256 of every engine file) and its signature, then verifies the signature with
    Windows' ssh-keygen. Commit both files.
-3. `npm run build` refuses to build a site whose engine does not match the signed manifest
-   (`scripts/release-engine.ts check`), so packages that would fail verification are never
-   published.
+3. `npm run build` refuses to build a site whose engine does not match the signed manifest, whose
+   `allowed_signers` lacks the signing key, or (wherever `ssh-keygen` is available to the build)
+   whose signature does not verify (`scripts/release-engine.ts check`). `npm run deploy` runs the
+   same build.
 4. After the merge, tag the source commit and publish the release assets:
 
    ```text

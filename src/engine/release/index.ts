@@ -2,7 +2,7 @@ import manifestText from '../../../release/application-engine/wdb-engine-release
 import signatureText from '../../../release/application-engine/wdb-engine-release.json.sig?raw';
 import allowedSignersText from '../../../release-signing/allowed_signers?raw';
 import revokedKeysText from '../../../release-signing/revoked_keys?raw';
-import { APP_CONFIG_SCHEMA_VERSION, RELEASE_NAMESPACE, RELEASE_PRINCIPAL, ReleaseManifestSchema, buildReleaseManifest, type ReleaseManifest } from './build';
+import { APP_CONFIG_SCHEMA_VERSION, RELEASE_NAMESPACE, RELEASE_PRINCIPAL, ReleaseManifestSchema, buildReleaseManifest, engineReleaseFiles, type ReleaseManifest } from './build';
 
 export * from './build';
 
@@ -39,6 +39,8 @@ export function engineReleaseCheck(engineVersion: string): { ok: boolean; proble
   if (m.version !== engineVersion) problems.push(`the signed release is engine ${m.version}, the package ships engine ${engineVersion}`);
   if (m.configSchemaVersion !== APP_CONFIG_SCHEMA_VERSION) problems.push(`the signed release reads configuration schema ${m.configSchemaVersion}, not ${APP_CONFIG_SCHEMA_VERSION}`);
   const current = buildReleaseManifest({ version: m.version, sourceCommit: m.sourceCommit, keyFingerprint: m.signer.keyFingerprint, createdUtc: m.createdUtc });
+  // ASCII only: the verifier's text hash (BOM, trim, line ends) is exact for ASCII; Windows PowerShell 5.1 reads a BOM-less copy as ANSI.
+  for (const f of engineReleaseFiles()) if (/[^\t\r\n\x20-\x7e]/.test(f.content)) problems.push(`${f.name} contains non-ASCII characters`);
   if (JSON.stringify(current.files) !== JSON.stringify(m.files)) problems.push(`the engine files differ from the signed release ${m.releaseTag}: sign a new release (scripts/release-engine.ts)`);
   if (!/^-----BEGIN SSH SIGNATURE-----\n[A-Za-z0-9+/=\n]+\n-----END SSH SIGNATURE-----$/.test(signatureText)) problems.push('the release signature is not a trimmed SSH signature');
   if (!allowedSignersText || !allowedSignersText.split('\n').every((l) => KEY_LINE.test(l))) problems.push('release-signing/allowed_signers must hold only ed25519 keys of the release signer for the release namespace');

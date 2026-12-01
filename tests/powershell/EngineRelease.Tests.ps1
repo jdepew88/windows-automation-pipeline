@@ -204,10 +204,42 @@ Test-Scenario 'an unsafe or invalid pin is refused; a package from before signed
     $d = New-Package 'principal'
     Set-Pin $d { param($x) $x.engineRelease.principal = 'someone-else' }
     Assert-Equal (Test-WddEngineRelease $d).Reason 'InvalidPin' 'other principal'
+    # Fails closed: deleting (or nulling) the pin of a 1.9.0 package does not turn the check off.
+    foreach ($how in 'remove', 'null', 'string') {
+        $d = New-Package "unpinned-$how"
+        Set-Pin $d { param($x) switch ($how) { 'remove' { $x.PSObject.Properties.Remove('engineRelease') } 'null' { $x.engineRelease = $null } 'string' { $x.engineRelease = 'x' } } }
+        [IO.File]::AppendAllText((Join-Path $d 'scripts\applications\ApplicationEngine.ps1'), "`r`nStart-Process calc.exe")
+        $v = Test-WddEngineRelease $d
+        Assert-Equal "$($v.Ok) $($v.Reason)" 'False InvalidPin' "pin $($how): $($v.Message)"
+    }
+    # A package really built before signed releases (engine 1.8.0, no release files) has nothing to verify.
     $d = New-Package 'legacy'
-    Set-Pin $d { param($x) $x.PSObject.Properties.Remove('engineRelease') }
+    Set-Pin $d { param($x) $x.PSObject.Properties.Remove('engineRelease'); $x.generator.applicationEngine = '1.8.0' }
+    Remove-Item -LiteralPath (Join-Path $d 'release') -Recurse
+    $e = Join-Path $d 'scripts\applications\ApplicationEngine.ps1'
+    [IO.File]::WriteAllText($e, ([IO.File]::ReadAllText($e) -replace "(?m)^\`$script:EngineVersion = '1\.9\.0'", "`$script:EngineVersion = '1.8.0'"))
     $v = Test-WddEngineRelease $d
     Assert-Equal "$($v.Ok) $($v.Status)" 'True NotPinned' $v.Message
+}
+
+Test-Scenario 'a settings-restore library (WdbMigration.ps1) is verified whenever it is in the package' {
+    $d = New-Package 'migration-ok'
+    $src = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src\engine\migration\scripts\WdbMigration.ps1'
+    [IO.File]::WriteAllText((Join-Path $d 'scripts\applications\WdbMigration.ps1'), [IO.File]::ReadAllText($src).Replace("`r`n", "`n").Replace("`n", "`r`n"), (New-Object System.Text.UTF8Encoding $true))
+    $v = Test-WddEngineRelease $d
+    Assert-Equal $v.Status 'Verified' "the signed library: $($v.Message)"
+    Assert-True (@($v.Files) -contains 'scripts/applications/WdbMigration.ps1') 'listed as verified'
+    [IO.File]::AppendAllText((Join-Path $d 'scripts\applications\WdbMigration.ps1'), "`r`nStart-Process calc.exe")
+    Assert-Equal (Test-WddEngineRelease $d).Reason 'EngineModified' 'a changed library is refused'
+}
+
+Test-Scenario 'verification works whatever the console code page (UTF-8, 65001)' {
+    $old = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = [System.Text.Encoding]::UTF8
+        $v = Test-WddEngineRelease $pkg
+        Assert-Equal $v.Status 'Verified' "at code page 65001: $($v.Message)"
+    } finally { [Console]::InputEncoding = $old }
 }
 
 Test-Scenario 'without Windows'' ssh-keygen the engine is not verified and not run (no fallback)' {

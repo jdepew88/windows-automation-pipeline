@@ -2849,6 +2849,38 @@ $tests['engine 1.9.0: a download whose SHA-256 differs from the manifest records
     Assert-True (@($x.events | Where-Object { $_.text -match '^Download failed: The installer.s SHA-256' }).Count -eq 1) 'the timeline names the mismatch'
 }
 
+$tests['engine 1.9.0: the data folder and task are data too: a share, a relative path or an unusual task name is refused'] = {
+    Reset-Sim @()
+    $c = New-AppTestConfig @()
+    $file = Join-Path $c.configDirectory 'applications-config.json'
+    $orig = [IO.File]::ReadAllText($file)
+    foreach ($bad in @(@{ dataRoot = '\\\\host\\share' }, @{ dataRoot = 'C:\\ProgramData\\..\\Windows' }, @{ dataRoot = 'ProgramData' }, @{ taskPath = '\\Evil;calc\\' }, @{ taskName = 'Apps & calc' })) {
+        $j = $orig | ConvertFrom-Json
+        foreach ($k in $bad.Keys) { $j.$k = $bad[$k] -replace '\\\\', '\' }
+        [IO.File]::WriteAllText($file, ($j | ConvertTo-Json -Depth 10))
+        $threw = $false
+        try { $null = Get-WdaConfig $file } catch { $threw = $true }
+        Assert-True $threw "refused: $(($bad.Keys | ForEach-Object { "$_=$($bad[$_])" }) -join ' ')"
+    }
+    [IO.File]::WriteAllText($file, $orig)
+    Assert-Equal (Get-WdaConfig $file).taskName 'Applications' 'the generated configuration is accepted'
+}
+
+$tests['engine 1.9.0: text in the report is masked and cleaned: URL credentials, signed-URL parameters, user paths, invisible characters'] = {
+    Assert-Equal (Protect-WdaText '  Signature      : Valid (Vendor Inc)') '  Signature      : Valid (Vendor Inc)' 'report labels are not masked'
+    Assert-Equal (Protect-WdaText 'from https://dl.example.invalid/a.exe?X-Amz-Credential=AKIA1&X-Amz-Signature=dead&sig=abc&lang=en done') 'from https://dl.example.invalid/a.exe?X-Amz-Credential=[hidden]&X-Amz-Signature=[hidden]&sig=[hidden]&lang=en done' 'signed-URL parameters'
+    Assert-Equal (Protect-WdaText 'cache C:\Users\Alex\AppData\Local\Temp\x.exe') 'cache C:\Users\<user>\AppData\Local\Temp\x.exe' 'user name in a profile path'
+    Assert-Equal (Protect-WdaText ("evil" + [char] 0x202E + "exe.txt" + [char] 0x9B + "2J")) 'evilexe.txt 2J' 'direction overrides and C1 controls removed'
+    # A manual Additional Software entry: its address is recorded without credentials.
+    Reset-Sim @()
+    $c = New-AppTestConfig @() -Additional @(@{ id = 'm1'; name = 'Manual app'; execution = 'manual'; installerType = 'exe'; sha256 = ''; silentArgs = @(); fileName = ''; downloadUrl = 'https://user:pw@dl.example.invalid/setup.exe?sig=abc123' })
+    $null = Invoke-Logons $c
+    $r = Get-Result $c
+    $x = @($r.additionalSoftware | Where-Object { $_.id -eq 'm1' })[0]
+    if (-not $x) { $x = @($r.additional | Where-Object { $_.id -eq 'm1' })[0] }
+    Assert-True ($x.message -match 'https://dl\.example\.invalid/setup\.exe\?sig=\[hidden\]' -and $x.message -notmatch 'abc123|user:pw') "manual entry message: $($x.message)"
+}
+
 foreach ($name in $tests.Keys) {
     try {
         & $tests[$name]

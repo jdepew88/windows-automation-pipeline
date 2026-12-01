@@ -329,8 +329,21 @@ function Get-WdaConfig {
     }
     foreach ($k in @($defaults.Keys)) { if (-not $raw.ContainsKey($k) -or $null -eq $raw[$k]) { $raw[$k] = $defaults[$k] } }
     foreach ($k in 'packages', 'unresolved', 'additionalSoftware', 'manual', 'deselected') { $raw[$k] = @($raw[$k] | Where-Object { $_ }) }
+    # Engine 1.9.0: where the engine keeps its state and which task runs it are data too, so they are
+    # validated: a local folder only (never a network share or a path with ..), plain task names.
+    Assert-WdaConfigLocation $raw
     $raw.configDirectory = Split-Path -Parent ([IO.Path]::GetFullPath($Path))
     return $raw
+}
+
+$script:LocalFolder = '^[A-Za-z]:\\[A-Za-z0-9 ._()+-]{1,100}(\\[A-Za-z0-9 ._()+-]{1,100}){0,12}$'
+
+<# Throws when the configured data folder or task is not a plain local folder / task name. #>
+function Assert-WdaConfigLocation {
+    param([hashtable] $Config)
+    $root = [string] $Config['dataRoot']
+    if ($root -cnotmatch $script:LocalFolder -or $root -match '(^|\\)\.\.?(\\|$)') { throw "The configured data folder is not a plain local folder; the configuration is refused." }
+    if ([string] $Config['taskPath'] -cnotmatch '^\\[A-Za-z][A-Za-z0-9]{0,40}\\$' -or [string] $Config['taskName'] -cnotmatch '^[A-Za-z][A-Za-z0-9]{0,40}$') { throw 'The configured task name is not a plain name; the configuration is refused.' }
 }
 
 function Get-WdaPaths {
@@ -2755,9 +2768,13 @@ $script:StatusLabels = @{
 function Protect-WdaText {
     param($Text, [int] $Max = 300)
     if ($null -eq $Text) { return '' }
-    $t = ([string] $Text) -replace '[\x00-\x1F\x7F]', ' '
-    $t = $t -replace '(?i)\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey)\b(\s*[:=]\s*)\S+', '$1$2[hidden]'
+    $t = ([string] $Text) -replace '[\x00-\x1F\x7F-\x9F]', ' '
+    # Invisible and direction-changing characters (they could make one text look like another).
+    $t = $t -replace '[​-‏‪-‮⁠-⁩﻿]', ''
+    $t = $t -replace '(?i)([?&][^=&\s#]*(?:token|sig|signature|key|secret|password|pwd|auth|credential|session|x-amz-[a-z-]+)=)[^&\s#]*', '$1[hidden]'
+    $t = $t -replace '(?i)\b(password|passwd|pwd|passphrase|psk|token|secret|key|apikey|api_key|access_key|client_secret|productkey|credential)\b(\s*[:=]\s*)(?!\[hidden\])\S+', '$1$2[hidden]'
     $t = $t -replace '(?i)(https?://)[^/\s@]+@', '$1'
+    $t = $t -replace '(?i)\b([A-Z]:\\Users\\)[^\\\s"]+', '$1<user>'
     $t = $t -replace '\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\b', '[product key hidden]'
     $t = $t -replace '-----BEGIN [A-Z ]*PRIVATE KEY-----.*', '[private key hidden]'
     if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
@@ -3399,7 +3416,9 @@ function Invoke-WdaAdditional {
             continue
         }
         if ($a.execution -ne 'automatic') {
-            $where = $(if ($a.downloadUrl) { "official download $($a.downloadUrl)" } else { 'the publisher' })
+            # Engine 1.9.0: the address as recorded (no user name, password or credential-like parameters).
+            $safeUrl = ConvertTo-WdaSafeUrl ([string] $a.downloadUrl)
+            $where = $(if ($safeUrl) { "official download $safeUrl" } else { 'the publisher' })
             $hash = $(if ($a.sha256) { "; verify SHA-256 $($a.sha256)" } else { '' })
             $e.failureClass = 'Manual'
             Set-WdaPackage $e 'RequiresInteraction' "Manual follow-up: install from $where$hash."

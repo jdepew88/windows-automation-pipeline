@@ -93,6 +93,6 @@ export function engineReleaseCard(): HTMLElement {
       h('dt', {}, 'Signed by'), h('dd', {}, `${RELEASE_PRINCIPAL}, Ed25519 key `, h('code', { 'data-testid': 'engine-key-fingerprint' }, m.signer.keyFingerprint)),
       h('dt', {}, 'Release'), h('dd', {}, a(links.release, m.releaseTag), ' · ', a(links.publicKey, 'public key at the release tag'), ' · ', a(links.verifyGuide, 'how to verify')),
     ),
-    h('p', { class: 'desc' }, "Before the engine starts, the deployment checks the release signature with Windows' own ssh-keygen and every engine file against the signed SHA-256 values; an engine that fails is never run. That check uses the key inside the package. To rule out a package replaced as a whole, compare the fingerprint above and in WindowsDeployment\\release\\VERIFY.txt with the key published on GitHub."),
+    h('p', { class: 'desc' }, "Before the engine starts, the deployment checks the release signature with Windows' own ssh-keygen and every engine file against the signed SHA-256 values; an engine that fails is never run. That check uses the key inside the package, so it catches a damaged engine or one from another release, not a package someone changed deliberately. To rule that out, check the package with the key published on GitHub (WindowsDeployment\\release\\VERIFY.txt, how to verify)."),
   );
 }

@@ -28,7 +28,7 @@ describe('signed application engine release', () => {
     expect(engineReleaseCheck(APP_ENGINE_VERSION)).toEqual({ ok: true, problems: [] });
     expect(ENGINE_RELEASE).toMatchObject({ component: 'application-engine', version: APP_ENGINE_VERSION, releaseTag: `app-engine-${APP_ENGINE_VERSION}`, configSchemaVersion: 1 });
     expect(ENGINE_RELEASE.signer).toEqual({ principal: RELEASE_PRINCIPAL, namespace: RELEASE_NAMESPACE, keyFingerprint: 'SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs' });
-    expect(ENGINE_RELEASE.files.map((f) => f.name)).toEqual(['ApplicationEngine.ps1', 'WinGetBootstrap.ps1', 'Install-ApplicationEngine.ps1']);
+    expect(ENGINE_RELEASE.files.map((f) => `${f.name}:${f.required}`)).toEqual(['ApplicationEngine.ps1:true', 'WinGetBootstrap.ps1:true', 'Install-ApplicationEngine.ps1:true', 'WdbMigration.ps1:false']);
     expect(RELEASE_TEXT.manifest).toBe(RELEASE_TEXT.manifest.trim());
     expect(RELEASE_TEXT.manifest).not.toMatch(/\r|[^\x20-\x7e\n]/);
   });
@@ -47,7 +47,7 @@ describe('signed application engine release', () => {
   it('the package carries the engine exactly as released, the signed release files and a pin of the exact release', () => {
     const pkg = pkgOf();
     const entries = new Map(readZip(pkg.zip).map((e) => [e.path, e.data]));
-    for (const f of ENGINE_RELEASE.files) {
+    for (const f of ENGINE_RELEASE.files.filter((x) => x.required)) {
       const data = entries.get(`${PACKAGE_DIR}/${f.packagePath}`)!;
       expect(sha256(data), f.name).toBe(f.sha256);
       expect(data.length, f.name).toBe(f.size);
@@ -68,6 +68,22 @@ describe('signed application engine release', () => {
     });
     // Still exactly three items at the root of the ZIP.
     expect([...new Set([...entries.keys()].map((x) => (x.includes('/') ? `${x.split('/')[0]}/` : x)))].sort()).toEqual(['Windows-Deployment-Builder.json', 'WindowsDeployment/', 'autounattend.xml']);
+  });
+
+  it('a deployment that restores settings carries WdbMigration.ps1 exactly as released', () => {
+    const p = profile((x) => {
+      x.migration = {
+        enabled: true,
+        source: null,
+        decisions: [],
+        backup: { backupId: 'a1b2c3d4e5f60718', manifestSha256: 'A'.repeat(64), folderName: 'WDB-AppBackup-1', createdUtc: '', adapters: [{ id: 'git', items: 1, excluded: 0 }] },
+        settings: [{ adapterId: 'git', enabled: true, conflict: 'keepExisting', installExtensions: false }],
+        followUps: [],
+      };
+    });
+    const data = new Map(readZip(pkgOf(p).zip).map((e) => [e.path, e.data])).get(`${PACKAGE_DIR}/scripts/applications/WdbMigration.ps1`)!;
+    expect(data).toBeDefined();
+    expect(sha256(data)).toBe(ENGINE_RELEASE.files.find((f) => f.name === 'WdbMigration.ps1')!.sha256);
   });
 
   it('the release files are embedded in the answer file too, so the check needs no USB drive', () => {

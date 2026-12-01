@@ -239,6 +239,11 @@ function Invoke-WddLaunchStage {
     # A failure is final for this launch path (no retry, no fallback); the reason is recorded.
     if ($Stage.id -eq 'applications') {
         $v = Test-WddEngineRelease $Paths.Package
+        # The installer that starts is one of the files just verified (the launcher path comes from the package manifest).
+        if ($v.Ok -and $v.Status -eq 'Verified' -and (([string] $Stage.launcher) -replace '\\', '/') -cnotin @($v.Files)) {
+            $v.Ok = $false; $v.Status = 'Failed'; $v.Reason = 'LauncherNotSigned'
+            $v.Message = "The stage would start $($Stage.launcher), which is not a file of the signed release. $script:WddReleaseHelp"
+        }
         $rec.engineVerification = @{ status = $v.Status; reason = $v.Reason; message = $v.Message; version = $v.Version; releaseTag = $v.ReleaseTag; keyFingerprint = $v.KeyFingerprint; atUtc = $v.AtUtc }
         if (-not $v.Ok) {
             $rec.launchResult = 'LaunchFailed'

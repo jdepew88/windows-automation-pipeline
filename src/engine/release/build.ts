@@ -2,6 +2,7 @@ import { z } from 'zod';
 import engineSource from '../applications/scripts/ApplicationEngine.ps1?raw';
 import bootstrapSource from '../applications/scripts/WinGetBootstrap.ps1?raw';
 import installerSource from '../applications/scripts/Install-ApplicationEngine.ps1?raw';
+import migrationSource from '../migration/scripts/WdbMigration.ps1?raw';
 import { sha256, utf8 } from '../deployment/sha256';
 
 /**
@@ -56,14 +57,18 @@ export interface EngineReleaseFile {
   /** Path inside WindowsDeployment\ (forward slashes). */
   packagePath: string;
   content: string;
+  /** false: in a package only when needed (WdbMigration.ps1 with a settings restore); verified whenever it is there. */
+  required: boolean;
 }
 
 /** The engine files of a release, exactly as the deployment package contains them. */
 export function engineReleaseFiles(): EngineReleaseFile[] {
   return [
-    { name: 'ApplicationEngine.ps1', packagePath: 'scripts/applications/ApplicationEngine.ps1', content: crlf(engineSource) },
-    { name: 'WinGetBootstrap.ps1', packagePath: 'scripts/applications/WinGetBootstrap.ps1', content: crlf(bootstrapSource) },
-    { name: 'Install-ApplicationEngine.ps1', packagePath: 'scripts/applications/Install-ApplicationEngine.ps1', content: crlf(installerSource) },
+    { name: 'ApplicationEngine.ps1', packagePath: 'scripts/applications/ApplicationEngine.ps1', content: crlf(engineSource), required: true },
+    { name: 'WinGetBootstrap.ps1', packagePath: 'scripts/applications/WinGetBootstrap.ps1', content: crlf(bootstrapSource), required: true },
+    { name: 'Install-ApplicationEngine.ps1', packagePath: 'scripts/applications/Install-ApplicationEngine.ps1', content: crlf(installerSource), required: true },
+    // The settings-restore library the engine loads when a deployment restores application settings.
+    { name: 'WdbMigration.ps1', packagePath: 'scripts/applications/WdbMigration.ps1', content: crlf(migrationSource), required: false },
   ];
 }
 
@@ -89,6 +94,7 @@ export const ReleaseManifestSchema = z
             size: z.number().int().positive(),
             sha256: Sha,
             textSha256: Sha,
+            required: z.boolean(),
           })
           .strict(),
       )
@@ -112,7 +118,7 @@ export function buildReleaseManifest(opts: { version: string; sourceCommit: stri
     signer: { principal: RELEASE_PRINCIPAL, namespace: RELEASE_NAMESPACE, keyFingerprint: opts.keyFingerprint },
     files: engineReleaseFiles().map((f) => {
       const bytes = encodeScript(f.content);
-      return { name: f.name, packagePath: f.packagePath, size: bytes.length, sha256: sha256(bytes), textSha256: releaseTextHash(f.content) };
+      return { name: f.name, packagePath: f.packagePath, size: bytes.length, sha256: sha256(bytes), textSha256: releaseTextHash(f.content), required: f.required };
     }),
   });
 }

@@ -15,6 +15,7 @@
  *       Writes the GitHub Release assets (engine files, signed manifest, signature, public key, VERIFY.txt).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { APP_ENGINE_VERSION } from '../src/engine/applications';
@@ -70,12 +71,23 @@ if (command === 'sign') {
   console.log(`Signed ${manifest.releaseTag} (commit ${commit}) with ${fp}.\n${v.text}`);
 } else if (command === 'check') {
   const { engineReleaseCheck } = await import('../src/engine/release');
+  const { ENGINE_RELEASE } = await import('../src/engine/release');
   const c = engineReleaseCheck(APP_ENGINE_VERSION);
-  if (!c.ok) {
+  // The key the manifest names must be in allowed_signers (fingerprint = SHA-256 of the key blob, base64 without padding).
+  const fingerprints = readFileSync(ALLOWED, 'ascii').split('\n').map((l) => `SHA256:${createHash('sha256').update(Buffer.from(l.trim().split(' ').pop() ?? '', 'base64')).digest('base64').replace(/=+$/, '')}`);
+  if (!fingerprints.includes(ENGINE_RELEASE.signer.keyFingerprint)) c.problems.push(`allowed_signers does not hold the key ${ENGINE_RELEASE.signer.keyFingerprint} the release names`);
+  // The signature itself, wherever ssh-keygen exists (Windows, and most Linux build images).
+  const probe = spawnSync(sshKeygen(), ['-?'], { stdio: 'ignore' });
+  if (probe.error) console.warn('Engine release check: ssh-keygen not found here; the signature was not verified in this build (the deployment verifies it before running the engine).');
+  else {
+    const v = verifySignature(readFileSync(MANIFEST), SIGNATURE);
+    if (!v.ok) c.problems.push(`the release signature does not verify: ${v.text}`);
+  }
+  if (c.problems.length) {
     console.error(`Engine release check failed:\n- ${c.problems.join('\n- ')}`);
     process.exit(1);
   }
-  console.log('Engine release check: the signed manifest matches the engine this site ships.');
+  console.log(`Engine release check: the signed manifest matches the engine this site ships${probe.error ? '' : ', and its signature verifies'}.`);
 } else if (command === 'verify') {
   const v = verifySignature(readFileSync(MANIFEST), SIGNATURE);
   console.log(v.text);

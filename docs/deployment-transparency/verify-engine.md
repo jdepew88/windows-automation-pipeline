@@ -53,8 +53,8 @@ Get-FileHash E:\WindowsDeployment\scripts\applications\*.ps1 -Algorithm SHA256
 Get-Content E:\WindowsDeployment\release\wdb-engine-release.json
 ```
 
-Every engine file's hash must equal its `"sha256"` in the signed manifest. `VERIFY.txt` lists them
-too. The same files are attached to the GitHub Release; their hashes are identical.
+Every file the signed manifest lists must have the `"sha256"` it states (`WdbMigration.ps1` is there
+only when the deployment restores application settings). `VERIFY.txt` lists them too. The same files are attached to the GitHub Release; their hashes are identical.
 
 ## 4. Read the source
 
