@@ -47,6 +47,7 @@ import { loadCatalogView, renderTile, saveCatalogView, viewSwitcher, type Catalo
 import { customShell, type CustomRenderer } from './form';
 import { icon, type IconName } from './icons';
 import { profileLibrary } from './library';
+import { bulkSelectBar } from './bulk-select';
 
 /**
  * Application provisioning editor (Phase 4.2): profiles, device answers, one checkbox per catalog
@@ -196,6 +197,9 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
       ),
     );
   }
+
+  // Schema 14: Install All / Clear All at the very top of the catalog.
+  const bulk = bulkSelectBar({ prefix: 'app', mutate, scope: 'the application catalog' });
 
   // Toolbar -------------------------------------------------------------------------------------
   const stats = h('div', { class: 'app-stats', 'data-testid': 'app-stats', 'aria-live': 'polite', 'aria-atomic': 'true' });
@@ -492,6 +496,7 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
   const body = h(
     'div',
     { class: 'apps' },
+    bulk.el,
     status,
     legacyBox,
     toolbar,
@@ -842,6 +847,7 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
     const r = result;
 
     renderLegacy(selection);
+    bulk.sync(selection, r);
     patchChildren(builtinGrid, builtinProfiles(selectionRevision(selection)).filter((x) => isSelectableProfile(x.id)).map((p) => profileCard(p, selection, r)));
     patchChildren(customGrid, selection.profiles.length ? selection.profiles.map((p) => profileCard(p, selection, r)) : [h('p', { class: 'empty' }, 'No saved profiles yet. Set up the selection, then "Save as new profile…".')]);
     storageNote.textContent = profileLibrary.available

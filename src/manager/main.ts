@@ -12,6 +12,7 @@ import {
   type AgentState, type InstallPreview, type InstalledKind, type InstalledView, type Match, type OperationRecord, type RemovalPreview, type UpdateItem,
 } from '../engine/manager';
 import { appLogo } from '../ui/app-icon';
+import { bulkSelectBar } from '../ui/bulk-select';
 import { download, h, render } from '../ui/dom';
 import { api, hasToken, NotConnected, Unauthorized, type PackageSpec } from './api';
 
@@ -389,8 +390,19 @@ function select<T extends string>(label: string, testid: string, value: T, optio
   );
 }
 
+// Schema 14: Install All / Clear All at the very top of the catalog (selects; installing still needs the review).
+const bulk = bulkSelectBar({
+  prefix: 'mgr',
+  scope: 'the Application Manager catalog',
+  mutate: (fn) => {
+    fn(ui.sel);
+    changed();
+  },
+});
+
 function browse(): (HTMLElement | null)[] {
   const list = filtered();
+  bulk.sync(ui.sel);
   const publishers = [...new Set(CATALOG.map((e) => e.publisher).filter((p): p is string => !!p))].sort((a, b) => a.localeCompare(b));
   const groups = new Map<CatalogCategory, CatalogEntry[]>();
   for (const e of list) groups.set(e.category, [...(groups.get(e.category) ?? []), e]);
@@ -443,7 +455,7 @@ function browse(): (HTMLElement | null)[] {
     h('span', { 'data-testid': 'mgr-plan-count' }, `${plan.packages.length} selected: ${pv.queue.length} to install${pv.alreadyInstalled.length ? `, ${pv.alreadyInstalled.length} already installed` : ''}${pv.manual.length ? `, ${pv.manual.length} manual` : ''}`),
     btn('Review installation…', { class: 'btn primary', 'data-action': 'mgr-review-install', disabled: !plan.packages.length, onclick: () => openInstallReview() }),
   );
-  return [toolbar, h('p', { class: 'muted', 'data-testid': 'mgr-result-count' }, `${list.length} of ${CATALOG.length} applications`), ...rows, bar];
+  return [bulk.el, toolbar, h('p', { class: 'muted', 'data-testid': 'mgr-result-count' }, `${list.length} of ${CATALOG.length} applications`), ...rows, bar];
 }
 
 function openInstallReview(): void {

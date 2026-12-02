@@ -63,6 +63,61 @@ function Reset-Sim {
     if (Get-Command Reset-HealthSim -ErrorAction SilentlyContinue) { Reset-HealthSim }
     Reset-PowerSim
     Reset-DisplaySim
+    Reset-ExperienceSim
+}
+
+# ------------------------------------------------------------------------------------------------
+# Schema 14: simulated Windows build, Start pin policy value, the deployment user's Start settings,
+# the Print to PDF optional feature and the print queues. WindowsExperience.ps1 reaches the computer
+# only through the Wdx adapters; these replace them (the real ones refuse under WDB_NO_SYSTEM_CHANGES).
+# ------------------------------------------------------------------------------------------------
+
+function Reset-ExperienceSim {
+    $script:SimOs = @{ build = 26200; ubr = 7171 }
+    $script:SimOsThrows = $false
+    $script:SimPinsPolicy = '{"applyOnce":true,"pinnedList":[]}'
+    $script:SimPinsRemoveIgnored = $false
+    $script:SimStartView = $null
+    $script:SimStartViewFail = $false
+    $script:SimStartViewSticky = $false
+    $script:SimPdfState = 'Enabled'
+    $script:SimPdfAfterDisable = 'Disabled'
+    $script:SimPrinters = @(
+        @{ name = 'Microsoft Print to PDF'; driverName = 'Microsoft Print To PDF'; portName = 'PORTPROMPT:'; type = 'Local' }
+        @{ name = 'OneNote (Desktop)'; driverName = 'Send to Microsoft OneNote 16 Driver'; portName = 'nul:'; type = 'Local' }
+        @{ name = 'Office LaserJet'; driverName = 'HP Universal Printing PCL 6'; portName = 'IP_192.168.1.40'; type = 'Local' }
+        @{ name = 'OneNote'; driverName = 'HP Universal Printing PCL 6'; portName = 'USB001'; type = 'Local' }
+    )
+    $script:SimPrinterRemoveFail = @()
+    $script:SimExperienceCalls = New-Object System.Collections.Generic.List[string]
+}
+function Get-WdxOsBuild { if ($script:SimOsThrows) { throw 'Registry not readable (simulated).' }; return $script:SimOs }
+function Get-WdxUserSid { param([hashtable] $State) return $script:SimUserSid }
+function Invoke-WdxStartPinsPolicy {
+    param([string] $Operation)
+    $script:SimExperienceCalls.Add("Pins $Operation")
+    if ($Operation -eq 'Remove' -and -not $script:SimPinsRemoveIgnored) { $script:SimPinsPolicy = $null }
+    return $(if ($Operation -eq 'Get') { $script:SimPinsPolicy } else { $null })
+}
+function Invoke-WdxUserStartValue {
+    param([string] $Operation, [string] $Sid, [int] $Value = 0)
+    $script:SimExperienceCalls.Add("StartView $Operation $Sid $Value")
+    if ($script:SimStartViewFail) { throw $(if ($script:SimStartViewFail -is [string]) { $script:SimStartViewFail } else { 'Access is denied (simulated).' }) }
+    if ($Operation -eq 'Set' -and -not $script:SimStartViewSticky) { $script:SimStartView = $Value }
+    return $script:SimStartView
+}
+function Get-WdxPrintToPdfState { $script:SimExperienceCalls.Add('Pdf Get'); return $script:SimPdfState }
+function Disable-WdxPrintToPdf {
+    $script:SimExperienceCalls.Add('Pdf Disable')
+    $script:SimPdfState = $script:SimPdfAfterDisable
+    if ($script:SimPdfAfterDisable -in 'Disabled', 'DisablePending') { $script:SimPrinters = @($script:SimPrinters | Where-Object { $_.name -ne 'Microsoft Print to PDF' }) }
+}
+function Get-WdxPrinters { return , @($script:SimPrinters) }
+function Remove-WdxPrinter {
+    param([string] $Name)
+    $script:SimExperienceCalls.Add("Printer Remove $Name")
+    if ($script:SimPrinterRemoveFail -contains $Name) { throw 'The printer is in use (simulated).' }
+    $script:SimPrinters = @($script:SimPrinters | Where-Object { $_.name -ne $Name })
 }
 
 # ------------------------------------------------------------------------------------------------

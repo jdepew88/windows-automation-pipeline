@@ -81,7 +81,8 @@ New deployments start with the local username `owner` (Quick Deployment and Adva
 
 ## Hardware-aware drivers (Phase 8)
 
-**Advanced Configuration › Hardware & Drivers** (on for new deployments). On the installed
+**Advanced Configuration › Hardware & Drivers** (opt-in; off for new deployments since schema 14, when
+Windows installs drivers itself and the health report lists devices still missing one). On the installed
 computer a SYSTEM task identifies every device by its hardware IDs, keeps every working driver,
 lets the Windows Update stage go first, inspects again after its restart, and installs a driver only
 where one is missing or not working and a verified, compatible package exists: the Windows driver
@@ -207,6 +208,20 @@ needs a person ends up in the follow-up list and in `restoration.json`. Details:
 [docs/phase-6-application-backup-restore/architecture.md](docs/phase-6-application-backup-restore/architecture.md).
 
 ## Owner defaults (highlights)
+
+**Since schema 14 (final deployment defaults,
+[docs/final-deployment-defaults/README.md](docs/final-deployment-defaults/README.md)):**
+
+- **Start menu:** Microsoft Edge and Settings are pinned once, and the user can change the pins. All apps opens as an alphabetical List on the redesigned Start menu.
+- **Recent activity:** turned off everywhere. This covers recent files, recently added and most used apps, recommendations, Explorer recent files and frequent folders, search history and activity history. Nothing is deleted. A master switch on the Privacy page controls all of these settings together.
+- **Printers:** Microsoft Print to PDF and the OneNote virtual printer are removed at the end of the deployment, and the result is verified.
+- **Drivers:** left to Windows. The WDB driver engine is off and WDB's update passes exclude drivers; Windows' own driver servicing is untouched.
+- **OOBE:** the network page is never shown.
+- **Install All / Clear All:** available in both application catalogs.
+
+The full-catalog test checklist is in
+[docs/final-deployment-defaults/full-catalog-test.md](docs/final-deployment-defaults/full-catalog-test.md).
+The list below predates some of these changes; where they differ, the summary above applies.
 
 - English (US), Windows 11 Pro via its **generic installation key**. The key only selects the
   edition; it does not license or activate Windows.
@@ -342,6 +357,7 @@ from code).
 - [docs/phase-6-application-backup-restore/inventory-and-matching.md](docs/phase-6-application-backup-restore/inventory-and-matching.md), [backup-format.md](docs/phase-6-application-backup-restore/backup-format.md), [adapters.md](docs/phase-6-application-backup-restore/adapters.md), [security.md](docs/phase-6-application-backup-restore/security.md)
 - [docs/phase-6-application-backup-restore/testing.md](docs/phase-6-application-backup-restore/testing.md), [bare-metal-checklist.md](docs/phase-6-application-backup-restore/bare-metal-checklist.md) and [implementation-report.md](docs/phase-6-application-backup-restore/implementation-report.md)
 - [docs/phase-7-usb-media-preparation/README.md](docs/phase-7-usb-media-preparation/README.md): the USB Preparation Assistant (retired 2026-11-30) and what remains of its contract
+- [docs/final-deployment-defaults/README.md](docs/final-deployment-defaults/README.md): schema 14 factory defaults, Start menu compatibility findings, the OOBE network fix, driver policy, Install All / Clear All, catalog counts and known conflicts; [full-catalog test checklist](docs/final-deployment-defaults/full-catalog-test.md)
 - [docs/deployment-transparency/README.md](docs/deployment-transparency/README.md): Review Install, the signed application engine (verification, release signing, rotation), the installation report and the threat model
 - [docs/defaults-and-usb-cleanup/README.md](docs/defaults-and-usb-cleanup/README.md): 2026-11-30 defaults (Everyday / Home with TeraCopy and HWMonitor, recent items hidden, Insider not configured) and the Media Creation Tool USB workflow
 - [docs/phase-8-hardware-aware-drivers/architecture.md](docs/phase-8-hardware-aware-drivers/architecture.md), [inventory-and-identification.md](docs/phase-8-hardware-aware-drivers/inventory-and-identification.md), [matching-and-sources.md](docs/phase-8-hardware-aware-drivers/matching-and-sources.md), [windows-update.md](docs/phase-8-hardware-aware-drivers/windows-update.md), [offline-setup-network.md](docs/phase-8-hardware-aware-drivers/offline-setup-network.md), [sequencing-and-recovery.md](docs/phase-8-hardware-aware-drivers/sequencing-and-recovery.md), [security.md](docs/phase-8-hardware-aware-drivers/security.md), [phase9-integration.md](docs/phase-8-hardware-aware-drivers/phase9-integration.md)

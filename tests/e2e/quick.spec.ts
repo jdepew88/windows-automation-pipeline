@@ -115,7 +115,7 @@ test('Journey A: ordinary home user, defaults throughout, exact ZIP', async ({ p
   const review = wiz(page).getByTestId('final-review');
   await expect(review.getByTestId('review-computer')).toContainText('Alex-Desktop');
   await expect(review.getByTestId('review-computer')).toContainText('Windows 11 Pro');
-  await expect(review.getByTestId('review-network')).toContainText('Not configured');
+  await expect(review.getByTestId('review-network')).toContainText('Skipped (the Wi-Fi page is hidden during setup)'); // schema 14 OOBE fix
   await expect(review.getByTestId('review-connectivity')).toHaveAttribute('data-readiness', 'offline');
   await expect(review.getByTestId('review-updates')).toContainText('ask before installing');
   // Phase 10: RustDesk is a Core Essentials recommendation, not a default.
@@ -357,7 +357,7 @@ test('catalog: logos load from bundled files and fall back to an initials tile; 
   await expect(tile(page, 'git')).toBeChecked();
   await expect(wiz(page).locator('[data-app="git"]')).toHaveClass(/\bon\b/);
   await expect(wiz(page).getByTestId('app-selected')).toContainText('selected');
-  await expect(wiz(page).getByTestId('app-catalog-size')).toContainText('287'); // catalog audit 2026-11-27
+  await expect(wiz(page).getByTestId('app-catalog-size')).toContainText('288'); // catalog audit 2026-11-27 plus Intel XTU (schema 14)
   await expect(wiz(page).getByTestId('app-manual-count')).toContainText('0');
 });
 

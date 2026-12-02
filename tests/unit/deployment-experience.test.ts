@@ -235,7 +235,7 @@ describe('Ethernet, Wi-Fi or no network', () => {
 describe('factory defaults and personalization', () => {
   it('Start, taskbar, Explorer, Windows.old, sensitive files and sleep prevention as requested', () => {
     const p = ownerDefaults();
-    expect([p.start.pinsMode, p.taskbar.icons, p.explorer.hiddenFiles, p.explorer.showEndTask, p.system.deleteWindowsOld, p.setup.keepSensitiveFiles, p.system.preventSleepDuringDeployment]).toEqual(['empty', 'empty', 'showHidden', true, true, true, true]);
+    expect([p.start.pinsMode, p.taskbar.icons, p.explorer.hiddenFiles, p.explorer.showEndTask, p.system.deleteWindowsOld, p.setup.keepSensitiveFiles, p.system.preventSleepDuringDeployment]).toEqual(['minimal', 'empty', 'showHidden', true, true, true, true]);
   });
 
   it('recent-item options write the documented registry values only when chosen', () => {
@@ -245,7 +245,7 @@ describe('factory defaults and personalization', () => {
     expect(du).toContain('/v "ShowRecent" /t REG_DWORD /d 0');
     expect(du).toContain('/v "ShowFrequent" /t REG_DWORD /d 0');
     expect(embedded(r.root).get('Specialize.ps1')).toContain('/v "HideRecentlyAddedApps" /t REG_DWORD /d 1');
-    const plain = embedded(ok(named((q) => Object.assign(q.start, { hideRecentFiles: false, hideRecentlyAddedApps: false }))).root).get('DefaultUser.ps1')!;
+    const plain = embedded(ok(named((q) => Object.assign(q.start, { hideRecentFiles: false, hideRecentlyAddedApps: false, hideMostUsedApps: false }) && Object.assign(q.explorer, { hideRecentInHome: false, hideFrequentFolders: false }))).root).get('DefaultUser.ps1')!;
     expect(plain).not.toMatch(/Start_TrackDocs|ShowRecent|ShowFrequent/);
   });
 });
@@ -348,6 +348,10 @@ describe('saved profiles from schema 11', () => {
     delete p.start.hideRecentlyAddedApps;
     delete p.wifi.connection;
     delete p.output.profileSecrets;
+    // Schema 14 fields did not exist either.
+    for (const k of ['hideMostUsedApps', 'hideRecommendedSection', 'allAppsView']) delete p.start[k];
+    for (const k of ['disableSearchHistory', 'disableActivityHistory']) delete p.privacy[k];
+    for (const k of ['removePrintToPdf', 'removeOneNotePrinter']) delete p.system[k];
     // What a schema-11 owner profile typically held.
     p.accounts.autoLogon = 'persistent';
     p.start.pinsMode = 'default';
@@ -359,7 +363,10 @@ describe('saved profiles from schema 11', () => {
     expect(m.ok).toBe(true);
     if (!m.ok) return;
     const v = m.value as Loose;
-    expect(v.schemaVersion).toBe(13);
+    expect(v.schemaVersion).toBe(14);
+    expect(v.start).toMatchObject({ hideMostUsedApps: false, hideRecommendedSection: false, allAppsView: 'windowsDefault' });
+    expect(v.privacy).toMatchObject({ disableSearchHistory: false, disableActivityHistory: false });
+    expect(v.system).toMatchObject({ removePrintToPdf: false, removeOneNotePrinter: false });
     expect(v.accounts).toMatchObject({ deviceType: 'unspecified', touchscreen: 'unspecified', autoLogon: 'persistent' });
     expect(v.start).toMatchObject({ pinsMode: 'default', hideRecentFiles: false, hideRecommendations: false, hideRecentlyAddedApps: false });
     expect(v.explorer).toMatchObject({ hideRecentInHome: false, hideFrequentFolders: false });

@@ -13,6 +13,7 @@ import { driversActive } from '../drivers';
 import { officeProduct } from '../office';
 import { officeActivationAction } from '../activation';
 import { HEALTH_CATEGORIES, HEALTH_REPORT_JSON_SCHEMA } from './contract';
+import { recentActivityChecks } from '../recent-activity';
 
 export * from './contract';
 
@@ -23,7 +24,7 @@ export * from './contract';
  * reads the engines' own results as evidence, never as proof.
  */
 
-export const HEALTH_ENGINE_VERSION = '1.2.0';
+export const HEALTH_ENGINE_VERSION = '1.3.0';
 export const HEALTH_DIR = 'scripts/health';
 export const HEALTH_ENGINE_FILE = 'DeploymentHealth.ps1';
 export const HEALTH_CONFIG_FILE = 'health-config.json';
@@ -96,6 +97,9 @@ export function customizationAdapters(p: Profile): CustomizationAdapter[] {
   if (p.explorer.launchToThisPC) out.push({ id: 'explorer.launchToThisPC', label: 'File Explorer opens to This PC', scope: 'user', windows: 'Windows 10/11', method: 'registry', registry: { path: ADV, name: 'LaunchTo', expected: 1 }, effect: 'immediate', reversible: 'File Explorer › Options › Open File Explorer to' });
   if (p.taskbar.leftAlign) out.push({ id: 'taskbar.leftAlign', label: 'Taskbar aligned to the left', scope: 'user', windows: 'Windows 11', method: 'registry', registry: { path: ADV, name: 'TaskbarAl', expected: 0 }, effect: 'signIn', reversible: 'Settings › Personalization › Taskbar › Taskbar behaviors' });
   if (p.system.enableLongPaths) out.push({ id: 'system.enableLongPaths', label: 'Long paths enabled', scope: 'machine', windows: 'Windows 10 1607+ / 11', method: 'registry', registry: { path: 'SYSTEM\\CurrentControlSet\\Control\\FileSystem', name: 'LongPathsEnabled', expected: 1 }, effect: 'restart', reversible: 'Set LongPathsEnabled to 0' });
+  // Schema 14: every recent-activity surface the profile turns off, read back from the deployment
+  // user's own settings (written to the Default User profile it was created from) and from the policies.
+  for (const r of recentActivityChecks(p)) out.push({ ...r, method: 'registry', effect: r.effect ?? 'signIn', windows: r.windows ?? 'Windows 10/11' });
   if (p.system.disableFastStartup) out.push({ id: 'system.disableFastStartup', label: 'Fast Startup off', scope: 'machine', windows: 'Windows 10/11', method: 'registry', registry: { path: 'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power', name: 'HiberbootEnabled', expected: 0 }, effect: 'restart', reversible: 'Control Panel › Power Options › Choose what the power buttons do' });
   return out;
 }

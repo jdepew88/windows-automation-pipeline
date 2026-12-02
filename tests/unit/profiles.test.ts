@@ -23,16 +23,19 @@ describe('owner-default profile', () => {
     expect(p.privacy.expressSettings).toBe('disableAll');
     // Phase 9: Windows Update may supply compatible drivers to new deployments (the driver stage waits for it).
     expect(p.updates).toEqual({ mode: 'notifyInstall', excludeDrivers: false, preventAutomaticReboot: false });
-    expect(p.system).toMatchObject({ disableFastStartup: true, disableErrorReporting: true, powerShellExecutionPolicy: 'remoteSigned', hardenSystemDriveAcl: false, enableLongPaths: false, deleteJunctions: false, disableLastAccess: false, turnOffSystemSounds: false, deleteWindowsOld: true, disableAutomaticRestartSignOn: false, disableWpbt: false, preventDeviceApps: true, disablePointerPrecision: true, hideEdgeFirstRun: true, disableEdgeStartupBoost: true, makeEdgeUninstallable: false, preventSleepDuringDeployment: true });
-    expect(p.explorer).toMatchObject({ showFileExtensions: true, hiddenFiles: 'showHidden', launchToThisPC: true, classicContextMenu: false, removeShortcutArrows: true, showEndTask: true, hideRecentInHome: false, hideFrequentFolders: false });
+    expect(p.system).toMatchObject({ disableFastStartup: true, disableErrorReporting: true, powerShellExecutionPolicy: 'remoteSigned', hardenSystemDriveAcl: false, enableLongPaths: false, deleteJunctions: false, disableLastAccess: false, turnOffSystemSounds: false, deleteWindowsOld: true, disableAutomaticRestartSignOn: false, disableWpbt: false, preventDeviceApps: true, disablePointerPrecision: true, hideEdgeFirstRun: true, disableEdgeStartupBoost: true, makeEdgeUninstallable: false, preventSleepDuringDeployment: true, removePrintToPdf: true, removeOneNotePrinter: true });
+    expect(p.explorer).toMatchObject({ showFileExtensions: true, hiddenFiles: 'showHidden', launchToThisPC: true, classicContextMenu: false, removeShortcutArrows: true, showEndTask: true, hideRecentInHome: true, hideFrequentFolders: true });
     expect(p.taskbar).toMatchObject({ leftAlign: true, search: 'icon', hideTaskView: false, disableWidgets: true, icons: 'empty' });
     expect(Object.entries(p.desktop.icons).filter(([, v]) => v).map(([k]) => k)).toEqual(['RecycleBin']);
     expect(p.desktop.deleteEdgeShortcut).toBe(true);
     expect(Object.entries(p.start.folders).filter(([, v]) => v).map(([k]) => k).sort()).toEqual(['Downloads', 'PersonalFolder', 'Pictures', 'Settings']);
     // 2026-11-30: recently opened files and "Recently added" are hidden; Insider enrollment is not configured.
-    expect(p.start).toMatchObject({ pinsMode: 'empty', hideRecommendations: true, hideRecentFiles: true, hideRecentlyAddedApps: true });
+    // 2026-12-02 (schema 14): Edge and Settings pinned once, All apps as List, recent activity off everywhere.
+    expect(p.start).toMatchObject({ pinsMode: 'minimal', hideRecommendations: true, hideRecentFiles: true, hideRecentlyAddedApps: true, hideMostUsedApps: true, hideRecommendedSection: false, allAppsView: 'list' });
+    expect(p.privacy).toMatchObject({ disableSearchHistory: true, disableActivityHistory: true });
     expect(p.virtualization).toEqual({ disableCoreIsolation: false, vboxGuestAdditions: false, vmwareTools: false, virtioGuestTools: false, parallelsTools: false });
-    expect(p.wifi.mode).toBe('interactive');
+    // Schema 14 (OOBE fix): the network page is skipped unless someone chooses to connect there.
+    expect(p.wifi.mode).toBe('skip');
     // Not answered: the review asks for Ethernet, Wi-Fi or no network (and warns until then).
     expect(p.wifi.connection).toBe('unspecified');
     expect(p.wifi.password).toBe('');

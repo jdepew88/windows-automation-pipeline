@@ -979,8 +979,10 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
           ], [selectedAppsSummary(p.applications.selection, p.applications.enabled, sel, p.additionalSoftware.items)], 'review-apps'),
           section('Personalization', 'palette', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-start') }, [
             ['Start menu pins', s.personalization.startPins],
+            ['All apps view', s.personalization.allAppsView],
             ['Taskbar pins', s.personalization.taskbarPins],
             ['Recent activity', s.personalization.recentActivity],
+            ['Virtual printers', s.personalization.printers],
             ['Bloatware cleanup', s.personalization.bloatware],
             ['Display scaling', s.personalization.displayScaling],
           ], [], 'review-personalization'),

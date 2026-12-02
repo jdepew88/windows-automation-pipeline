@@ -117,7 +117,7 @@ describe('engine configuration', () => {
     expect(engineConfig(profile())).toMatchObject({
       engineVersion: ENGINE_VERSION,
       dataRoot: 'C:\\ProgramData\\WindowsDeploymentBuilder',
-      drivers: 'include',
+      drivers: 'exclude', // schema 14: WDB's update passes leave drivers to Windows' own servicing
       featureUpdates: 'skip',
       // Recommended and optional updates (cumulative previews, optional drivers), three attempts each.
       optionalUpdates: 'install',
@@ -136,7 +136,8 @@ describe('engine configuration', () => {
   });
 
   it('"follow policy" for drivers tracks the M1 driver exclusion', () => {
-    expect(engineConfig(profile((p) => (p.updates.excludeDrivers = false))).drivers).toBe('include');
+    expect(engineConfig(profile((p) => ((p.updates.excludeDrivers = false), (p.windowsUpdate.drivers = 'followPolicy')))).drivers).toBe('include');
+    expect(engineConfig(profile((p) => ((p.updates.excludeDrivers = true), (p.windowsUpdate.drivers = 'followPolicy')))).drivers).toBe('exclude');
     expect(engineConfig(profile((p) => (p.windowsUpdate.drivers = 'exclude'))).drivers).toBe('exclude');
   });
 

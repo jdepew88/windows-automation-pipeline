@@ -44,7 +44,7 @@ test('loads the owner profile into the exact controls', async ({ page }) => {
   await expect(radio(page, 'privacy.expressSettings', 'disableAll')).toBeChecked();
   await expect(radio(page, 'updates.mode', 'notifyInstall')).toBeChecked();
   await expect(radio(page, 'taskbar.search', 'icon')).toBeChecked();
-  await expect(radio(page, 'wifi.mode', 'interactive')).toBeChecked();
+  await expect(radio(page, 'wifi.mode', 'skip')).toBeChecked();
   // Schema 12: automatic sign-in lasts only while the deployment runs.
   await expect(radio(page, 'accounts.autoLogon', 'deploymentOnly')).toBeChecked();
   await expect(checkbox(page, 'explorer.showFileExtensions')).toBeChecked();
@@ -209,10 +209,8 @@ test('no horizontal page scroll on any section', async ({ page }) => {
 test('Windows Update automation: on by default, assets downloadable, policy conflicts shown', async ({ page }) => {
   await setName(page, 'Alex');
   await expect(checkbox(page, 'windowsUpdate.enabled')).toBeChecked();
-  await expect(radio(page, 'windowsUpdate.drivers', 'followPolicy')).toBeChecked();
+  await expect(radio(page, 'windowsUpdate.drivers', 'exclude')).toBeChecked();
   await expect(radio(page, 'windowsUpdate.featureUpdates', 'skip')).toBeChecked();
-  // Phase 9: new deployments let Windows Update offer compatible drivers.
-  await expect(page.getByTestId('summary')).toContainText('On: drivers included, feature updates skipped');
   await expect(preview(page)).toContainText('WindowsUpdate\\Install-UpdateEngine.ps1');
 
   const assets = page.getByTestId('assets');
@@ -223,7 +221,7 @@ test('Windows Update automation: on by default, assets downloadable, policy conf
   const [dl] = await Promise.all([page.waitForEvent('download'), assets.locator('[data-asset="config.json"] [data-action="download-asset"]').click()]);
   expect(dl.suggestedFilename()).toBe('config.json');
   const config = JSON.parse(await readFile((await dl.path())!, 'utf8'));
-  expect(config).toMatchObject({ drivers: 'include', featureUpdates: 'skip', maxReboots: 10, previewUpdates: true, settingsRefresh: true });
+  expect(config).toMatchObject({ drivers: 'exclude', featureUpdates: 'skip', maxReboots: 10, previewUpdates: true, settingsRefresh: true });
 
   await page.getByRole('button', { name: 'Advanced', exact: true }).click();
   await go(page, 'windowsUpdate');
@@ -235,7 +233,7 @@ test('Windows Update automation: on by default, assets downloadable, policy conf
   await page.locator('input[name="windowsUpdate.excludedKbs"]').fill('KB5034441');
   await go(page, 'review');
   const [dl2] = await Promise.all([page.waitForEvent('download'), assets.locator('[data-asset="config.json"] [data-action="download-asset"]').click()]);
-  expect(JSON.parse(await readFile((await dl2.path())!, 'utf8'))).toMatchObject({ maxReboots: 3, excludedKbs: ['KB5034441'], previewUpdates: false, optionalUpdates: 'install', drivers: 'include' });
+  expect(JSON.parse(await readFile((await dl2.path())!, 'utf8'))).toMatchObject({ maxReboots: 3, excludedKbs: ['KB5034441'], previewUpdates: false, optionalUpdates: 'install', drivers: 'exclude' });
 
   // The conflict with a policy that withholds drivers (an older profile's or an organization's choice).
   await go(page, 'updates');
@@ -680,8 +678,8 @@ test('deployment package: ZIP built offline in the browser, answer file at the r
   await expect(page.getByTestId('package-status')).toContainText('Ready: windows-deployment-package.zip');
   await expect(page.getByTestId('package-contents')).toContainText('WindowsDeployment/setup.cmd');
   await expect(page.getByTestId('package-contents')).toContainText('WindowsDeployment/scripts/bootstrap/Initialize-Deployment.ps1');
-  // Phase 8: the driver stage is part of new deployments.
-  await expect(page.getByTestId('package-stages').locator('[data-stage="drivers"]')).toContainText('On');
+  // Schema 14: the driver stage is opt-in (Windows handles drivers by default).
+  await expect(page.getByTestId('package-stages').locator('[data-stage="drivers"]')).toContainText('Off');
   await expect(page.getByTestId('package-stages').locator('[data-stage="drivers"]')).toContainText('Runs as SYSTEM');
   await expect(page.getByTestId('package-stages').locator('[data-stage="applications"]')).toContainText('signed-in user');
 

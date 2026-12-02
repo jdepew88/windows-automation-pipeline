@@ -67,6 +67,9 @@ export function writeDeploymentFixture(dir: string): { packageId: string; files:
 export function writeHealthFixture(dir: string): { packageId: string } {
   rmSync(dir, { recursive: true, force: true });
   const p = ownerDefaults();
+  // Schema 14: the driver engine is opt-in; this fixture covers it (with the earlier Windows Update driver choice).
+  p.drivers.enabled = true;
+  p.windowsUpdate.drivers = 'followPolicy';
   p.applications.selection.devices.phone = 'iphone';
   p.applications.selection.added.push(catalogRef(catalogEntryById('rufus')!)!);
   p.applications.selection.added.push({ packageIdentifier: 'Git.Git', source: 'winget', displayName: 'Git', version: '', scope: '' });
@@ -265,6 +268,9 @@ export function writeDriversFixture(dir: string): { packageId: string; manifestS
   if (!attached.ok) throw new Error(`fixture driver bundle is invalid: ${attached.errors.join('; ')}`);
 
   const p = ownerDefaults();
+  // Schema 14: the driver engine is opt-in; this fixture covers it (with the earlier Windows Update driver choice).
+  p.drivers.enabled = true;
+  p.windowsUpdate.drivers = 'followPolicy';
   p.accounts.personName = 'Alex';
   p.drivers.bundle = attached.reference!;
   p.drivers.verifiedPackages = [
@@ -309,6 +315,9 @@ export function writeOfficeFixture(dir: string): void {
   ];
   for (const [name, apply] of variants) {
     const p = ownerDefaults();
+    // Schema 14: the driver engine is opt-in; this fixture covers it (with the earlier Windows Update driver choice).
+    p.drivers.enabled = true;
+    p.windowsUpdate.drivers = 'followPolicy';
     apply(p);
     const r = generate(p);
     if (!r.ok) throw new Error(`office fixture ${name} is invalid: ${JSON.stringify(r.issues)}`);

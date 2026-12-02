@@ -11,7 +11,7 @@ import { HealthSchema } from './health';
  *
  * Bump {@link SCHEMA_VERSION} and add a migration in `migrations.ts` for any breaking change.
  */
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 export const ScriptTypeSchema = z.enum(['ps1', 'cmd', 'reg', 'vbs']);
 export type ScriptType = z.infer<typeof ScriptTypeSchema>;
@@ -171,6 +171,10 @@ export const ProfileSchema = z
         disableBingResults: bool,
         disableCopilot: bool,
         disableRecall: bool,
+        /** Schema 14: "Search history on this device" (per user, Settings can turn it back on). */
+        disableSearchHistory: bool,
+        /** Schema 14: activity history (policy: no publishing or uploading of user activities). */
+        disableActivityHistory: bool,
       })
       .strict(),
 
@@ -296,6 +300,10 @@ export const ProfileSchema = z
         makeEdgeUninstallable: bool,
         /** Schema 12: no automatic sleep while the deployment runs (a temporary power scheme); the original scheme is restored at the end. */
         preventSleepDuringDeployment: bool,
+        /** Schema 14: turn off the Microsoft Print to PDF optional feature at the end of the deployment (verified). */
+        removePrintToPdf: bool,
+        /** Schema 14: remove the OneNote virtual print queues after the applications and Office (OneNote itself stays). */
+        removeOneNotePrinter: bool,
       })
       .strict(),
 
@@ -337,7 +345,8 @@ export const ProfileSchema = z
 
     start: z
       .object({
-        pinsMode: z.enum(['default', 'empty', 'custom']),
+        /** Schema 14: minimal = Microsoft Edge and Settings only. Pins are applied once (applyOnce); users can change them. */
+        pinsMode: z.enum(['default', 'minimal', 'empty', 'custom']),
         pinsJson: z.string().max(100_000),
         foldersMode: z.enum(['default', 'custom']),
         folders: z.record(z.string(), bool),
@@ -347,6 +356,15 @@ export const ProfileSchema = z
         hideRecommendations: bool,
         /** Schema 12: the "Recently added" list in Start (policy HideRecentlyAddedApps). */
         hideRecentlyAddedApps: bool,
+        /** Schema 14: "Show most used apps" off for new users (Start_TrackProgs = 0; a preference, not a policy). */
+        hideMostUsedApps: bool,
+        /** Schema 14: the documented policy that removes the Recommended/Recent section (enforced; off by default). */
+        hideRecommendedSection: bool,
+        /**
+         * Schema 14: the All apps view of the redesigned Start menu (Windows 11 24H2/25H2 with KB5067036 or
+         * later). A per-user preference (AllAppsViewMode), written only on builds that have that Start menu.
+         */
+        allAppsView: z.enum(['windowsDefault', 'list', 'grid', 'category']),
       })
       .strict(),
 

@@ -11,6 +11,7 @@ import recoverySource from './scripts/DeploymentRecovery.ps1?raw';
 import statusServerSource from './scripts/DeploymentStatusServer.ps1?raw';
 import powerSource from './scripts/DeploymentPower.ps1?raw';
 import displaySource from './scripts/DisplayScaling.ps1?raw';
+import experienceSource from './scripts/WindowsExperience.ps1?raw';
 import type { GenContext } from '../context';
 import type { GenerateResult } from '../pipeline';
 import type { Profile } from '../schema/profile';
@@ -33,6 +34,7 @@ import { createZip } from './zip';
 import { mediaBlock } from '../media';
 import { usbInstructionsText, type UsbNames } from '../usb';
 import { DISPLAY_SCRIPT, displayActive, displayManifest } from '../display';
+import { EXPERIENCE_SCRIPT, experienceActive, experienceManifest } from '../experience';
 import { EMBEDDED_HEALTH_FILES, HEALTH_DIR, HEALTH_ENGINE_VERSION, HEALTH_REPORT_DIR, HEALTH_REPORT_FILE, HEALTH_SHORTCUT, HEALTH_TOOL, healthActive, healthAssets } from '../health';
 import { OFFICE_CATALOG, OFFICE_ENGINE_VERSION, OFFICE_FINAL_STATUSES, OFFICE_INSTALLER_FILE, OFFICE_REPOSITORY, OFFICE_SOURCES, OFFICE_STAGE, OFFICE_TASK_NAME, embeddedOfficeFile, officeActive, officeAssets, officeConfiguration, officeProduct } from '../office';
 import { activationActive, activationFiles, activationNeedsTechnician, activationPlan } from '../activation';
@@ -250,6 +252,9 @@ export function packageFiles(p: Profile): PackageFile[] {
   }
   if (displayActive(p, deploymentActive(p))) {
     files.push({ path: DISPLAY_SCRIPT, content: crlf(displaySource), role: 'orchestrator', description: 'Display scaling after the graphics drivers: native resolution and size per display, custom scaling for the deployment user when the values agree (finalization)', embedded: embeddedDeploymentPath(DISPLAY_SCRIPT) });
+  }
+  if (experienceActive(p, deploymentActive(p))) {
+    files.push({ path: EXPERIENCE_SCRIPT, content: crlf(experienceSource), role: 'orchestrator', description: 'Start menu and virtual printers at the end of the deployment: one-time Start pins, the All apps view on the redesigned Start menu, Microsoft Print to PDF and OneNote print queues (finalization, verified)', embedded: embeddedDeploymentPath(EXPERIENCE_SCRIPT) });
   }
   if (monitorActive(p)) {
     files.push({ path: STATUS_SERVER_SCRIPT, content: crlf(statusServerSource), role: 'orchestrator', description: 'Read-only deployment monitor (HTTP status page, access token; SYSTEM task while the deployment runs)', embedded: embeddedDeploymentPath(STATUS_SERVER_SCRIPT) });
@@ -533,6 +538,8 @@ export function buildManifest(p: Profile) {
     ...(migrationActive(p) ? { migration: migrationManifest(p) } : {}),
     // Schema 13: only when the deployment optimizes display scaling, so other manifests keep their shape.
     ...(displayActive(p, deploymentActive(p)) ? { display: displayManifest(p) } : {}),
+    // Schema 14: only when the deployment finishes Start menu or printer settings.
+    ...(experienceActive(p, deploymentActive(p)) ? { experience: experienceManifest(p) } : {}),
     // Phase 4.3: only when the policy is deferred, so other manifests keep their Phase 4 shape.
     ...(updatePolicyPlan(p) ? { updatePolicy: updatePolicyPlan(p) } : {}),
     /**

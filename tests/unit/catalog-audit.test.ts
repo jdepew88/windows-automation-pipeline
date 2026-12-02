@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import audit from '../../docs/unified-app-catalog/catalog-audit.json';
+import additions from '../../docs/unified-app-catalog/catalog-additions.json';
 import profilesV1 from '../../src/data/apps/profiles-v1.json';
 import profilesV2 from '../../src/data/apps/profiles.json';
 import { CATALOG, CATALOG_EXCLUDED, VERIFY_FILE, VerifySchema, catalogEntryById, isManual, methodOf } from '../../src/engine/applications/catalog';
@@ -18,7 +19,10 @@ type Rec = {
 };
 const RECORDS = audit.entries as unknown as Rec[];
 const record = (id: string) => RECORDS.find((r) => r.id === id);
-const automated = CATALOG.filter((e) => !isManual(e));
+/** Schema 14: entries added after the audit carry their own record (catalog-additions.json). */
+const ADDED_IDS = new Set(additions.entries.map((r) => r.id));
+const AUDITED = CATALOG.filter((e) => !ADDED_IDS.has(e.id));
+const automated = AUDITED.filter((e) => !isManual(e));
 const lower = (s: string) => s.toLowerCase();
 
 describe('catalog audit 2026-11-27: identity', () => {
@@ -39,15 +43,15 @@ describe('catalog audit 2026-11-27: identity', () => {
       expect(['keep', 'repair', 'manual', 'remove'], r.id).toContain(r.decision);
       expect(r.reason.length, r.id).toBeGreaterThan(10);
     }
-    for (const e of CATALOG) expect(record(e.id), e.id).toBeDefined();
-    expect(audit.counts.after.entries).toBe(CATALOG.length);
+    for (const e of AUDITED) expect(record(e.id), e.id).toBeDefined();
+    expect(audit.counts.after.entries).toBe(AUDITED.length);
     expect(audit.counts.after.automated).toBe(automated.length);
     expect(audit.counts.after.excluded).toBe(CATALOG_EXCLUDED.length);
   });
 
   it('every WinGet entry has a verified audit record of its own identifier, read from the pinned winget-pkgs commit', () => {
     expect(audit.commit).toMatch(/^[0-9a-f]{40}$/);
-    for (const e of CATALOG.filter((x) => x.source === 'winget')) {
+    for (const e of AUDITED.filter((x) => x.source === 'winget')) {
       const r = record(e.id)!;
       expect(r.status, e.id).toBe('verified');
       expect(lower(r.packageIdentifier ?? ''), e.id).toBe(lower(e.packageIdentifier!));
@@ -56,6 +60,24 @@ describe('catalog audit 2026-11-27: identity', () => {
       expect(r.silent, e.id).toBe(true);
       expect(e.validation, e.id).toMatchObject({ status: 'verified', checkedAt: '2026-11-27' });
       expect(e.validation.method, e.id).toContain(audit.commit.slice(0, 8));
+    }
+  });
+
+  it('entries added after the audit have their own verified record, read from a pinned winget-pkgs commit (schema 14)', () => {
+    expect(additions.entries.map((r) => r.id)).toEqual(['intel-xtu']);
+    for (const r of additions.entries) {
+      const e = catalogEntryById(r.id)!;
+      expect(e, r.id).toBeDefined();
+      expect(record(r.id), `${r.id} is not part of the 2026-11-27 audit`).toBeUndefined();
+      expect(r.status).toBe('verified');
+      expect(r.commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(lower(r.packageIdentifier)).toBe(lower(e.packageIdentifier!));
+      expect(r.manifest.path.toLowerCase()).toBe(`manifests/i/intel/intelextremetuningutility/${r.manifest.latestVersion}`);
+      expect(r.manifest.packageName && r.manifest.publisher).toBeTruthy();
+      expect(r.silent).toBe(true);
+      expect(e.validation).toMatchObject({ status: 'verified', checkedAt: r.checkedAt });
+      expect(e.validation.method).toContain(r.commit.slice(0, 8));
+      expect(e.scope, 'no scope in the manifest: none is passed to WinGet').toBe('unknown');
     }
   });
 

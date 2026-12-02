@@ -72,11 +72,11 @@ describe('catalog (Phase 4.2)', () => {
     }
   });
 
-  it('counts after the catalog audit of 2026-11-27: 287 entries (263 WinGet, 12 Store, 4 portable, 8 manual), every automated entry rechecked that day', () => {
+  it('counts: 288 entries (264 WinGet, 12 Store, 4 portable, 8 manual): the 287 of the 2026-11-27 audit plus Intel XTU (schema 14), every automated entry checked', () => {
     const by = (m: string) => CATALOG.filter((e) => methodOf(e) === m).length;
-    expect([CATALOG.length, by('winget'), by('msstore'), by('portable'), by('manual'), by('vendor')]).toEqual([287, 263, 12, 4, 8, 0]);
+    expect([CATALOG.length, by('winget'), by('msstore'), by('portable'), by('manual'), by('vendor')]).toEqual([288, 264, 12, 4, 8, 0]);
     expect(CATALOG.filter((e) => methodOf(e) === 'manual').map((e) => e.id).sort()).toEqual(['battlenet', 'dotnet-framework-35', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
-    expect(CATALOG.filter((e) => methodOf(e) !== 'manual' && e.validation.checkedAt !== '2026-11-27').map((e) => e.id)).toEqual([]);
+    expect(CATALOG.filter((e) => methodOf(e) !== 'manual' && e.validation.checkedAt !== '2026-11-27').map((e) => e.id)).toEqual(['intel-xtu']);
   });
 
   it('every WinGet and Store identifier is one that a recorded verification found (never invented)', () => {
@@ -88,7 +88,8 @@ describe('catalog (Phase 4.2)', () => {
     const audit = JSON.parse(readFileSync(new URL('../../docs/unified-app-catalog/catalog-audit.json', import.meta.url), 'utf8')) as {
       entries: { id: string; status: string; source: string; packageIdentifier: string | null; manifest?: { path: string }; store?: { id: string; resolves: boolean } }[];
     };
-    const rec = new Map(audit.entries.map((r) => [r.id, r]));
+    const additions = JSON.parse(readFileSync(new URL('../../docs/unified-app-catalog/catalog-additions.json', import.meta.url), 'utf8')) as typeof audit;
+    const rec = new Map([...audit.entries, ...additions.entries].map((r) => [r.id, r]));
     for (const e of CATALOG.filter((x) => x.packageIdentifier)) {
       const key = `${e.source}:${e.packageIdentifier}`.toLowerCase();
       const r = rec.get(e.id);

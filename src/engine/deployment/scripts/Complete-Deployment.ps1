@@ -64,6 +64,9 @@ if (Test-Path -LiteralPath $script:PowerScript) { . $script:PowerScript }
 # Schema 13: present when the deployment optimizes display scaling (functions only).
 $script:DisplayScript = Join-Path $PSScriptRoot '..\common\DisplayScaling.ps1'
 if (Test-Path -LiteralPath $script:DisplayScript) { . $script:DisplayScript }
+# Schema 14: present when the deployment finishes the Start menu or removes virtual printers (functions only).
+$script:ExperienceScript = Join-Path $PSScriptRoot '..\common\WindowsExperience.ps1'
+if (Test-Path -LiteralPath $script:ExperienceScript) { . $script:ExperienceScript }
 $script:HealthShortcut = "Windows Deployment $([char] 0x2014) Health Report"
 
 function Get-WddSystemInfo {
@@ -241,6 +244,25 @@ function New-WddReport {
                                   requiresInteraction = @($pk | Where-Object { $_.status -eq 'RequiresInteraction' } | ForEach-Object { $_.name })
                                   verification = $verification
                                   bootstrap = $(if ($r) { $r.bootstrap } else { $null }) }
+        # Schema 14: one line of numbers for a whole-catalog test (selected, attempted, verified, failed...).
+        $by = { param([string[]] $S) @($pk | Where-Object { [string] $_.status -in $S }).Count }
+        $tmA = $appsReport.timing
+        $appsReport.summary = [ordered]@{
+            selected = @($pk).Count
+            attempted = @($pk | Where-Object { [string] $_.status -notin 'NotAttempted', 'Pending', 'SkippedByUser', 'Skipped' }).Count
+            installedVerified = @($pk | Where-Object { $_.verification -eq 'Verified' }).Count
+            installedReported = (& $by @('Succeeded', 'AlreadyInstalled'))
+            alreadyInstalled = (& $by @('AlreadyInstalled'))
+            failed = (& $by @('Failed')) + @($pk | Where-Object { [string] $_.status -ne 'Failed' -and $_.verification -eq 'Failed' }).Count
+            requiresInteraction = (& $by @('RequiresInteraction'))
+            requiresRestart = (& $by @('RequiresRestart'))
+            unavailable = (& $by @('Unavailable'))
+            notAttempted = (& $by @('NotAttempted', 'Pending'))
+            skippedByPolicy = (& $by @('Skipped', 'SkippedByUser'))
+            activeMinutes = $(if ($tmA -is [System.Collections.IDictionary]) { $tmA['activeMinutes'] } else { $null })
+            stageMinutes = $(if ($tmA -is [System.Collections.IDictionary]) { $tmA['totalMinutes'] } else { $null })
+            reboots = $apps.reboots
+        }
         foreach ($p in @($pk | Where-Object { $_.verification -eq 'NotVerified' })) { $remaining += "Application $($p.name): reported installed, but WinGet does not find $($p.packageIdentifier); check it by hand." }
         foreach ($p in $pk) { if ($p.status -in 'RequiresInteraction', 'RequiresRestart', 'Failed', 'Unavailable', 'Pending', 'NotAttempted') { $remaining += "Application $($p.name) ($($p.source):$($p.packageIdentifier)): $($p.status). $($p.message)" } }
         # Application engine 1.8.0: not attempted because of the runtime limit: one line that says how to finish them.
@@ -377,6 +399,9 @@ function New-WddReport {
     # Schema 13: display scaling (only when the deployment set it).
     $display = $(if ($Snapshot -and $Snapshot.Contains('display') -and $Snapshot.display) { $Snapshot.display } else { $null })
     if ($display -and [string] $display.status -in 'ManualFollowUp', 'Failed', 'Skipped') { $remaining += "Display scaling: $($display.message) $($display.followUp)".Trim() }
+    # Schema 14: Start menu and virtual printers (only when the deployment changed them).
+    $experience = $(if ($Snapshot -and $Snapshot.Contains('experience') -and $Snapshot.experience) { $Snapshot.experience } else { $null })
+    if ($experience) { foreach ($k in @($experience.items.Keys)) { $it = $experience.items[$k]; if ([string] $it.status -in 'Failed', 'Skipped', 'Unverifiable') { $remaining += "Windows settings ($k): $($it.message) $($it.followUp)".Trim() } } }
     $outcome = Get-WddDeploymentOutcome @{ status = 'Completed'; overall = $Overall; message = $Reason } $null
     $report = [ordered]@{
         format             = 'windows-deployment-builder/deployment-report'
@@ -421,6 +446,7 @@ function New-WddReport {
     if ($overrides.power) { $report.power = $overrides.power }
     if ($overrides.autoLogon) { $report.autoLogon = $overrides.autoLogon }
     if ($display) { $report.display = $display }
+    if ($experience) { $report.experience = $experience }
     return $report
 }
 
@@ -485,6 +511,15 @@ function Format-WddReport {
     $tm = $(if ($Report.applications -and $Report.applications.Contains('timing')) { $Report.applications.timing } else { $null })
     if ($tm -or ($Report.windowsUpdate -and $Report.windowsUpdate.Contains('startedUtc'))) {
         $l.Add('')
+        if ($Report.applications -and $Report.applications.Contains('summary') -and $Report.applications.summary) {
+            $sm = $Report.applications.summary
+            $wall = $(if ($Report.Contains('startedUtc') -and $Report.Contains('generatedUtc')) { $x = ConvertTo-WddDate $Report.startedUtc; $y = ConvertTo-WddDate $Report.generatedUtc; if ($x -and $y) { "$([Math]::Round(($y - $x).TotalMinutes, 1)) min" } else { '-' } } else { '-' })
+            $l.Add('Application summary')
+            $l.Add("  Selected $($sm.selected), attempted $($sm.attempted), installed and verified $($sm.installedVerified) (engine reported $($sm.installedReported), already installed $($sm.alreadyInstalled)), failed $($sm.failed)")
+            $l.Add("  Need a person $($sm.requiresInteraction), need a restart $($sm.requiresRestart), unavailable $($sm.unavailable), not attempted $($sm.notAttempted), skipped by policy $($sm.skippedByPolicy)")
+            $l.Add("  Active installation time $(if ($null -ne $sm.activeMinutes) { "$($sm.activeMinutes) min" } else { '-' }); application stage $(if ($null -ne $sm.stageMinutes) { "$($sm.stageMinutes) min" } else { '-' }); whole deployment (wall clock) $wall; application restarts $($sm.reboots)")
+            $l.Add('')
+        }
         $l.Add('Performance (measured on this computer; times in UTC)')
         $span = { param($a, $b) $x = ConvertTo-WddDate $a; $y = ConvertTo-WddDate $b; if ($x -and $y) { "$([Math]::Round(($y - $x).TotalMinutes, 1)) min" } else { '-' } }
         if ($Report.windowsUpdate -and $Report.windowsUpdate.Contains('startedUtc')) { $w = $Report.windowsUpdate; $l.Add("  Windows Update     : $($w.startedUtc) -> $($w['finishedUtc']) ($(& $span $w.startedUtc $w['finishedUtc'])), restarts $($w.reboots)") }
@@ -616,6 +651,14 @@ function Format-WddReport {
         if ($ds.followUp) { $l.Add("  $($ds.followUp)") }
         $l.Add('')
     }
+    # Schema 14: Start menu and virtual printers.
+    if ($Report.Contains('experience') -and $Report.experience) {
+        $ex = $Report.experience
+        $l.Add("Start menu and printers (Windows build $($ex.windowsBuild))")
+        $names = @{ startPins = 'Start pins'; allAppsView = 'All apps view'; printToPdf = 'Microsoft Print to PDF'; oneNotePrinter = 'OneNote printer' }
+        foreach ($k in @($ex.items.Keys)) { $it = $ex.items[$k]; $l.Add("  $(if ($names.ContainsKey($k)) { $names[$k] } else { $k }): $($it.status). $($it.message)$(if ($it.followUp) { " $($it.followUp)" })") }
+        $l.Add('')
+    }
     $l.Add('Incomplete stages')
     if (@($Report.incompleteStages).Count) { foreach ($x in $Report.incompleteStages) { $l.Add("  - $x") } } else { $l.Add('  None.') }
     $l.Add('')
@@ -693,6 +736,11 @@ function Complete-WddDeployment {
     # Schema 13: display scaling after the drivers and the last restart (never fails the deployment).
     if ($Manifest.ContainsKey('display') -and $Manifest.display -and (Get-Command Invoke-WddDisplayScaling -ErrorAction SilentlyContinue)) {
         try { $Snapshot.display = Invoke-WddDisplayScaling $Manifest $Paths $State } catch { Write-WddLog "Display scaling could not run: $($_.Exception.Message)" 'WARN' }
+    }
+    # Schema 14: one-time Start pins, the All apps view and the virtual printers, after the applications
+    # and Office (never fails the deployment).
+    if ($Manifest.ContainsKey('experience') -and $Manifest.experience -and (Get-Command Invoke-WddWindowsExperience -ErrorAction SilentlyContinue)) {
+        try { $Snapshot.experience = Invoke-WddWindowsExperience $Manifest $Paths $State } catch { Write-WddLog "Start menu and printer settings could not run: $($_.Exception.Message)" 'WARN' }
     }
     $report = New-WddReport $Manifest $Paths $State $Snapshot $overall $reason
     Write-WddReport $report $Paths

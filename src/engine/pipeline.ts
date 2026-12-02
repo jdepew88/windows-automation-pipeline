@@ -118,6 +118,7 @@ function build(profile: Profile): GenContext {
   f.explorer.modify(ctx);
   f.security.modify(ctx);
   f.system.modify(ctx);
+  f.system.modifyPrinters(ctx, deployment.deploymentActive(ctx.profile));
   f.updates.modify(ctx);
   f.privacy.modify(ctx);
   f.desktop.modify(ctx);

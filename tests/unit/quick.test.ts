@@ -48,7 +48,7 @@ describe('Phase 4.3 defaults', () => {
     expect(p.setup.processorArchitectures).toEqual(['amd64']);
     expect(p.setup.languageMode).toBe('unattended');
     expect(updateChoice(p)).toBe('notify');
-    expect(p.wifi.mode).toBe('interactive');
+    expect(p.wifi.mode).toBe('skip'); // schema 14: OOBE never waits on the network page
     // The x86 Visual C++ runtime stays in Core Essentials for 32-bit programs on x64 Windows.
     expect(BUILTIN_PROFILES.find((x) => x.id === 'core')!.packages.map((x) => x.packageIdentifier)).toEqual(expect.arrayContaining(['Microsoft.VCRedist.2015+.x64', 'Microsoft.VCRedist.2015+.x86']));
   });

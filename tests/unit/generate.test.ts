@@ -66,7 +66,8 @@ describe('owner-default answer file', () => {
     expect(textContent(find(component(r.root, 'specialize', 'Microsoft-Windows-Shell-Setup')!, 'ComputerName')!)).toBe('Alex-Desktop');
     expect(textContent(find(shell, 'OOBE/HideOnlineAccountScreens')!)).toBe('true');
     expect(textContent(find(shell, 'OOBE/ProtectYourPC')!)).toBe('3');
-    expect(textContent(find(shell, 'OOBE/HideWirelessSetupInOOBE')!)).toBe('false');
+    // Schema 14 (OOBE fix): the network page is hidden, so OOBE never stops there.
+    expect(textContent(find(shell, 'OOBE/HideWirelessSetupInOOBE')!)).toBe('true');
   });
 
   it('does not leak secrets in plain text', () => {
@@ -223,14 +224,14 @@ describe('variations', () => {
     expect(r.xml).toContain('S3cret&amp;"&lt;pw&gt;');
   });
 
-  it('Wi-Fi parameters embed an escaped WLAN profile and remove the OOBE Wi-Fi switch', () => {
+  it('Wi-Fi parameters embed an escaped WLAN profile and keep the OOBE network page hidden (schema 14 OOBE fix)', () => {
     const r = generateOk(profile((p) => {
       p.wifi.mode = 'parameters';
       p.wifi.ssid = "Café & Bar's <Net>";
       p.wifi.password = 'pa&ss"word<1>';
       p.setup.keepSensitiveFiles = false;
     }));
-    expect(find(component(r.root, 'oobeSystem', 'Microsoft-Windows-Shell-Setup')!, 'OOBE/HideWirelessSetupInOOBE')).toBeUndefined();
+    expect(textContent(find(component(r.root, 'oobeSystem', 'Microsoft-Windows-Shell-Setup')!, 'OOBE/HideWirelessSetupInOOBE')!)).toBe('true');
     const wifi = embedded(r.root).get('Wifi.xml')!;
     expect(wifi).toContain('<keyMaterial>pa&amp;ss"word&lt;1&gt;</keyMaterial>');
     expect(wifi).toContain('<name>Caf&#xE9; &amp; Bar\'s &lt;Net&gt;</name>');
@@ -286,6 +287,11 @@ describe('variations', () => {
       p.security.systemRestore = 'windowsDefault';
       p.security.disableInsiderBuilds = false;
       Object.assign(p.start, { hideRecentFiles: false, hideRecentlyAddedApps: false });
+      // Schema 14 owner defaults that write commands.
+      Object.assign(p.start, { hideMostUsedApps: false, allAppsView: 'windowsDefault' });
+      Object.assign(p.explorer, { hideRecentInHome: false, hideFrequentFolders: false });
+      Object.assign(p.privacy, { disableSearchHistory: false, disableActivityHistory: false });
+      Object.assign(p.system, { removePrintToPdf: false, removeOneNotePrinter: false });
       p.updates.mode = 'windowsDefault';
       p.updates.excludeDrivers = false;
       p.windowsUpdate.enabled = false;

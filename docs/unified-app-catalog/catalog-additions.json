@@ -1,0 +1,47 @@
+{
+  "format": "wdb-catalog-additions",
+  "version": 1,
+  "$comment": "Catalog entries added after the 2026-11-27 audit (catalog-audit.json stays the dated record of that audit). Each entry is read from winget-pkgs at the recorded commit; nothing is inferred.",
+  "entries": [
+    {
+      "id": "intel-xtu",
+      "displayName": "Intel Extreme Tuning Utility (XTU)",
+      "packageIdentifier": "Intel.IntelExtremeTuningUtility",
+      "source": "winget",
+      "method": "winget",
+      "status": "verified",
+      "checkedAt": "2026-12-02",
+      "repository": "microsoft/winget-pkgs",
+      "commit": "81f22e2661abaf946e60837c298088f09e2a510f",
+      "manifest": {
+        "path": "manifests/i/Intel/IntelExtremeTuningUtility/7.14.2.69",
+        "latestVersion": "7.14.2.69",
+        "versionFolders": 1,
+        "lastChangedIn": "076c9347f24aa7b801187d434a1ffdb5b619918f",
+        "packageName": "Intel(R) Extreme Tuning Utility",
+        "publisher": "Intel Corporation",
+        "license": "Proprietary",
+        "installerTypes": [
+          "burn"
+        ],
+        "scopes": [],
+        "architectures": [
+          "x64"
+        ],
+        "installModes": [],
+        "installerHosts": [
+          "downloadmirror.intel.com"
+        ],
+        "agreements": true
+      },
+      "silent": true,
+      "silentEvidence": [
+        "InstallerType burn: WinGet passes its own silent switches for Burn bundles"
+      ],
+      "scope": "unknown",
+      "scopeEvidence": "The manifest declares no scope, so the catalog does not pass --scope",
+      "decision": "add",
+      "reason": "Schema 14: opt-in hardware-vendor utility for unlocked Intel desktop processors (the only one of Ryzen Master, Adrenalin, Intel XTU and NVIDIA App that WinGet has). Never selected by Install All or by hardware."
+    }
+  ]
+}

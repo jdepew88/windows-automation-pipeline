@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 13,
+  "schemaVersion": 14,
   "profileName": "Owner default",
   "setup": {
     "languageMode": "unattended",
@@ -69,7 +69,9 @@
     "disableAppSuggestions": true,
     "disableBingResults": true,
     "disableCopilot": true,
-    "disableRecall": true
+    "disableRecall": true,
+    "disableSearchHistory": true,
+    "disableActivityHistory": true
   },
   "updates": {
     "mode": "notifyInstall",
@@ -78,7 +80,7 @@
   },
   "windowsUpdate": {
     "enabled": true,
-    "drivers": "followPolicy",
+    "drivers": "exclude",
     "featureUpdates": "skip",
     "optionalUpdates": "install",
     "previewUpdates": true,
@@ -147,7 +149,7 @@
     "followUps": []
   },
   "drivers": {
-    "enabled": true,
+    "enabled": false,
     "useWindowsUpdate": true,
     "resolveMissing": true,
     "includeOfflinePackages": true,
@@ -210,7 +212,9 @@
     "hideEdgeFirstRun": true,
     "disableEdgeStartupBoost": true,
     "makeEdgeUninstallable": false,
-    "preventSleepDuringDeployment": true
+    "preventSleepDuringDeployment": true,
+    "removePrintToPdf": true,
+    "removeOneNotePrinter": true
   },
   "explorer": {
     "showFileExtensions": true,
@@ -220,8 +224,8 @@
     "hideInfoTip": false,
     "removeShortcutArrows": true,
     "showEndTask": true,
-    "hideRecentInHome": false,
-    "hideFrequentFolders": false
+    "hideRecentInHome": true,
+    "hideFrequentFolders": true
   },
   "taskbar": {
     "leftAlign": true,
@@ -252,7 +256,7 @@
     }
   },
   "start": {
-    "pinsMode": "empty",
+    "pinsMode": "minimal",
     "pinsJson": "",
     "foldersMode": "custom",
     "folders": {
@@ -268,7 +272,10 @@
     },
     "hideRecentFiles": true,
     "hideRecommendations": true,
-    "hideRecentlyAddedApps": true
+    "hideRecentlyAddedApps": true,
+    "hideMostUsedApps": true,
+    "hideRecommendedSection": false,
+    "allAppsView": "list"
   },
   "personalization": {
     "visualEffects": "default",
@@ -348,7 +355,7 @@
   },
   "wifi": {
     "connection": "unspecified",
-    "mode": "interactive",
+    "mode": "skip",
     "ssid": "",
     "password": "",
     "authentication": "WPA2PSK",

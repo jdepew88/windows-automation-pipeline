@@ -126,7 +126,7 @@ export const UPDATE_STATE_FINDING: Record<(typeof UPDATE_STATES)[number], 'Pass'
 };
 export const RETRY_RUN_STATES = ['Finished', 'RunningOrAwaitingRestart', 'StoppedBeforeFinishing'] as const;
 export const DEVICE_COMPARISON_STATES = ['NowHealthy', 'StillHasProblem', 'NotPresent'] as const;
-export const MANUFACTURER_UTILITIES = ['nvidiaApp', 'amdAdrenalin', 'amdRyzenMaster'] as const;
+export const MANUFACTURER_UTILITIES = ['nvidiaApp', 'amdAdrenalin', 'amdRyzenMaster', 'intelXtu'] as const;
 
 /** One engine result.json (the deployment's or a retry run's); fields of engine 2.1.0 are '' or null when absent. */
 const UpdateResultViewSchema = z

@@ -83,7 +83,21 @@ describe('verification plan (health-config.json)', () => {
 
   it('verification adapters cover only settings this repository implements, with the values their features write', () => {
     const ids = customizationAdapters(ownerDefaults()).map((a) => `${a.id}:${a.registry.name}=${a.registry.expected}:${a.scope}`);
-    expect(ids).toEqual(['explorer.showFileExtensions:HideFileExt=0:user', 'explorer.launchToThisPC:LaunchTo=1:user', 'taskbar.leftAlign:TaskbarAl=0:user', 'system.disableFastStartup:HiberbootEnabled=0:machine']);
+    expect(ids).toEqual([
+      'explorer.showFileExtensions:HideFileExt=0:user',
+      'explorer.launchToThisPC:LaunchTo=1:user',
+      'taskbar.leftAlign:TaskbarAl=0:user',
+      // Schema 14: every recent-activity surface, read back from the deployment user's settings and the policies.
+      'start.hideRecentFiles:Start_TrackDocs=0:user',
+      'start.hideRecentlyAddedApps.policy:HideRecentlyAddedApps=1:machine',
+      'start.hideRecommendations:Start_IrisRecommendations=0:user',
+      'start.hideMostUsedApps:Start_TrackProgs=0:user',
+      'explorer.hideRecentInHome:ShowRecent=0:user',
+      'explorer.hideFrequentFolders:ShowFrequent=0:user',
+      'privacy.disableSearchHistory:IsDeviceSearchHistoryEnabled=0:user',
+      'privacy.disableActivityHistory:PublishUserActivities=0:machine',
+      'system.disableFastStartup:HiberbootEnabled=0:machine',
+    ]);
     const xml = generateOk(ownerDefaults());
     const all = xml.embeddedFiles.map((f) => f.content).join('\n');
     for (const a of customizationAdapters(ownerDefaults())) expect(all, a.id).toContain(a.registry.name);
@@ -110,7 +124,7 @@ describe('health engine 1.2.0: package-aware application verification', () => {
     // Additional Software has no catalog evidence; the engine then relies on names, as before 1.2.0.
     const q = profile((x) => additional(x, 'automatic'));
     expect(healthConfig(q).applications.items.find((x) => x.key === 'additional:contoso-tool')!.verify).toEqual({});
-    expect(HEALTH_ENGINE_VERSION).toBe('1.2.0');
+    expect(HEALTH_ENGINE_VERSION).toBe('1.3.0');
     expect(engineSource).toContain(`$script:WdhVersion = '${HEALTH_ENGINE_VERSION}'`);
   });
 
@@ -223,14 +237,24 @@ describe('health engine 1.1.0: post-deployment audit plan', () => {
 });
 
 describe('Windows Update drivers during provisioning (audit correction)', () => {
-  it('new deployments let Windows Update offer compatible drivers; the driver stage receives the same policy', () => {
+  it('new deployments let Windows Update offer compatible drivers when the driver engine is on; the driver stage receives the same policy', () => {
     const p = ownerDefaults();
+    p.drivers.enabled = true;
+    p.windowsUpdate.drivers = 'followPolicy';
     expect(p.updates.excludeDrivers).toBe(false);
     expect(engineConfig(p).drivers).toBe('include');
     expect(driversConfig(p).windowsUpdate.drivers).toBe('include');
     expect(buildManifest(p).manifest.drivers).toMatchObject({ policy: { useWindowsUpdate: true, windowsUpdateDrivers: 'include' } });
     expect(healthConfig(p).windowsUpdate.drivers).toBe('include');
     expect(specialize(p)).not.toContain('ExcludeWUDriversInQualityUpdate');
+  });
+
+  it('schema 14 default: WDB leaves drivers to Windows (its passes exclude them) without blocking Windows driver servicing; devices are still reported', () => {
+    const p = ownerDefaults();
+    expect(engineConfig(p).drivers).toBe('exclude');
+    expect(healthConfig(p).windowsUpdate.drivers).toBe('exclude');
+    expect(specialize(p)).not.toContain('ExcludeWUDriversInQualityUpdate');
+    expect(engineSource).toMatch(/function Test-WdhDrivers[\s\S]*ConfigManagerErrorCode/);
   });
 
   it('an older profile keeps its explicit policy (and is warned about the conflict); an organization policy is never overwritten', () => {
@@ -276,7 +300,7 @@ describe('profiles and packages', () => {
     ]);
     const m = buildManifest(p);
     expect(m.manifest.files.filter((f) => f.embedded && f.path.startsWith('scripts/health/')).every((f) => f.textSha256)).toBe(true);
-    expect(m.manifest).toMatchObject({ verification: { enabled: true, readOnly: true, tool: 'scripts/health/DeploymentHealth.ps1' }, paths: { healthTool: 'C:\\ProgramData\\WindowsDeploymentBuilder\\Package\\scripts\\health\\DeploymentHealth.ps1' }, generator: { healthEngine: '1.2.0' } });
+    expect(m.manifest).toMatchObject({ verification: { enabled: true, readOnly: true, tool: 'scripts/health/DeploymentHealth.ps1' }, paths: { healthTool: 'C:\\ProgramData\\WindowsDeploymentBuilder\\Package\\scripts\\health\\DeploymentHealth.ps1' }, generator: { healthEngine: '1.3.0' } });
     const pkg = buildDeploymentPackage(p, generateOk(p));
     expect(pkg.entries.some((e) => e.path === 'WindowsDeployment/scripts/health/DeploymentHealth.ps1')).toBe(true);
     expect(generateOk(p).xml).toContain('DeploymentHealth.ps1');
