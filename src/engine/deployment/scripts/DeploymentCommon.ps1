@@ -61,6 +61,21 @@ function Get-WddTask {
     $null -ne (Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue)
 }
 
+<# Schema 15: the security-software task is registered disabled and enabled by the monitor when it is released. #>
+function Set-WddTaskEnabled {
+    param([string] $TaskPath, [string] $TaskName, [bool] $Enabled)
+    if ($Enabled) { $null = Enable-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction Stop }
+    else { $null = Disable-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction Stop }
+}
+
+<# Schema 15: the security-software stage before the monitor released it (registered, task disabled, waiting by design). #>
+function Test-WddSecurityHeld {
+    param([hashtable] $Stage, $State)
+    if ([string] $Stage.id -ne 'security' -or -not $State -or -not $State['stages'] -or -not $State.stages.ContainsKey('security')) { return $false }
+    $rec = $State.stages['security']
+    return ([string] $rec['launchResult'] -eq 'Launched' -and -not $rec['releasedUtc'])
+}
+
 function Unregister-WddTask {
     param([string] $TaskPath, [string] $TaskName)
     Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
@@ -494,10 +509,10 @@ function Read-WddManifest {
         if ($f.textSha256 -and [string] $f.textSha256 -notmatch '^[0-9A-F]{64}$') { throw "Deployment manifest has an invalid text hash for $($f.path)." }
         if ($f.embedded -and -not (Test-WddRelativePath $f.embedded)) { throw "Deployment manifest lists an unsafe embedded path: $($f.embedded)" }
     }
-    $known = 'staging', 'windowsUpdate', 'applications', 'drivers', 'office', 'finalization'
+    $known = 'staging', 'windowsUpdate', 'applications', 'drivers', 'office', 'security', 'finalization'
     foreach ($s in @($m.stages)) {
         if ($s.id -notin $known) { throw "Deployment manifest lists an unknown stage: $($s.id)" }
-        foreach ($k in 'launcher', 'result', 'status') { if ($s.ContainsKey($k) -and $s[$k] -and -not (Test-WddRelativePath $s[$k])) { throw "Stage $($s.id) has an unsafe $k path." } }
+        foreach ($k in 'launcher', 'result', 'status', 'engineFrom') { if ($s.ContainsKey($k) -and $s[$k] -and -not (Test-WddRelativePath $s[$k])) { throw "Stage $($s.id) has an unsafe $k path." } }
     }
     return $m
 }
@@ -788,7 +803,7 @@ function Exit-WddMutex { param($Mutex) if ($Mutex) { try { $Mutex.ReleaseMutex()
 function Get-WddStage { param([hashtable] $Manifest, [string] $Id) @($Manifest.stages) | Where-Object { $_.id -eq $Id } | Select-Object -First 1 }
 
 # Phase 8: the driver stage is an engine stage when the manifest enables it (older manifests never do).
-function Get-WddEngineStages { param([hashtable] $Manifest) @(@($Manifest.stages) | Where-Object { $_.id -in 'windowsUpdate', 'applications', 'drivers', 'office' -and $_.enabled -and ($_.id -ne 'drivers' -or $_['launcher']) } | Sort-Object { [int] $_.order }) }
+function Get-WddEngineStages { param([hashtable] $Manifest) @(@($Manifest.stages) | Where-Object { $_.id -in 'windowsUpdate', 'applications', 'drivers', 'office', 'security' -and $_.enabled -and ($_.id -ne 'drivers' -or $_['launcher']) } | Sort-Object { [int] $_.order }) }
 
 <# Phase 8: the driver engine's flag for a computer that is offline because no network adapter has a driver. #>
 function Get-WddNetworkDriverFlag {
@@ -818,7 +833,14 @@ function Get-WddOutcome {
 
 function Test-WddRestartPending {
     param([hashtable] $Paths)
-    $m = Read-WddJson $Paths.RestartMarker
+    # Schema 15: the security-software run of the application engine keeps its own marker (own data folder).
+    if ($Paths.ContainsKey('Root') -and (Test-WddRestartMarker (Join-Path $Paths.Root 'Security\state\restart-pending.json'))) { return $true }
+    return (Test-WddRestartMarker $Paths.RestartMarker)
+}
+
+function Test-WddRestartMarker {
+    param([string] $File)
+    $m = Read-WddJson $File
     if (-not $m) { return $false }
     # The engines' shared Set-WdbRestartPending writes requestedUtc and the boot it was written in
     # (bootTimeUtc); writtenUtc is the Phase 4 name. A marker from an earlier boot is not pending.
@@ -865,6 +887,13 @@ function Get-WddStageSnapshot {
         $o.reboots = [int] $result.reboots; $o.updatedUtc = $result.finishedUtc; $o.result = $result
         if ($result.ContainsKey('outstanding')) { $o.outstanding = @($result.outstanding).Count }
         Set-WddStageNarrative $o $Stage $null $null $State
+        return $o
+    }
+    # Schema 15: the security software waits by design until everything else is final (never stale or stalled).
+    if (Test-WddSecurityHeld $Stage $State) {
+        $o.state = 'Pending'; $o.condition = 'waiting'; $o.status = 'WaitingForDeployment'
+        $o.waitingReason = 'Installs after Windows Update, the applications, Office and the Windows settings have finished, so a real-time scanner cannot interfere with them.'
+        $o.activity = "Waiting for the rest of the deployment: the security software installs last ($(@($Stage['packages']) -join ', '))."
         return $o
     }
     $status = Read-WddJson (Join-Path $root $Stage.status)

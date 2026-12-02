@@ -292,6 +292,14 @@ describe('variations', () => {
       Object.assign(p.explorer, { hideRecentInHome: false, hideFrequentFolders: false });
       Object.assign(p.privacy, { disableSearchHistory: false, disableActivityHistory: false });
       Object.assign(p.system, { removePrintToPdf: false, removeOneNotePrinter: false });
+      // Schema 15 owner defaults that write commands (optional features, XPS writer, drive label).
+      const u = 'unchanged' as const;
+      Object.assign(p.system, {
+        removeXpsWriter: false,
+        printFeatures: { internetPrinting: u, lpdService: u, lprPortMonitor: u, faxAndScan: u },
+        optionalFeatures: { virtualMachinePlatform: u, windowsSubsystemForLinux: u, remoteDifferentialCompression: u, smbDirect: u, workFoldersClient: u },
+        systemDriveLabel: '',
+      });
       p.updates.mode = 'windowsDefault';
       p.updates.excludeDrivers = false;
       p.windowsUpdate.enabled = false;

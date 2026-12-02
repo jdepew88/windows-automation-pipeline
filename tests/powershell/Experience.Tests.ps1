@@ -103,7 +103,7 @@ Test-Scenario 'redesigned Start menu: pins become a plain layout, List set and v
     Assert-Equal $r.experience.status 'Done' 'report section'
     Assert-True (-not (@($r.remainingTasks) -match 'Windows settings')) 'no remaining task'
     $text = [IO.File]::ReadAllText($script:Paths.ReportText)
-    Assert-True ($text -match 'Start menu and printers \(Windows build 26200\.7171\)') 'text section'
+    Assert-True ($text -match 'Start menu, printers and Windows features \(Windows build 26200\.7171\)') 'text section'
     Assert-True ($text -match 'All apps view: Done') 'text line'
 }
 
@@ -144,7 +144,9 @@ Test-Scenario 'idempotent: a second run finds everything done and changes nothin
     $script:SimExperienceCalls.Clear()
     $x = Invoke-WddWindowsExperience $script:Manifest $script:Paths (Read-WddJson $script:Paths.State)
     Assert-Equal "$($x.items.startPins.status) $($x.items.allAppsView.status) $($x.items.printToPdf.status) $($x.items.oneNotePrinter.status)" 'NotApplicable AlreadyDone AlreadyDone AlreadyDone' 'second run'
-    Assert-True (-not (@($script:SimExperienceCalls) -match 'Set|Remove|Disable')) "no change: $(@($script:SimExperienceCalls) -join ', ')"
+    # Every call is "<area> <operation> ..."; schema 15 adds reads of features, capabilities and the user's values.
+    $changes = @(@($script:SimExperienceCalls) | Where-Object { $_ -like 'Label *' -or (@($_ -split ' ')[1] -cin 'Set', 'Remove', 'Disable', 'enable', 'disable') })
+    Assert-True (-not $changes.Count) "no change: $($changes -join ', ')"
 }
 
 Test-Scenario 'failures are reported, never hidden: the view does not read back, a queue is in use, the feature stays enabled' {

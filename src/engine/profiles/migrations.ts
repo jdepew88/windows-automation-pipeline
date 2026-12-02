@@ -280,6 +280,29 @@ export const MIGRATIONS: Record<number, Migration> = {
       note: 'New in this version and left off for this profile, so it generates what it did before: more recent-activity settings (most used apps, search history, activity history), the Start menu All apps view (List), and removing the Microsoft Print to PDF and OneNote virtual printers. Turn them on under Privacy, Start menu and System tweaks, or with "Disable Windows recent activity everywhere". One fix applies to every profile: with a Wi-Fi network configured, Windows Setup no longer shows its network page (the network is still added automatically).',
     };
   },
+
+  // v15 (final refinements): five essential pins, XPS Document Writer, Print and Document Services
+  // components, Windows optional features (Virtual Machine Platform, WSL), the system drive label and
+  // OneNote excluded from Office. An older profile generates what it did before: everything new is
+  // unchanged / off; a saved pinned layout (minimal = Edge and Settings) keeps its meaning.
+  14: (input) => {
+    const value: Record<string, unknown> = { ...input };
+    const u = 'unchanged';
+    if (isObj(value.system))
+      value.system = {
+        removeXpsWriter: false,
+        printFeatures: { internetPrinting: u, lpdService: u, lprPortMonitor: u, faxAndScan: u },
+        optionalFeatures: { virtualMachinePlatform: u, windowsSubsystemForLinux: u, remoteDifferentialCompression: u, smbDirect: u, workFoldersClient: u },
+        systemDriveLabel: '',
+        ...value.system,
+      };
+    if (isObj(value.office)) value.office = { excludeOneNote: false, ...value.office };
+    if (isObj(value.setup)) value.setup = { showSetupStatus: false, ...value.setup };
+    return {
+      value,
+      note: 'New in this version and left unchanged for this profile, so it generates what it did before: the five essential Start pins (Edge, Settings, Control Panel, Microsoft Store, File Explorer), removing the Microsoft XPS Document Writer, optional Print and Document Services components, Windows optional features (Virtual Machine Platform and WSL are on in new profiles), the "Windows SSD" system drive label, leaving OneNote out of Office, and the WDB status line in the setup windows. Turn them on under Start menu, Printers & peripherals, Windows optional features, Setup and Office.',
+    };
+  },
 };
 
 /** Owner defaults before schema 12 for the values schema 12 changed (Owner-default (3)). */

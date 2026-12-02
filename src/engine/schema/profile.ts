@@ -11,7 +11,7 @@ import { HealthSchema } from './health';
  *
  * Bump {@link SCHEMA_VERSION} and add a migration in `migrations.ts` for any breaking change.
  */
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 
 export const ScriptTypeSchema = z.enum(['ps1', 'cmd', 'reg', 'vbs']);
 export type ScriptType = z.infer<typeof ScriptTypeSchema>;
@@ -51,6 +51,10 @@ export const BloatwareActionSchema = z.enum(['keep', 'remove', 'untouched']);
 export type BloatwareAction = z.infer<typeof BloatwareActionSchema>;
 
 const bool = z.boolean();
+
+/** Schema 15: what the deployment does with a Windows optional feature (unchanged = never touched). */
+export const FeatureActionSchema = z.enum(['unchanged', 'enable', 'disable']);
+export type FeatureAction = z.infer<typeof FeatureActionSchema>;
 
 /** Schema 9: Office LTSC volume-licensed products this builder can install (or none). */
 export const OFFICE_PRODUCTS = ['none', 'ltsc2021Standard', 'ltsc2021ProPlus', 'ltsc2024Standard', 'ltsc2024ProPlus'] as const;
@@ -106,6 +110,8 @@ export const ProfileSchema = z
         useConfigurationSet: bool,
         useNarrator: bool,
         hidePowerShellWindows: bool,
+        /** Schema 15: the setup windows say what WDB is doing (activity, step, elapsed time) instead of a percentage. */
+        showSetupStatus: bool,
         keepSensitiveFiles: bool,
       })
       .strict(),
@@ -261,6 +267,8 @@ export const ProfileSchema = z
         product: OfficeProductSchema,
         /** Adds <RemoveMSI /> (removes Windows Installer Office 2016 and earlier). Never implied. */
         removeMsiOffice: bool,
+        /** Schema 15: <ExcludeApp ID="OneNote" /> (OneNote is not installed with Office; an existing OneNote stays). */
+        excludeOneNote: bool,
       })
       .strict(),
 
@@ -304,6 +312,32 @@ export const ProfileSchema = z
         removePrintToPdf: bool,
         /** Schema 14: remove the OneNote virtual print queues after the applications and Office (OneNote itself stays). */
         removeOneNotePrinter: bool,
+        /** Schema 15: turn off the Microsoft XPS Document Writer optional feature at the end of the deployment (verified). */
+        removeXpsWriter: bool,
+        /**
+         * Schema 15: optional Print and Document Services components (never the Print Spooler or the
+         * Printing-Foundation-Features parent, which ordinary USB and network printers need).
+         */
+        printFeatures: z
+          .object({
+            internetPrinting: FeatureActionSchema,
+            lpdService: FeatureActionSchema,
+            lprPortMonitor: FeatureActionSchema,
+            faxAndScan: FeatureActionSchema,
+          })
+          .strict(),
+        /** Schema 15: Windows optional features, changed with Windows servicing early in the deployment and verified at its end. */
+        optionalFeatures: z
+          .object({
+            virtualMachinePlatform: FeatureActionSchema,
+            windowsSubsystemForLinux: FeatureActionSchema,
+            remoteDifferentialCompression: FeatureActionSchema,
+            smbDirect: FeatureActionSchema,
+            workFoldersClient: FeatureActionSchema,
+          })
+          .strict(),
+        /** Schema 15: the volume label of the installed Windows system drive ('' = leave unchanged). */
+        systemDriveLabel: z.string().max(32),
       })
       .strict(),
 
@@ -345,8 +379,9 @@ export const ProfileSchema = z
 
     start: z
       .object({
+        /** Schema 15: essentials = Edge, Settings, Control Panel, Microsoft Store and File Explorer (applied once). */
         /** Schema 14: minimal = Microsoft Edge and Settings only. Pins are applied once (applyOnce); users can change them. */
-        pinsMode: z.enum(['default', 'minimal', 'empty', 'custom']),
+        pinsMode: z.enum(['default', 'essentials', 'minimal', 'empty', 'custom']),
         pinsJson: z.string().max(100_000),
         foldersMode: z.enum(['default', 'custom']),
         folders: z.record(z.string(), bool),

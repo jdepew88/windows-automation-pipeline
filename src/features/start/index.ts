@@ -16,17 +16,18 @@ export const settings: SettingDef[] = [
     label: 'Start menu pins',
     control: 'radio',
     choices: [
-      { value: 'minimal', label: 'Minimal: Microsoft Edge and Settings only (owner default)' },
+      { value: 'essentials', label: 'Essentials: Edge, Settings, Control Panel, Microsoft Store, File Explorer (owner default)' },
+      { value: 'minimal', label: 'Minimal: Microsoft Edge and Settings only' },
       { value: 'empty', label: 'Empty pinned layout: remove the standard and promotional pins' },
       { value: 'default', label: 'Windows default pins' },
       { value: 'custom', label: 'Custom pinned layout (ConfigureStartPins JSON)' },
     ],
     description:
-      `Minimal (default) is an initial layout, not an enforced one: Edge and Settings are written with "applyOnce": true, which Windows 11 24H2 with KB5062660 or later (and 25H2) applies once, keeping the user's changes. Earlier builds ignore applyOnce and would restore the pins at every sign-in, so on those builds the deployment removes the pin value when it finishes; the pins stay and the user can pin and unpin freely (accounts created later then start with Windows' own pins). Without any deployment stage nothing removes it on those earlier builds. No promotional apps, Store promotions or games are pinned. Empty and custom layouts behave as before: the policy value stays and Windows re-applies it at each sign-in unless the JSON says "applyOnce": true. Removing a pin never uninstalls anything: every app stays in All apps.`,
+      `Essentials (default: Microsoft Edge, Settings, Control Panel, Microsoft Store and File Explorer, in that order) and Minimal (Edge and Settings) are initial layouts, not enforced ones: they are written with "applyOnce": true, which Windows 11 24H2 with KB5062660 or later (and 25H2) applies once, keeping the user's changes. Earlier builds ignore applyOnce and would restore the pins at every sign-in, so on those builds the deployment removes the pin value when it finishes; the pins stay and the user can pin and unpin freely (accounts created later then start with Windows' own pins). Without any deployment stage nothing removes it on those earlier builds. No promotional apps, Store promotions or games are pinned. Empty and custom layouts behave as before: the policy value stays and Windows re-applies it at each sign-in unless the JSON says "applyOnce": true. Removing a pin never uninstalls anything: every app stays in All apps.`,
     applicability: 'Windows 11 (build ≥ 20000); one-time application needs 24H2 with KB5062660, otherwise until the deployment finishes',
     stages: ['specialize'],
     mapping:
-      'SetStartPins.ps1 (upstream): HKLM\\SOFTWARE\\Microsoft\\PolicyManager\\current\\device\\Start\\ConfigureStartPins (minimal: {"applyOnce":true,"pinnedList":[…]}, removed at the end of the deployment only on builds that ignore applyOnce). Minimal: desktopAppLink …\\Start Menu\\Programs\\Microsoft Edge.lnk and packagedAppId windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel (Microsoft Learn example entries)',
+      'SetStartPins.ps1 (upstream): HKLM\\SOFTWARE\\Microsoft\\PolicyManager\\current\\device\\Start\\ConfigureStartPins (minimal: {"applyOnce":true,"pinnedList":[…]}, removed at the end of the deployment only on builds that ignore applyOnce). Essentials: desktopAppLink %ALLUSERSPROFILE%\\…\\Programs\\Microsoft Edge.lnk, packagedAppId windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel (Settings), desktopAppId Microsoft.Windows.ControlPanel, packagedAppId Microsoft.WindowsStore_8wekyb3d8bbwe!App, desktopAppId Microsoft.Windows.Explorer (the AppIDs Get-StartApps reports; identities, never display names). Minimal: the first two.',
     advanced: true,
     verification: 'documented',
   },
@@ -175,17 +176,33 @@ export const MINIMAL_PINS = [
   { packagedAppId: 'windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel' },
 ];
 
+/**
+ * Schema 15: the five essential pins, in order. Identities only (the AppIDs Get-StartApps reports on
+ * Windows 11: Control Panel and File Explorer are shell apps with a desktopAppId, the Store is a
+ * packaged app), so they work in every display language and need no shortcut file.
+ */
+export const ESSENTIAL_PINS = [
+  ...MINIMAL_PINS,
+  { desktopAppId: 'Microsoft.Windows.ControlPanel' },
+  { packagedAppId: 'Microsoft.WindowsStore_8wekyb3d8bbwe!App' },
+  { desktopAppId: 'Microsoft.Windows.Explorer' },
+];
+
+/** Names for reports, in pin order. */
+export const ESSENTIAL_PIN_NAMES = ['Microsoft Edge', 'Settings', 'Control Panel', 'Microsoft Store', 'File Explorer'];
+
 /** The ConfigureStartPins JSON for a pins mode (null = Windows default, nothing written). */
 export function startPinsJson(s: Profile['start']): string | null {
   if (s.pinsMode === 'default') return null;
   // Empty and custom layouts are written exactly as before schema 14 (saved profiles generate the same file).
   if (s.pinsMode === 'empty') return '{"pinnedList":[]}';
   if (s.pinsMode === 'minimal') return JSON.stringify({ applyOnce: true, pinnedList: MINIMAL_PINS });
+  if (s.pinsMode === 'essentials') return JSON.stringify({ applyOnce: true, pinnedList: ESSENTIAL_PINS });
   return s.pinsJson.trim();
 }
 
 /** Schema 14: only the minimal layout is an initial (one-time) layout, finished at the end of the deployment. */
-export const startPinsOneTime = (s: Profile['start']): boolean => s.pinsMode === 'minimal';
+export const startPinsOneTime = (s: Profile['start']): boolean => s.pinsMode === 'minimal' || s.pinsMode === 'essentials';
 
 export function validate(p: Profile, issues: Issue[]): void {
   if (p.start.pinsMode === 'custom') {

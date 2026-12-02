@@ -2805,7 +2805,7 @@ $tests['engine 1.9.0: the audit records where each installer came from, both SHA
     $textPath = Join-Path $c.dataRoot 'Applications\audit.txt'
     Assert-True ((Test-Path -LiteralPath $auditPath) -and (Test-Path -LiteralPath $textPath)) 'audit.json and audit.txt written'
     $a = Get-Content -LiteralPath $auditPath -Raw | ConvertFrom-Json
-    Assert-Equal "$($a.format) $($a.schemaVersion) $($a.engine.version)" 'windows-deployment-builder/application-audit 1 1.9.0' 'format, schema and engine version'
+    Assert-Equal "$($a.format) $($a.schemaVersion) $($a.engine.version)" 'windows-deployment-builder/application-audit 1 1.10.0' 'format, schema and engine version'
     $x = @($a.packages | Where-Object { $_.packageIdentifier -eq 'Vendor.App' })[0]
     Assert-Equal $x.download.installerUrl 'https://dl.example.invalid/app/setup.exe?token=[hidden]&lang=en' 'URL from the manifest, without user name, password or token'
     Assert-True ($x.download.fileName -like 'Vendor.App_1.2.3_*.exe') "downloaded file name ($($x.download.fileName))"

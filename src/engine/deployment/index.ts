@@ -20,7 +20,9 @@ import { resolveIdentity } from '../naming';
 import { exportProfile, hasSecrets } from '../profiles';
 import { orchestrationAsset } from '../orchestration';
 import { DATA_ROOT, EMBEDDED_UPDATE_FILES, ENGINE_VERSION, POLICY_RESULT_FILE, TASK_NAME, TASK_PATH, ongoingPolicyDeferred, resolveDrivers, updateEngineAssets } from '../windows-update';
-import { APP_ENGINE_FILE, APP_ENGINE_VERSION, APP_PROFILE_FILE, APP_TASK_NAME, RESTORATION_FILE, RETRY_TIMING, applicationAssets, applicationsActive, embeddedAppFiles } from '../applications';
+import { APP_ENGINE_FILE, APP_ENGINE_VERSION, APP_PROFILE_FILE, APP_TASK_NAME, RESTORATION_FILE, RETRY_TIMING, SECURITY_DIR, SECURITY_MARKER, SECURITY_RESULT, SECURITY_STATUS, SECURITY_TASK_NAME, applicationAssets, applicationsActive, embeddedAppFiles, securityActive, securityAssets, securityPackages } from '../applications';
+import inventorySource from './scripts/DeploymentInventory.ps1?raw';
+import { INVENTORY_SCRIPT } from '../experience';
 import { ALLOWED_SIGNERS_FILE, ENGINE_RELEASE, RELEASE_DIR, RELEASE_MANIFEST_FILE, RELEASE_NAMESPACE, RELEASE_PRINCIPAL, RELEASE_SIGNATURE_FILE, RELEASE_TEXT, REVOKED_KEYS_FILE, releaseLinks } from '../release';
 import { verifyText } from '../release/verify-text';
 import { migrationActive, settingsRestoreActive } from '../migration/plan';
@@ -36,7 +38,7 @@ import { usbInstructionsText, type UsbNames } from '../usb';
 import { DISPLAY_SCRIPT, displayActive, displayManifest } from '../display';
 import { EXPERIENCE_SCRIPT, experienceActive, experienceManifest } from '../experience';
 import { EMBEDDED_HEALTH_FILES, HEALTH_DIR, HEALTH_ENGINE_VERSION, HEALTH_REPORT_DIR, HEALTH_REPORT_FILE, HEALTH_SHORTCUT, HEALTH_TOOL, healthActive, healthAssets } from '../health';
-import { OFFICE_CATALOG, OFFICE_ENGINE_VERSION, OFFICE_FINAL_STATUSES, OFFICE_INSTALLER_FILE, OFFICE_REPOSITORY, OFFICE_SOURCES, OFFICE_STAGE, OFFICE_TASK_NAME, embeddedOfficeFile, officeActive, officeAssets, officeConfiguration, officeProduct } from '../office';
+import { OFFICE_CATALOG, OFFICE_ENGINE_VERSION, OFFICE_FINAL_STATUSES, OFFICE_INSTALLER_FILE, OFFICE_REPOSITORY, OFFICE_SOURCES, OFFICE_STAGE, OFFICE_TASK_NAME, embeddedOfficeFile, officeActive, officeAssets, officeConfiguration, officeExcludedApps, officeProduct } from '../office';
 import { activationActive, activationFiles, activationNeedsTechnician, activationPlan } from '../activation';
 
 /**
@@ -254,7 +256,11 @@ export function packageFiles(p: Profile): PackageFile[] {
     files.push({ path: DISPLAY_SCRIPT, content: crlf(displaySource), role: 'orchestrator', description: 'Display scaling after the graphics drivers: native resolution and size per display, custom scaling for the deployment user when the values agree (finalization)', embedded: embeddedDeploymentPath(DISPLAY_SCRIPT) });
   }
   if (experienceActive(p, deploymentActive(p))) {
-    files.push({ path: EXPERIENCE_SCRIPT, content: crlf(experienceSource), role: 'orchestrator', description: 'Start menu and virtual printers at the end of the deployment: one-time Start pins, the All apps view on the redesigned Start menu, Microsoft Print to PDF and OneNote print queues (finalization, verified)', embedded: embeddedDeploymentPath(EXPERIENCE_SCRIPT) });
+    files.push({ path: EXPERIENCE_SCRIPT, content: crlf(experienceSource), role: 'orchestrator', description: 'Start menu, printers and Windows features: one-time Start pins and their targets, the All apps view on the redesigned Start menu, recent-activity preferences re-checked, Microsoft Print to PDF, XPS Document Writer, OneNote print queues, printing components and optional features (changed at the first sign-in, verified at the end), the system drive label', embedded: embeddedDeploymentPath(EXPERIENCE_SCRIPT) });
+  }
+  // Schema 15: read-only Start menu and startup inventories at the end of every deployment (evidence for the future organizer).
+  if (deploymentActive(p)) {
+    files.push({ path: INVENTORY_SCRIPT, content: crlf(inventorySource), role: 'orchestrator', description: 'Read-only Start menu and startup inventories (proposals only; nothing is changed); also runs by hand on any computer', embedded: embeddedDeploymentPath(INVENTORY_SCRIPT) });
   }
   if (monitorActive(p)) {
     files.push({ path: STATUS_SERVER_SCRIPT, content: crlf(statusServerSource), role: 'orchestrator', description: 'Read-only deployment monitor (HTTP status page, access token; SYSTEM task while the deployment runs)', embedded: embeddedDeploymentPath(STATUS_SERVER_SCRIPT) });
@@ -301,6 +307,12 @@ export function packageFiles(p: Profile): PackageFile[] {
       description: a.description,
       embedded: embeddedAppFiles(p).includes(a.name) ? `Applications\\${a.name}` : null,
     });
+  }
+  // Schema 15: the security software installed last (configuration only: the engine files are the
+  // verified ones of scripts/applications, copied next to it when the stage is registered).
+  for (const a of securityAssets(p)) {
+    const path = `${SECURITY_DIR}/${a.name}`;
+    files.push({ path, content: a.content, role: 'configuration', description: a.description, embedded: embeddedDeploymentPath(path) });
   }
   // Engine 1.9.0: the signed application engine release, checked before the engine starts. The text
   // is shipped exactly as signed (no line-end conversion) and embedded so the check needs no USB drive.
@@ -501,9 +513,10 @@ export function buildManifest(p: Profile) {
             requiresInternet: false,
           },
       ...(officeActive(p) ? [officeStage(p)] : []),
+      ...(securityActive(p) ? [securityStage(p)] : []),
       {
         id: 'finalization',
-        order: officeActive(p) ? 5 : 4,
+        order: (officeActive(p) ? 5 : 4) + (securityActive(p) ? 1 : 0),
         name: 'Report and cleanup',
         enabled: deploymentActive(p),
         implemented: true,
@@ -631,6 +644,36 @@ export function buildManifest(p: Profile) {
 
 export type DeploymentManifest = ReturnType<typeof buildManifest>['manifest'];
 
+/**
+ * Schema 15: third-party real-time security software, installed last by a second run of the signed
+ * application engine (scripts/security holds only its configuration). Initialize-Deployment
+ * registers its task disabled; the deployment monitor enables and starts it once every other stage
+ * is final, no restart is pending and the Windows settings of the end of the deployment are done.
+ */
+function securityStage(p: Profile) {
+  const names = securityPackages(resolveSelection(p.applications.selection)).map((x) => x.displayName);
+  return {
+    id: 'security',
+    order: officeActive(p) ? 5 : 4,
+    name: 'Security software (installed last)',
+    enabled: true,
+    implemented: true,
+    context: 'user',
+    launcher: `${SECURITY_DIR}/Install-ApplicationEngine.ps1`,
+    engineFrom: 'scripts/applications',
+    task: { path: TASK_PATH, name: SECURITY_TASK_NAME },
+    result: SECURITY_RESULT,
+    status: SECURITY_STATUS,
+    marker: SECURITY_MARKER,
+    finalStatuses: ['Succeeded', 'CompletedWithFollowUp', 'CompletedWithFailures', 'Failed', 'Offline'],
+    waitsFor: ['windowsUpdate', 'applications', ...(p.drivers.enabled ? ['drivers'] : []), ...(officeActive(p) ? ['office'] : [])].filter((id) => id !== 'windowsUpdate' || p.windowsUpdate.enabled),
+    releasedBy: 'monitor',
+    packages: names,
+    note: `Installs ${names.join(', ')} after Windows Update, the applications${officeActive(p) ? ', Office' : ''} and the Windows settings, so a real-time scanner cannot interfere with them. Microsoft Defender stays on until the product registers itself with Windows Security; no exclusion is added and no protection is turned off.`,
+    requiresInternet: true,
+  };
+}
+
 /** Schema 9: the Office LTSC stage, after the applications (and Windows Update). */
 function officeStage(p: Profile) {
   const waits = [...(p.windowsUpdate.enabled ? ['windowsUpdate'] : []), ...(applicationsActive(p) ? ['applications'] : [])];
@@ -656,7 +699,7 @@ function officeStage(p: Profile) {
 /** Schema 9: what is installed, from which pinned sources; never a key (the 2021 XML holds only Microsoft's public KMS client key). */
 function officeManifest(p: Profile) {
   const info = officeProduct(p)!;
-  const cfg = officeConfiguration(info);
+  const cfg = officeConfiguration(info, officeExcludedApps(p));
   return {
     enabled: true,
     product: info.id,
@@ -667,6 +710,7 @@ function officeManifest(p: Profile) {
     channel: info.channel,
     currentLtsc: !OFFICE_CATALOG[info.id].legacy,
     removeMsiOffice: p.office.removeMsiOffice,
+    ...(p.office.excludeOneNote ? { excludedApps: officeExcludedApps(p) } : {}),
     activates: false,
     source: {
       repository: OFFICE_REPOSITORY,

@@ -35,10 +35,10 @@ export class GenContext {
   ) {
     this.cmd = new CommandBuilder(profile.setup.hidePowerShellWindows);
     this.seq = {
-      specialize: new PowerShellSequence('specialize'),
-      defaultUser: new PowerShellSequence('defaultUser'),
-      userOnce: new PowerShellSequence('userOnce'),
-      firstLogon: new PowerShellSequence('firstLogon'),
+      specialize: new PowerShellSequence('specialize', profile.setup.showSetupStatus),
+      defaultUser: new PowerShellSequence('defaultUser', profile.setup.showSetupStatus),
+      userOnce: new PowerShellSequence('userOnce', profile.setup.showSetupStatus),
+      firstLogon: new PowerShellSequence('firstLogon', profile.setup.showSetupStatus),
     };
     this.root = createBaseDocument();
   }

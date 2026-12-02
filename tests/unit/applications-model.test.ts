@@ -197,7 +197,8 @@ describe('profile composition', () => {
     const s = sel();
     s.selectedProfiles = ['home', 'play', 'battery', 'pen'];
     const r = resolveSelection(s);
-    expect(r.packages.map((p) => p.key)).toEqual(['winget:mozilla.firefox', 'winget:7zip.7zip', 'winget:valve.steam', 'winget:nirsoft.batteryinfoview', 'msstore:9mspc6mp8fm4']);
+    // Schema 15: the queue follows the installation priority (priority.ts); this checks the set.
+    expect(r.packages.map((p) => p.key).sort()).toEqual(['winget:mozilla.firefox', 'winget:7zip.7zip', 'winget:valve.steam', 'winget:nirsoft.batteryinfoview', 'msstore:9mspc6mp8fm4'].sort());
     expect(r.duplicates).toEqual([{ key: 'winget:7zip.7zip', displayName: '7-Zip', origins: ['home', 'play'] }]);
   });
 

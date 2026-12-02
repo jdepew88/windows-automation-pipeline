@@ -235,7 +235,7 @@ describe('Ethernet, Wi-Fi or no network', () => {
 describe('factory defaults and personalization', () => {
   it('Start, taskbar, Explorer, Windows.old, sensitive files and sleep prevention as requested', () => {
     const p = ownerDefaults();
-    expect([p.start.pinsMode, p.taskbar.icons, p.explorer.hiddenFiles, p.explorer.showEndTask, p.system.deleteWindowsOld, p.setup.keepSensitiveFiles, p.system.preventSleepDuringDeployment]).toEqual(['minimal', 'empty', 'showHidden', true, true, true, true]);
+    expect([p.start.pinsMode, p.taskbar.icons, p.explorer.hiddenFiles, p.explorer.showEndTask, p.system.deleteWindowsOld, p.setup.keepSensitiveFiles, p.system.preventSleepDuringDeployment]).toEqual(['essentials', 'empty', 'showHidden', true, true, true, true]);
   });
 
   it('recent-item options write the documented registry values only when chosen', () => {
@@ -363,7 +363,7 @@ describe('saved profiles from schema 11', () => {
     expect(m.ok).toBe(true);
     if (!m.ok) return;
     const v = m.value as Loose;
-    expect(v.schemaVersion).toBe(14);
+    expect(v.schemaVersion).toBe(15);
     expect(v.start).toMatchObject({ hideMostUsedApps: false, hideRecommendedSection: false, allAppsView: 'windowsDefault' });
     expect(v.privacy).toMatchObject({ disableSearchHistory: false, disableActivityHistory: false });
     expect(v.system).toMatchObject({ removePrintToPdf: false, removeOneNotePrinter: false });

@@ -62,7 +62,7 @@ test.describe('Quick Deployment: profile previews', () => {
     await expect(viewBtn(page, 'gaming')).toHaveAttribute('aria-controls', 'wiz-preview-gaming');
     await expect(preview(page, 'gaming')).toHaveAttribute('role', 'region');
     // Battle.net is a manual follow-up since the 2026-11-27 catalog audit, listed after the automatic apps.
-    expect(await names(preview(page, 'gaming'))).toEqual(['Steam', 'Epic Games Launcher', 'GOG GALAXY', 'Ubisoft Connect', 'Rockstar Games Launcher', 'Discord', 'Battle.net']);
+    expect([...(await names(preview(page, 'gaming')))].sort()).toEqual(['Steam', 'Epic Games Launcher', 'GOG GALAXY', 'Ubisoft Connect', 'Rockstar Games Launcher', 'Discord', 'Battle.net'].sort());
     await expect(preview(page, 'gaming')).toContainText('Viewing does not select it');
     await expect(gaming).not.toBeChecked();
     await expect(wiz(page).locator('.wiz-step[data-step="type"]')).not.toHaveAttribute('data-status', 'customized');

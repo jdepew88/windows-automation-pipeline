@@ -52,12 +52,12 @@ describe('package check before a fresh installation (133 applications, Office, o
 
   it('the current application engine with download-first and active-work runtime accounting', () => {
     const engine = text(find('ApplicationEngine.ps1')!);
-    expect(engine).toContain("$script:EngineVersion = '1.9.0'");
+    expect(engine).toContain("$script:EngineVersion = '1.10.0'");
     expect(engine).toMatch(/function Copy-WdaToWinGetStage/);
     expect(engine).toMatch(/function Test-WdaDeadline/);
     expect(engine).not.toMatch(/function Invoke-WdaLocalInstaller/);
     const cfg = JSON.parse(text(find('applications-config.json')!)) as Loose;
-    expect(cfg.engineVersion).toBe('1.9.0');
+    expect(cfg.engineVersion).toBe('1.10.0');
     expect(cfg.downloadFirst).toMatchObject({ enabled: true, prefetchDuringUpdates: true, installFromCache: true });
     expect(cfg.maxRuntimeHours).toBe(8);
   });
@@ -75,7 +75,7 @@ describe('package check before a fresh installation (133 applications, Office, o
   it('Windows Update keeps optional, preview, driver and Microsoft Update updates; feature updates stay excluded', () => {
     const wu = JSON.parse(text(entries.find((e) => /windows-update\/config\.json$/i.test(e.path)) ?? find('Updates/config.json')!)) as Loose;
     expect(wu).toMatchObject({ optionalUpdates: 'install', previewUpdates: true, drivers: 'include', microsoftUpdate: true, featureUpdates: 'skip' });
-    expect(text(find('WindowsUpdateEngine.ps1')!)).toContain("$script:EngineVersion = '2.2.0'");
+    expect(text(find('WindowsUpdateEngine.ps1')!)).toContain("$script:EngineVersion = '2.3.0'");
   });
 
   it('the Office selection is preserved', () => {

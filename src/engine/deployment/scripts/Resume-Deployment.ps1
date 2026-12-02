@@ -24,7 +24,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('', 'windowsUpdate', 'applications', 'drivers', 'office')]
+    [ValidateSet('', 'windowsUpdate', 'applications', 'drivers', 'office', 'security')]
     [string] $RestartStage = '',
     [switch] $Status
 )

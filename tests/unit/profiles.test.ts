@@ -31,7 +31,7 @@ describe('owner-default profile', () => {
     expect(Object.entries(p.start.folders).filter(([, v]) => v).map(([k]) => k).sort()).toEqual(['Downloads', 'PersonalFolder', 'Pictures', 'Settings']);
     // 2026-11-30: recently opened files and "Recently added" are hidden; Insider enrollment is not configured.
     // 2026-12-02 (schema 14): Edge and Settings pinned once, All apps as List, recent activity off everywhere.
-    expect(p.start).toMatchObject({ pinsMode: 'minimal', hideRecommendations: true, hideRecentFiles: true, hideRecentlyAddedApps: true, hideMostUsedApps: true, hideRecommendedSection: false, allAppsView: 'list' });
+    expect(p.start).toMatchObject({ pinsMode: 'essentials', hideRecommendations: true, hideRecentFiles: true, hideRecentlyAddedApps: true, hideMostUsedApps: true, hideRecommendedSection: false, allAppsView: 'list' });
     expect(p.privacy).toMatchObject({ disableSearchHistory: true, disableActivityHistory: true });
     expect(p.virtualization).toEqual({ disableCoreIsolation: false, vboxGuestAdditions: false, vmwareTools: false, virtioGuestTools: false, parallelsTools: false });
     // Schema 14 (OOBE fix): the network page is skipped unless someone chooses to connect there.

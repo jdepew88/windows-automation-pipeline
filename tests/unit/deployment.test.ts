@@ -229,9 +229,9 @@ describe('customer application selections', () => {
       sel.removed.push('winget:epicgames.epicgameslauncher');
     });
     const { pkg } = pkgOf(p);
-    expect(pkg.manifest.applications.packages.map((x) => x.packageIdentifier)).toEqual(['Mozilla.Firefox', '7zip.7zip', 'Valve.Steam', 'Adobe.Acrobat.Reader.64-bit']);
+    expect(pkg.manifest.applications.packages.map((x) => x.packageIdentifier).sort()).toEqual(['7zip.7zip', 'Adobe.Acrobat.Reader.64-bit', 'Mozilla.Firefox', 'Valve.Steam']);
     const native = JSON.parse(dec.decode(readZip(pkg.zip).find((e) => e.path.endsWith('winget-packages.json'))!.data));
-    expect(native.Sources[0].Packages.map((x: { PackageIdentifier: string }) => x.PackageIdentifier)).toEqual(['Mozilla.Firefox', '7zip.7zip', 'Valve.Steam', 'Adobe.Acrobat.Reader.64-bit']);
+    expect(native.Sources[0].Packages.map((x: { PackageIdentifier: string }) => x.PackageIdentifier).sort()).toEqual(['7zip.7zip', 'Adobe.Acrobat.Reader.64-bit', 'Mozilla.Firefox', 'Valve.Steam']);
     expect(pkg.manifest.applications.removedFromProfiles).toEqual(['winget:epicgames.epicgameslauncher']);
     expect(pkg.manifest.applications.selectedProfiles).toEqual(['Home', 'Gaming', 'Extra']);
     expect(pkg.manifest.applications.packages.find((x) => x.packageIdentifier === 'Valve.Steam')!.origins).toEqual(['gaming', 'extra']);

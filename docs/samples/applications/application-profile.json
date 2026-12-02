@@ -25,37 +25,9 @@
           "scope": ""
         },
         {
-          "packageIdentifier": "VideoLAN.VLC",
-          "source": "winget",
-          "displayName": "VLC media player",
-          "version": "",
-          "scope": ""
-        },
-        {
           "packageIdentifier": "Notepad++.Notepad++",
           "source": "winget",
           "displayName": "Notepad++",
-          "version": "",
-          "scope": ""
-        },
-        {
-          "packageIdentifier": "Bitwarden.Bitwarden",
-          "source": "winget",
-          "displayName": "Bitwarden",
-          "version": "",
-          "scope": ""
-        },
-        {
-          "packageIdentifier": "SumatraPDF.SumatraPDF",
-          "source": "winget",
-          "displayName": "SumatraPDF",
-          "version": "",
-          "scope": ""
-        },
-        {
-          "packageIdentifier": "DuongDieuPhap.ImageGlass",
-          "source": "winget",
-          "displayName": "ImageGlass",
           "version": "",
           "scope": ""
         },
@@ -70,6 +42,27 @@
           "packageIdentifier": "Microsoft.VCRedist.2015+.x86",
           "source": "winget",
           "displayName": "Visual C++ Redistributable 2015-2026 (x86)",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "SumatraPDF.SumatraPDF",
+          "source": "winget",
+          "displayName": "SumatraPDF",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "9NKSQGP7F2NH",
+          "source": "msstore",
+          "displayName": "WhatsApp",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Bitwarden.Bitwarden",
+          "source": "winget",
+          "displayName": "Bitwarden",
           "version": "",
           "scope": ""
         },
@@ -95,9 +88,16 @@
           "scope": ""
         },
         {
-          "packageIdentifier": "9NKSQGP7F2NH",
-          "source": "msstore",
-          "displayName": "WhatsApp",
+          "packageIdentifier": "VideoLAN.VLC",
+          "source": "winget",
+          "displayName": "VLC media player",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "DuongDieuPhap.ImageGlass",
+          "source": "winget",
+          "displayName": "ImageGlass",
           "version": "",
           "scope": ""
         }

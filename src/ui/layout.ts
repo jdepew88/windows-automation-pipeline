@@ -85,6 +85,7 @@ export interface FieldGroup {
  */
 export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
   setup: [
+    { title: 'Windows system drive', description: 'The label of the drive Windows is installed on. Nothing is formatted or repartitioned.', paths: ['system.systemDriveLabel'] },
     { title: 'Edition & product key', paths: ['setup.editionMode', 'setup.editionId', 'setup.customProductKey', 'setup.bypassTpmCheck', 'setup.bypassCpuCheck', 'setup.bypassSecureBootCheck'] },
     {
       title: 'Language, region & time',
@@ -92,7 +93,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     },
     { title: 'Out-of-box experience (OOBE)', description: 'The local account (Account & computer name) does not depend on the network; this lets setup continue without one.', paths: ['setup.bypassNetworkCheck'] },
     { title: 'Disk & hardware', paths: ['setup.diskMode', 'setup.processorArchitectures'] },
-    { title: 'Setup behaviour', paths: ['setup.useConfigurationSet', 'setup.useNarrator', 'setup.hidePowerShellWindows', 'setup.keepSensitiveFiles'] },
+    { title: 'Setup behaviour', paths: ['setup.useConfigurationSet', 'setup.useNarrator', 'setup.hidePowerShellWindows', 'setup.showSetupStatus', 'setup.keepSensitiveFiles'] },
   ],
   accounts: [
     {
@@ -204,7 +205,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     {
       title: 'Microsoft Office',
       description: 'Optional, volume licensed. Installed after the applications and verified; it is never part of an application profile.',
-      paths: ['office.product', 'office.removeMsiOffice'],
+      paths: ['office.product', 'office.removeMsiOffice', 'office.excludeOneNote'],
     },
     {
       title: 'Activation',
@@ -268,7 +269,16 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     { title: 'Hardware & input', paths: ['system.disableWpbt', 'system.preventDeviceApps', 'system.disablePointerPrecision'] },
     { title: 'Microsoft Edge', paths: ['system.hideEdgeFirstRun', 'system.disableEdgeStartupBoost', 'system.makeEdgeUninstallable'] },
     { title: 'Sounds & error reporting', paths: ['system.disableErrorReporting', 'system.turnOffSystemSounds'] },
-    { title: 'Printers', description: 'Virtual printers only: physical and network printers are never touched. Done at the end of the deployment and verified.', paths: ['system.removePrintToPdf', 'system.removeOneNotePrinter'] },
+    {
+      title: 'Printers & peripherals',
+      description: 'Virtual printers and optional printing components only: physical, shared and network printers, the Print Spooler and the core printing feature are never touched. Done at the end of the deployment (after Office and the applications) and verified.',
+      paths: ['system.removePrintToPdf', 'system.removeXpsWriter', 'system.removeOneNotePrinter', 'system.printFeatures.internetPrinting', 'system.printFeatures.lpdService', 'system.printFeatures.lprPortMonitor', 'system.printFeatures.faxAndScan'],
+    },
+    {
+      title: 'Windows optional features',
+      description: 'Turned on or off with Windows servicing (nothing is deleted) and verified; a feature this Windows build does not have is reported, not treated as a failure.',
+      paths: ['system.optionalFeatures.virtualMachinePlatform', 'system.optionalFeatures.windowsSubsystemForLinux', 'system.optionalFeatures.remoteDifferentialCompression', 'system.optionalFeatures.smbDirect', 'system.optionalFeatures.workFoldersClient'],
+    },
   ],
   explorer: [
     { title: 'Files & folders', paths: ['explorer.showFileExtensions', 'explorer.hiddenFiles', 'explorer.launchToThisPC'] },

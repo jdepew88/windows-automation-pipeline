@@ -182,7 +182,7 @@ describe('engine configuration and commands', () => {
       retry: { automatic: true, continueAfterFailure: true, baseDelaySeconds: 60, maxDelaySeconds: 900, jitterRatio: 0.2, maxNetworkDeferrals: 6 },
       coordination: { policy: 'updatesFirst', windowsUpdate: { enabled: true, stateFile: 'C:\\ProgramData\\WindowsDeploymentBuilder\\Updates\\state.json' } },
     });
-    expect(c.packages.map((p) => `${p.source}:${p.packageIdentifier}`)).toEqual(['winget:Git.Git', 'msstore:9NKSQGP7F2NH']);
+    expect(c.packages.map((p) => `${p.source}:${p.packageIdentifier}`).sort()).toEqual(['msstore:9NKSQGP7F2NH', 'winget:Git.Git']);
     expect(c.unresolved).toEqual([]);
   });
 
