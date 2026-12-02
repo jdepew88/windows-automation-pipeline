@@ -75,7 +75,7 @@ $script:WdhArgs = @{ Mode = $Mode; Trigger = $Trigger; ScanUpdates = [bool] $Sca
 if (-not (Get-Command Read-WddManifest -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot '..\common\DeploymentCommon.ps1') }
 Set-StrictMode -Version 2.0
 
-$script:WdhVersion = '1.3.0'
+$script:WdhVersion = '1.4.0'
 $script:WdhScriptRoot = $PSScriptRoot
 $script:WdhStates = @('Ready', 'ReadyWithWarnings', 'NeedsAttention', 'Incomplete', 'Unverifiable', 'Failed')
 $script:WdhExitCodes = @{ Ready = 0; ReadyWithWarnings = 10; NeedsAttention = 20; Incomplete = 30; Unverifiable = 50; Failed = 60 }
@@ -507,6 +507,49 @@ function Get-WdhVolume {
         if ($LASTEXITCODE -eq 0) { $dirty = ($out -match 'is\s+dirty' -and $out -notmatch 'NOT\s+dirty') }
     } catch { }
     @{ fileSystem = [string] $v.FileSystem; health = [string] $v.HealthStatus; operational = [string] $v.OperationalStatus; size = [double] $v.Size; free = [double] $v.SizeRemaining; dirty = $dirty }
+}
+
+<#
+    Health engine 1.4.0 (read-only): optional features, capabilities, print queue names and the
+    system drive. They refuse to run with WDB_NO_SYSTEM_CHANGES set (tests replace them).
+    Feature state: Enabled | Disabled | EnablePending | DisablePending | DisabledWithPayloadRemoved | NotPresent.
+#>
+function Get-WdhOptionalFeatureState {
+    param([string] $Name)
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Reading optional features refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    try { $f = Get-WindowsOptionalFeature -Online -FeatureName $Name -ErrorAction Stop }
+    catch { if ([string] $_.Exception.Message -match '(?i)feature name .* unknown|not found|0x800f080c') { return 'NotPresent' }; throw }
+    if (-not $f) { return 'NotPresent' }
+    return [string] @($f)[0].State
+}
+
+<# Windows capability state: Installed | NotPresent | InstallPending | UninstallPending | Staged ... ('NotPresent' when unknown on this build). #>
+function Get-WdhCapabilityState {
+    param([string] $Name)
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Reading Windows capabilities refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    $c = @(Get-WindowsCapability -Online -Name $Name -ErrorAction Stop)
+    if (-not $c.Count -or -not $c[0]) { return 'NotPresent' }
+    return [string] $c[0].State
+}
+
+function Get-WdhPrinterNames {
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Reading printers refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    $list = @(Get-Printer -ErrorAction Stop | ForEach-Object { [string] $_.Name })
+    return , $list
+}
+
+<# The installed Windows system volume ($env:SystemDrive, not the setup environment's C:) and the media type of its disk. #>
+function Get-WdhSystemDrive {
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Reading the system drive refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    $letter = $env:SystemDrive.TrimEnd(':')
+    $v = Get-Volume -DriveLetter $letter -ErrorAction Stop
+    $media = ''; $bus = ''
+    try {
+        $disk = Get-Partition -DriveLetter $letter -ErrorAction Stop | Get-Disk -ErrorAction Stop | Select-Object -First 1
+        $pd = @(Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string] $_.DeviceId -eq [string] $disk.Number }) | Select-Object -First 1
+        if ($pd) { $media = [string] $pd.MediaType; $bus = [string] $pd.BusType }
+    } catch { }
+    @{ letter = $letter; label = [string] $v.FileSystemLabel; mediaType = $media; busType = $bus }
 }
 
 <# Physical disk health as Windows reports it (no serial numbers). #>
@@ -1583,6 +1626,14 @@ function Test-WdhApplications {
         $v = @($verdict.Status, $verdict.Result, $verdict.Observed, $verdict.Next)
         $sev = $verdict.Severity; $recovery = $verdict.Recovery
         $status = $v[0]
+        # Health engine 1.4.0: what the deployment recorded (history, never rewritten) beside what is true now.
+        $atDeployment = $(if (-not $e) { 'NoRecord' } elseif ($outcome -in 'InstallerSucceededVerificationPending', 'InstallerSucceededVerificationFailed' -or ($eng -in 'Succeeded', 'AlreadyInstalled' -and $det -eq 'Unconfirmed')) { 'InstalledUnverified' }
+                          elseif ($outcome) { $outcome } elseif ($eng) { $eng } else { 'NoRecord' })
+        $resolved = $atDeployment -eq 'InstalledUnverified' -and $status -eq 'Pass'
+        if ($resolved) {
+            $v[2] = "$($v[2]). Resolved since the deployment: at the deployment its installation could not be verified$(if ($det -eq 'Unconfirmed') { ' (WinGet could not confirm it)' }); it is verified now."
+            $C.Resolved.Add([ordered]@{ key = $key; name = $name; atDeployment = $atDeployment; now = 'InstalledAndVerified'; evidence = (Format-WdhEvidence $hit.evidence); findingId = $fid })
+        }
         if ($status -eq 'Fail' -and -not $required) { $sev = 'Warning' }
         Add-WdhFinding $C $fid 'applications' $name $status $sev $(if ([string] $it['kind'] -eq 'manual') { 'Installed (manual follow-up)' } elseif ($it['version']) { "Installed, version $($it['version'])" } else { 'Installed' }) $v[2] $method $evidence $v[3] -Required ($required -and [string] $it['kind'] -ne 'manual') -AutomaticRecovery ($status -eq 'Pending') -TechnicianRequired ($status -in 'Fail', 'Warning', 'Deferred') -RecoveryAction $(if ($status -eq 'Fail' -or $v[1] -eq 'NotAttemptedRuntimeLimit') { $recovery } else { '' }) | Out-Null
         $note = $(if ($hit.found) { "Evidence found now: $(Format-WdhEvidence $hit.evidence)" }
@@ -1593,9 +1644,13 @@ function Test-WdhApplications {
         # Deselected for this deployment: listed as NotSelected (as before 1.1.0), never counted as missing.
         $C.Apps.Add([ordered]@{ key = $key; name = $name; source = [string] $it['source']; packageIdentifier = [string] $it['packageIdentifier']; method = [string] $it['method']; kind = [string] $it['kind']; required = $required
                                 scope = $scope; engineStatus = $eng; lifecycle = $life; attempts = $attempts; detection = $det; independent = $indep; foundIn = $(if ($hit.found) { [string] $hit.scope } else { '' }); version = [string] $hit.version; result = $v[1]
-                                verification = $verdict.Verification; findingId = $fid
+                                verification = $verdict.Verification; findingId = $fid; atDeployment = $atDeployment; resolvedSinceDeployment = $resolved
                                 evidence = @($hit.evidence); engineEvidence = @($engEvidence); outcome = $outcome; engineVerification = $engVer; failureClass = [string] (Get-WdhKey $e 'failureClass' ''); verificationNote = $note })
         if ($v[1] -in 'ManualInstallationRequired', 'UnattendedUnsupported') { $C.Manual.Add([ordered]@{ id = $fid; text = "$name`: $($v[3])"; url = [string] $it['url'] }) }
+    }
+    if ($C.Resolved.Count) {
+        $names = @($C.Resolved.ToArray() | ForEach-Object { [string] $_['name'] })
+        Add-WdhFinding $C 'apps.resolvedSinceDeployment' 'applications' 'Resolved since the deployment' 'Info' 'Informational' 'Warnings of the deployment that no longer apply' "$($names.Count) application(s) the deployment could not verify are verified now: $($names -join ', '). The deployment report keeps its original result; this report shows the current state." 'Evidence now compared with the application engine''s result' 'Applications\result.json, state.json' -Required $false -TechnicianRequired $false | Out-Null
     }
     if ($res.Data -and $res.Data['bootstrap'] -is [hashtable] -and [string] $res.Data['bootstrap']['status'] -in 'Failed', 'Unsupported', 'NeedsRepair') {
         Add-WdhFinding $C 'apps.winget' 'applications' 'WinGet' 'Fail' 'Error' 'WinGet usable' "$($res.Data['bootstrap']['status']): $($res.Data['bootstrap']['message'])" 'Applications\result.json bootstrap' 'Applications\result.json' 'Update App Installer from the Microsoft Store, then "Deployment recovery" > Retry failed operations.' -RecoveryAction 'RetryFailed' | Out-Null
@@ -1919,6 +1974,38 @@ function Find-WdhPreviousDevice {
     return $null
 }
 
+<#
+    Health engine 1.4.0: what kind of problem a device reports, from evidence only (problem code,
+    hardware ID, name, class). A problem code alone rarely proves a missing driver:
+      missingDriver       code 28 (no driver installed)
+      enumerationFailure  a USB device that did not answer Windows (descriptor, address or reset
+                          failure; usually code 43): cable, hub, port or the device itself, never a driver
+      hardwareMalfunction the device reported a problem or could not start (10, 24, 41, 43)
+      firmware            disabled by the firmware, or resources the firmware assigned (29, 12)
+      unsupported         Windows blocked its driver as incompatible (48)
+      driverProblem       a driver is present but damaged, unsigned or failed to load
+      unknown             anything else, or an unrecognised device: investigate by its hardware ID
+    Guidance only: nothing is repaired, installed or reset automatically.
+#>
+$script:WdhEnumerationPattern = '(?i)USB\\(DEVICE_DESCRIPTOR_FAILURE|CONFIG_DESCRIPTOR_FAILURE|SET_ADDRESS_FAILURE|PORT_RESET_FAILURE|RESET_FAILURE)'
+$script:WdhEnumerationChecks = 'This is a failed USB enumeration (the device did not answer Windows correctly), usually a hardware, cable, hub or port problem, not a missing driver. Check, in this order: reconnect the device; try another USB port (preferably one directly on the computer); try another cable; remove any hub or try a powered hub; inspect the device and its connector; check whether the problem follows the device to another computer. No driver is recommended for this error.'
+function Get-WdhDeviceDiagnosis {
+    param($Device, [int] $Code, $Report)
+    $hwId = [string] $Device['hardwareId']; $name = [string] $Device['name']; $class = [string] $Device['class']
+    if ($hwId -match $script:WdhEnumerationPattern -or $name -match '(?i)(Device Descriptor Request Failed|Port Reset Failed|Set Address Failed)') {
+        return @{ kind = 'enumerationFailure'; label = 'Failed USB device enumeration (hardware, cable, hub or port)'; next = $script:WdhEnumerationChecks; recovery = '' }
+    }
+    if ($Code -eq 28) { return @{ kind = 'missingDriver'; label = 'Missing driver'; next = 'Install a driver: Windows Update, the manufacturer''s support page, or "Deployment recovery" > Add driver packages.'; recovery = 'AddDrivers' } }
+    if ($Report -and [string] $Report['state'] -eq 'HardwareIssue') { return @{ kind = 'hardwareMalfunction'; label = 'Possible hardware or firmware problem'; next = 'Check the hardware (seating, cables, firmware settings) before replacing drivers.'; recovery = '' } }
+    if ($Code -in 29, 12) { return @{ kind = 'firmware'; label = 'Possible hardware or firmware problem (firmware setting or resources)'; next = 'Check the device''s setting in the UEFI/BIOS setup (enabled, resources). Windows Deployment Builder never changes firmware settings or installs firmware.'; recovery = '' } }
+    if ($Code -eq 48) { return @{ kind = 'unsupported'; label = 'Unsupported: Windows blocked the driver as incompatible'; next = 'Look for a driver from the manufacturer that supports this Windows version; a blocked driver must not be forced.'; recovery = '' } }
+    if ($Code -in 24, 41, 43) { return @{ kind = 'hardwareMalfunction'; label = 'Possible hardware or firmware problem'; next = 'Check the hardware (seating, cables, firmware settings) before replacing drivers.'; recovery = '' } }
+    if ($Code -in 1, 3, 18, 19, 31, 32, 37, 39, 40, 52) { return @{ kind = 'driverProblem'; label = 'Not working (driver problem)'; next = 'Open Device Manager for details; reinstall or update the driver from Windows Update or the manufacturer.'; recovery = '' } }
+    $unknownDevice = (-not $class -or $class -eq 'Unknown' -or -not $name -or $name -match '(?i)^unknown')
+    if ($Code -eq 10 -and -not $unknownDevice) { return @{ kind = 'hardwareMalfunction'; label = 'Not working'; next = 'Open Device Manager for details; reinstall the driver or check the hardware.'; recovery = '' } }
+    return @{ kind = 'unknown'; label = $(if ($unknownDevice) { 'Unknown device requiring investigation' } else { 'Not working' }); next = 'Open Device Manager for details and identify the device by its hardware ID before changing anything.'; recovery = '' }
+}
+
 function Get-WdhDeviceSeverity { param([string] $Class) if ($Class -in 'Display', 'Net', 'SCSIAdapter', 'HDC', 'DiskDrive', 'System') { 'Error' } else { 'Warning' } }
 
 function Test-WdhDrivers {
@@ -1980,12 +2067,15 @@ function Test-WdhDrivers {
         $sev = Get-WdhDeviceSeverity $dev.class
         if ($code -eq 22) { Add-WdhFinding $C $id 'drivers' $dev.name 'Info' 'Informational' 'Working, or disabled on purpose' "Disabled (code 22). A disabled device is not treated as broken." 'Plug and Play problem code' 'Win32_PnPEntity' 'Enable it in Device Manager only if it should be in use.' -Required $false | Out-Null; continue }
         if ($code -eq 14 -or ($rep -and [string] $rep['state'] -eq 'RestartPending')) { Add-WdhFinding $C $id 'drivers' $dev.name 'Pending' $sev 'Working driver' "Waiting for a restart (code ${code}: $what)$pText; $hwText"'Plug and Play problem code' 'Win32_PnPEntity' 'Restart the computer.' -AutomaticRecovery $true -TechnicianRequired $false | Out-Null; continue }
-        $hw = ($rep -and [string] $rep['state'] -eq 'HardwareIssue') -or (-not $rep -and $code -in $script:WdhHardwareCodes -and $code -ne 10)
+        $diag = Get-WdhDeviceDiagnosis $dev $code $rep
         $wasOk = $rep -and [string] $rep['state'] -in 'Healthy', 'BasicDriver'
-        $obs = "$(if ($code -eq 28) { 'Missing driver' } elseif ($hw) { 'Possible hardware or firmware problem' } else { 'Not working' }) (code ${code}: $what)$(if ($wasOk) { '; it was working when the driver stage finished' })$(if ($rep -and [string] $rep['result'] -eq 'Succeeded') { '; a driver was installed for it, but the device still reports a problem' })$pText; $hwText"
-        $next = $(if ($rep -and $rep['manualAction'] -is [hashtable] -and $rep['manualAction']['text']) { [string] $rep['manualAction']['text'] } elseif ($code -eq 28) { 'Install a driver: Windows Update, the manufacturer''s support page, or "Deployment recovery" > Add driver packages.' } elseif ($hw) { 'Check the hardware (seating, cables, firmware settings) before replacing drivers.' } else { 'Open Device Manager for details; reinstall the driver or check the hardware.' })
-        $C.Manual.Add([ordered]@{ id = $id; text = "$($dev.name): $next"; url = $(if ($rep -and $rep['manualAction'] -is [hashtable]) { [string] $rep['manualAction']['url'] } else { '' }) })
-        Add-WdhFinding $C $id 'drivers' $dev.name 'Fail' $sev 'Working driver' $obs 'Plug and Play problem code (Win32_PnPEntity.ConfigManagerErrorCode), compared with drivers.json' 'Win32_PnPEntity, reports\drivers.json' $next -RecoveryAction $(if ($code -eq 28) { 'AddDrivers' } else { '' }) | Out-Null
+        $obs = "$($diag.label) (code ${code}: $what)$(if ($wasOk) { '; it was working when the driver stage finished' })$(if ($rep -and [string] $rep['result'] -eq 'Succeeded') { '; a driver was installed for it, but the device still reports a problem' })$pText; $hwText"
+        # An enumeration failure never gets a driver action, not even one the driver stage suggested.
+        $useRep = $diag.kind -ne 'enumerationFailure' -and $rep -and $rep['manualAction'] -is [hashtable]
+        $next = $(if ($useRep -and $rep['manualAction']['text']) { [string] $rep['manualAction']['text'] } else { $diag.next })
+        $C.DeviceDiagnoses.Add([ordered]@{ findingId = $id; name = [string] $dev.name; hardwareId = [string] $dev.hardwareId; problemCode = $code; kind = $diag.kind; guidance = $next })
+        $C.Manual.Add([ordered]@{ id = $id; text = "$($dev.name): $next"; url = $(if ($useRep) { [string] $rep['manualAction']['url'] } else { '' }) })
+        Add-WdhFinding $C $id 'drivers' $dev.name 'Fail' $sev $(if ($diag.kind -eq 'enumerationFailure') { 'A working USB device' } else { 'Working driver' }) $obs 'Plug and Play problem code (Win32_PnPEntity.ConfigManagerErrorCode) and hardware ID, compared with drivers.json' 'Win32_PnPEntity, reports\drivers.json' $next -RecoveryAction $diag.recovery | Out-Null
     }
     foreach ($p in @($prev | Where-Object { $_ -and -not $matched.ContainsKey($_.key) })) {
         $pid2 = "drivers.previous.$(Get-WdhShortHash $p.key)"
@@ -2078,7 +2168,7 @@ function Test-WdhManufacturerSoftware {
     $xtu = @($cpuList | Where-Object { [string] $_.name -match '(?i)\bIntel\b' -and [string] $_.name -match '(?i)\b(i[3579]-\d{4,5}|Ultra \d \d{3})(K|KF|KS)\b' }) | Select-Object -First 1
     if ($xtu -and $kind.kind -eq 'desktop') {
         $recs += , @{ id = 'intelXtu'; utility = 'Intel Extreme Tuning Utility (XTU)'; vendor = 'Intel'; pattern = '^Intel.*Extreme Tuning Utility'; url = 'https://www.intel.com/content/www/us/en/download/17881/intel-extreme-tuning-utility-intel-xtu.html'; detected = "$($xtu.name); $($kind.text)"
-                      compatibility = "Unlocked Intel desktop processor ($($xtu.name)) in a $($kind.text): Intel XTU is an optional monitoring and tuning tool (also in the application catalog, opt-in)."
+                      compatibility = "Unlocked Intel desktop processor ($($xtu.name)) in a $($kind.text): Intel XTU is an optional monitoring and tuning tool (also in the application catalog, opt-in). Intel supports it only on unlocked processors with an overclocking-capable chipset (for example Z-series); the chipset is not checked here."
                       signIn = 'No account is required.'; notes = 'Windows Deployment Builder never applies tuning, overclocking, undervolting, voltage, BIOS or profile changes; any tuning is the owner''s own decision.' ; autoReason = 'Opt-in only: available as Intel.IntelExtremeTuningUtility in the application catalog, never installed because of the hardware' }
     }
     if (-not $amd -and @($cpuList | Where-Object { [string] $_.name -match '(?i)\bAMD\b' -or [string] $_.manufacturer -match '(?i)AMD' }).Count) { $notes += 'AMD Software: Adrenalin Edition is not recommended: no Radeon graphics (an AMD processor alone does not need it)' }
@@ -2087,12 +2177,17 @@ function Test-WdhManufacturerSoftware {
         $hit = @(@(ConvertTo-WdhList $entries) | Where-Object { [string] $_.displayName -match $r.pattern }) | Select-Object -First 1
         $installed = $(if ($uninstallFailed) { $null } else { [bool] $hit })
         $fid = "vendor.$($r.id)"
-        $manual = $(if ($installed) { 'Already installed; nothing to do.' } else { "Optional: if the customer wants it, download it from $($r.url) and install it with them." })
+        # Health engine 1.4.0: how it would be installed. Only Intel XTU is in the application catalog (opt-in);
+        # the others are a manual download from the vendor's official page. Never automatic; no BIOS or firmware updates.
+        $optIn = $r.ContainsKey('autoReason')
+        $manual = $(if ($installed) { 'Already installed; nothing to do.' }
+                    elseif ($optIn) { "Optional: if the customer wants it, select it in the application catalog (opt-in) or download it from the official page $($r.url)." }
+                    else { "Optional: if the customer wants it, download it from the official vendor page $($r.url) and install it with them (manual installation; there is no unattended package)." })
         $obs = "Detected: $($r.detected). $($r.compatibility) Installed: $(if ($null -eq $installed) { 'could not be read' } elseif ($installed) { "yes ($($hit.displayName)$(if ($hit.displayVersion) { " $($hit.displayVersion)" }))" } else { 'no' }). Automatic installation: no ($(if ($r.ContainsKey('autoReason')) { $r.autoReason } else { $script:WdhNoAutoInstall })). $($r.signIn) $($r.notes)"
         Add-WdhFinding $C $fid 'hardwareSoftware' "$($r.utility) (optional)" 'Info' 'Informational' 'Optional manufacturer utility (recommendation only)' $obs $method $r.url $(if ($installed) { '' } else { $manual }) -Required $false -TechnicianRequired $false | Out-Null
         $items += , [ordered]@{ id = $r.id; utility = $r.utility; vendor = $r.vendor; recommended = $true; detectedHardware = $r.detected; compatibility = $r.compatibility; installed = $installed
                                 installedVersion = $(if ($hit) { [string] $hit.displayVersion } else { '' }); automaticInstall = $false; automaticInstallReason = $(if ($r.ContainsKey('autoReason')) { $r.autoReason } else { $script:WdhNoAutoInstall }); manualAction = $manual; url = $r.url
-                                signIn = $r.signIn; notes = $r.notes; findingId = $fid; checkedUtc = $now }
+                                signIn = $r.signIn; notes = $r.notes; findingId = $fid; checkedUtc = $now; installation = $(if ($optIn) { 'optInCatalog' } else { 'manualVendorDownload' }) }
     }
     foreach ($i in $items) { $C.HardwareSoftware.Add($i) }
     $hwText = "Graphics: $(if ($null -eq $gpus) { 'could not be read' } elseif ($gpuList.Count) { ($gpuList | ForEach-Object { $_.name }) -join ', ' } else { 'none reported' }); processor: $(if ($null -eq $cpus) { 'could not be read' } elseif ($cpuList.Count) { ($cpuList | ForEach-Object { $_.name }) -join ', ' } else { 'none reported' }); $($kind.text)"
@@ -2240,6 +2335,76 @@ function Test-WdhCustomizations {
         $where = "$(if ([string] $a['scope'] -eq 'user') { "HKU\<$($C.DeploymentUser)>" } else { 'HKLM' })\$($reg['path'])\$($reg['name'])"
         Add-WdhFinding $C "custom.$($a['id'])" 'customizations' ([string] $a['label']) $res 'Warning' "$($reg['name']) = $exp" $obs "Registry $where$(if ([string] $a['effect'] -ne 'immediate') { " (takes effect after $(if ([string] $a['effect'] -eq 'signIn') { 'the next sign-in' } else { 'a restart' }))" })" 'Registry' $(if ($res -eq 'Warning') { "Set it again if still wanted: $($a['reversible'])." } elseif ($res -eq 'Deferred') { "Sign in as $($C.DeploymentUser) and verify again." } else { '' }) -Required $false | Out-Null
         $C.Custom.Add([ordered]@{ id = [string] $a['id']; label = [string] $a['label']; scope = [string] $a['scope']; expected = $exp; observed = $obs; result = $res; effect = [string] $a['effect']; reversible = [string] $a['reversible'] })
+    }
+}
+
+<#
+    Health engine 1.4.0 (read-only): what the deployment manifest's experience block asked for, checked
+    on the computer now. Never required for delivery: a feature this Windows build does not have is
+    information, a change Windows completes at the next restart is a warning ("restart needed"), and
+    anything else that differs is a warning with the way to do it by hand.
+      removeXpsWriter     Printing-XPSServices-Features off (or absent) and no XPS Document Writer queue
+      features[]          { key, featureName, capabilityName?, label, action enable|disable, group }
+      systemDriveLabel    the label of the installed system volume
+#>
+function Test-WdhWindowsExperience {
+    param($C)
+    $x = $(if ($C.Manifest -is [System.Collections.IDictionary] -and $C.Manifest.Contains('experience') -and $C.Manifest['experience'] -is [System.Collections.IDictionary]) { $C.Manifest['experience'] } else { $null })
+    if (-not $x) { return }
+    $off = @('Disabled', 'DisabledWithPayloadRemoved', 'NotPresent')
+    if ($x.Contains('removeXpsWriter') -and $x['removeXpsWriter']) {
+        $state = Invoke-WdhProbe $C 'feature:Printing-XPSServices-Features' { Get-WdhOptionalFeatureState 'Printing-XPSServices-Features' }
+        # Wrapped: an empty printer list (no printers at all) must read as "absent", not "could not be read".
+        $probe = Invoke-WdhProbe $C 'printers' { @{ names = @(Get-WdhPrinterNames) } }
+        $queues = $null
+        if ($probe -is [System.Collections.IDictionary]) { $queues = @($probe['names']) }   # never $(...): it turns an empty list into $null
+        $queue = $(if ($null -ne $queues) { @(@($queues) | Where-Object { [string] $_ -eq 'Microsoft XPS Document Writer' }).Count -gt 0 } else { $null })
+        $obs = "Optional feature: $(if ($null -eq $state) { 'could not be read' } else { $state }); print queue 'Microsoft XPS Document Writer': $(if ($null -eq $queue) { 'could not be read' } elseif ($queue) { 'present' } else { 'absent' })"
+        $res = $(if ($null -eq $state -or $null -eq $queue) { 'Unverifiable' } elseif ($state -eq 'DisablePending') { 'Warning' } elseif ($state -in $off -and -not $queue) { 'Pass' } else { 'Warning' })
+        $next = $(if ($res -eq 'Warning' -and $state -eq 'DisablePending') { 'Restart needed: Windows completes the change at the next restart.' } elseif ($res -ne 'Pass') { 'Turn off "Microsoft XPS Document Writer" in Windows Features (optionalfeatures.exe), or remove the printer in Settings > Bluetooth & devices > Printers & scanners.' } else { '' })
+        if ($state -eq 'DisablePending') { $obs += ' (restart needed)' }
+        Add-WdhFinding $C 'experience.xpsWriter' 'customizations' 'Microsoft XPS Document Writer removed' $res 'Warning' 'Feature off and no XPS Document Writer queue' $obs 'Get-WindowsOptionalFeature Printing-XPSServices-Features; Get-Printer' 'Windows optional features, print queues' $next -Required $false -TechnicianRequired ($res -ne 'Pass') | Out-Null
+        $C.WindowsFeatures.Add([ordered]@{ key = 'xpsWriter'; featureName = 'Printing-XPSServices-Features'; label = 'Microsoft XPS Document Writer'; group = 'printing'; action = 'disable'; state = $state; queuePresent = $queue; result = $res })
+    }
+    foreach ($f in @(ConvertTo-WdhList $x['features'])) {
+        if ($f -isnot [System.Collections.IDictionary]) { continue }
+        $name = [string] $f['featureName']; $label = $(if ($f['label']) { [string] $f['label'] } else { $name }); $action = [string] $f['action']; $key = [string] $f['key']
+        if ($action -notin 'enable', 'disable' -or -not $name) { continue }
+        $featName = $name  # not $name: Invoke-WdhProbe has a $Name parameter, which the block would see (dynamic scope)
+        $state = Invoke-WdhProbe $C "feature:$name" { Get-WdhOptionalFeatureState $featName }
+        $via = "optional feature $name"
+        if ($state -eq 'NotPresent' -and $f['capabilityName']) {
+            $cap = [string] $f['capabilityName']; $capName = $cap
+            $cs = Invoke-WdhProbe $C "capability:$cap" { Get-WdhCapabilityState $capName }
+            if ($null -ne $cs -and $cs -ne 'NotPresent') { $state = $(switch ($cs) { 'Installed' { 'Enabled' } 'InstallPending' { 'EnablePending' } 'UninstallPending' { 'DisablePending' } default { 'Disabled' } }); $via = "Windows capability $cap ($cs)" }
+            elseif ($null -ne $cs -and $action -eq 'disable') { $state = 'Disabled'; $via = "Windows capability $cap (not installed)" }
+        }
+        $want = $(if ($action -eq 'enable') { 'Enabled' } else { 'Disabled' })
+        $res = $(if ($null -eq $state) { 'Unverifiable' }
+                 elseif ($state -eq 'NotPresent') { 'Info' }
+                 elseif ($state -in 'EnablePending', 'DisablePending') { 'Warning' }
+                 elseif (($action -eq 'enable' -and $state -eq 'Enabled') -or ($action -eq 'disable' -and $state -in $off)) { 'Pass' }
+                 else { 'Warning' })
+        $obs = $(if ($null -eq $state) { 'The feature state could not be read' } elseif ($state -eq 'NotPresent') { 'Not part of this Windows build; nothing to change' } else { "$state ($via)$(if ($state -in 'EnablePending', 'DisablePending') { '; restart needed' })" })
+        $next = $(if ($state -in 'EnablePending', 'DisablePending') { 'Restart needed: Windows completes the change at the next restart.' } elseif ($res -eq 'Warning') { "$(if ($action -eq 'enable') { 'Turn on' } else { 'Turn off' }) ""$label"" in Windows Features (optionalfeatures.exe) if still wanted." } elseif ($res -eq 'Unverifiable') { 'Run the check again as administrator.' } else { '' })
+        $fid = "experience.feature.$($key -replace '[^A-Za-z0-9_-]', '-')"
+        Add-WdhFinding $C $fid 'customizations' "$label $(if ($action -eq 'enable') { 'turned on' } else { 'turned off' })" $res $(if ($res -eq 'Info') { 'Informational' } else { 'Warning' }) $want $obs "Get-WindowsOptionalFeature $name$(if ($f['capabilityName']) { " (else Get-WindowsCapability $($f['capabilityName']))" })" 'Windows optional features' $next -Required $false -TechnicianRequired ($res -in 'Warning', 'Unverifiable') | Out-Null
+        $C.WindowsFeatures.Add([ordered]@{ key = $key; featureName = $name; capabilityName = [string] $f['capabilityName']; label = $label; group = [string] $f['group']; action = $action; state = $state; result = $res; restartNeeded = ($state -in 'EnablePending', 'DisablePending') })
+    }
+    if ($x.Contains('systemDriveLabel') -and [string] $x['systemDriveLabel']) {
+        $want = [string] $x['systemDriveLabel']
+        $d = Invoke-WdhProbe $C 'systemDrive' { Get-WdhSystemDrive }
+        if ($null -eq $d) {
+            Add-WdhFinding $C 'experience.systemDriveLabel' 'customizations' 'System drive label' 'Unverifiable' 'Warning' $want 'The system volume could not be read' 'Get-Volume (system drive)' 'Storage' 'Run the check again as administrator.' -Required $false | Out-Null
+        } else {
+            $label = [string] $d['label']
+            $res = $(if ($label -ceq $want) { 'Pass' } else { 'Warning' })
+            $media = [string] $d['mediaType']
+            $hint = $(if ($media -eq 'HDD' -and $want -match 'SSD') { " Note: the system disk reports media type HDD; 'Windows HD' may suit it better. Nothing was changed: the label is the owner's choice." } else { '' })
+            $obs = "Drive $($d['letter']): labelled '$label'$(if ($media) { "; disk media type $media$(if ($d['busType']) { " ($($d['busType']))" })" }).$hint"
+            Add-WdhFinding $C 'experience.systemDriveLabel' 'customizations' 'System drive label' $res 'Warning' "'$want'" $obs 'Get-Volume (FileSystemLabel of the installed system volume), Get-PhysicalDisk (media type)' 'Storage' $(if ($res -eq 'Warning') { "Rename the drive in File Explorer (This PC > $($d['letter']): > Rename) if '$want' is still wanted." } else { '' }) -Required $false -TechnicianRequired ($res -ne 'Pass') | Out-Null
+            $C.SystemDrive = [ordered]@{ letter = [string] $d['letter']; label = $label; expected = $want; mediaType = $media; busType = [string] $d['busType']; result = $res; suggestion = $(if ($hint) { 'Windows HD' } else { '' }) }
+        }
     }
 }
 
@@ -2516,6 +2681,9 @@ function New-WdhContext {
         DeviceComparison = New-Object System.Collections.Generic.List[object]; HardwareSoftware = New-Object System.Collections.Generic.List[object]
         # Engine 1.2.0 sections: Visual C++ runtimes, and the optional WinGet update listing (-CheckAppUpdates).
         Runtimes = $null; AppUpdates = $null; AppxReadable = $true
+        # Engine 1.4.0 sections: device diagnoses, applications resolved since the deployment, Windows features / printers / system drive.
+        DeviceDiagnoses = New-Object System.Collections.Generic.List[object]; Resolved = New-Object System.Collections.Generic.List[object]
+        WindowsFeatures = New-Object System.Collections.Generic.List[object]; SystemDrive = $null
     }
 }
 
@@ -2561,6 +2729,17 @@ function Format-WdhTextReport {
         foreach ($d in @($Report['deviceComparison'])) { if ($d) { $l.Add("  $($d['state']): $($d['name']) (was code $($d['previousProblemCode']), now $(if ($null -eq $d['currentProblemCode']) { 'not present' } else { "code $($d['currentProblemCode'])" })); $(@($d['hardwareIds']) | Select-Object -First 1)") } }
         $l.Add('  Zero device problems is a hardware-health result, not proof that every optional driver was installed.')
     }
+    if (@(ConvertTo-WdhList $Report['deviceDiagnoses']).Count) {
+        $l.Add('')
+        $l.Add('Device problems now, by kind (guidance only; nothing is repaired automatically)')
+        foreach ($d in @(ConvertTo-WdhList $Report['deviceDiagnoses'])) { $l.Add("  $($d['kind']): $($d['name']) (code $($d['problemCode']); $($d['hardwareId']))"); $l.Add("      $($d['guidance'])") }
+    }
+    if (@(ConvertTo-WdhList $Report['windowsFeatures']).Count -or $Report['systemDrive']) {
+        $l.Add('')
+        $l.Add('Windows features, virtual printers and the system drive')
+        foreach ($x in @(ConvertTo-WdhList $Report['windowsFeatures'])) { $l.Add("  [$($x['result'])] $($x['label']): wanted $($x['action']), now $(if ($null -eq $x['state']) { 'unreadable' } else { $x['state'] })$(if ($x['restartNeeded']) { ' (restart needed)' })") }
+        if ($Report['systemDrive']) { $s = $Report['systemDrive']; $l.Add("  [$($s['result'])] System drive $($s['letter']): label '$($s['label'])' (wanted '$($s['expected'])'); media $(if ($s['mediaType']) { $s['mediaType'] } else { 'unknown' })$(if ($s['suggestion']) { "; suggestion: '$($s['suggestion'])' (not applied)" })") }
+    }
     if ($Report['office']) {
         $x = $Report['office']
         $l.Add('')
@@ -2572,10 +2751,12 @@ function Format-WdhTextReport {
     if (-not @($Report['hardwareSoftware']).Count) { $l.Add('  None recommended for this hardware.') }
     foreach ($x in @($Report['hardwareSoftware'])) { if ($x) { $l.Add("  $($x['utility']): $($x['detectedHardware']); installed $(if ($null -eq $x['installed']) { 'unknown' } else { $x['installed'] }); $($x['url'])"); $l.Add("    $($x['compatibility']) $($x['signIn']) Automatic installation: no ($($x['automaticInstallReason']))") } }
     $l.Add('')
-    $l.Add("Applications ($(@($Report['applications']).Count))")
+    $l.Add("Applications ($(@($Report['applications']).Count)); 'Now' is this verification, 'At deployment' the deployment's own record (kept unchanged)")
+    $res = @(ConvertTo-WdhList $Report['resolvedSinceDeployment'])
+    if ($res.Count) { $l.Add("  Resolved since the deployment ($($res.Count)): $((@($res | ForEach-Object { $_['name'] })) -join ', ') - unverified at the deployment, verified now.") }
     foreach ($a in @($Report['applications'])) {
         if (-not $a) { continue }
-        $l.Add(('  {0,-36} {1,-38} engine: {2}{3}' -f $a['name'], $a['verification'], $(if ($a['engineStatus']) { $a['engineStatus'] } else { '-' }), $(if ($a['outcome']) { " ($($a['outcome']))" } else { '' })))
+        $l.Add(('  {0,-36} Now: {1,-38} At deployment: {2}{3}{4}' -f $a['name'], $a['verification'], $(if ($a['atDeployment']) { $a['atDeployment'] } elseif ($a['engineStatus']) { $a['engineStatus'] } else { '-' }), $(if ($a['outcome']) { " ($($a['outcome']))" } else { '' }), $(if ($a['resolvedSinceDeployment']) { ' [resolved since the deployment]' } else { '' })))
         foreach ($x in @(ConvertTo-WdhList $a['evidence'])) { $l.Add("      evidence: $($x['kind']) $($x['detail']) ($($x['where']))$(if ($x['version']) { " version $($x['version'])" })") }
         if (-not @(ConvertTo-WdhList $a['evidence']).Count -and $a['verificationNote'] -and $a['kind'] -ne 'manual') { $l.Add("      $($a['verificationNote'])") }
     }
@@ -2612,12 +2793,12 @@ function Invoke-WdhVerify {
     param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $Config, [string] $Trigger = 'Technician', [switch] $ScanUpdates, [switch] $CheckAppUpdates)
     $script:WdhNow = Get-WddNow
     $C = New-WdhContext $Manifest $Paths $Config -ScanUpdates:$ScanUpdates -CheckAppUpdates:$CheckAppUpdates
-    foreach ($t in 'Test-WdhDeployment', 'Test-WdhWindows', 'Test-WdhAccounts', 'Test-WdhUpdates', 'Test-WdhApplications', 'Test-WdhRuntimes', 'Test-WdhAppUpdates', 'Test-WdhOffice', 'Test-WdhRestoration', 'Test-WdhDrivers', 'Test-WdhManufacturerSoftware', 'Test-WdhSecurity', 'Test-WdhNetwork', 'Test-WdhStorage', 'Test-WdhCustomizations') {
+    foreach ($t in 'Test-WdhDeployment', 'Test-WdhWindows', 'Test-WdhAccounts', 'Test-WdhUpdates', 'Test-WdhApplications', 'Test-WdhRuntimes', 'Test-WdhAppUpdates', 'Test-WdhOffice', 'Test-WdhRestoration', 'Test-WdhDrivers', 'Test-WdhManufacturerSoftware', 'Test-WdhSecurity', 'Test-WdhNetwork', 'Test-WdhStorage', 'Test-WdhCustomizations', 'Test-WdhWindowsExperience') {
         try { & $t $C } catch {
-            $cat = @{ 'Test-WdhDeployment' = 'recovery'; 'Test-WdhWindows' = 'windows'; 'Test-WdhAccounts' = 'accounts'; 'Test-WdhUpdates' = 'updates'; 'Test-WdhApplications' = 'applications'; 'Test-WdhRuntimes' = 'applications'; 'Test-WdhAppUpdates' = 'applications'; 'Test-WdhOffice' = 'applications'; 'Test-WdhRestoration' = 'restoration'; 'Test-WdhDrivers' = 'drivers'; 'Test-WdhManufacturerSoftware' = 'hardwareSoftware'; 'Test-WdhSecurity' = 'security'; 'Test-WdhNetwork' = 'network'; 'Test-WdhStorage' = 'storage'; 'Test-WdhCustomizations' = 'customizations' }[$t]
-            $req = $t -notin 'Test-WdhManufacturerSoftware', 'Test-WdhRuntimes', 'Test-WdhAppUpdates'
+            $cat = @{ 'Test-WdhDeployment' = 'recovery'; 'Test-WdhWindows' = 'windows'; 'Test-WdhAccounts' = 'accounts'; 'Test-WdhUpdates' = 'updates'; 'Test-WdhApplications' = 'applications'; 'Test-WdhRuntimes' = 'applications'; 'Test-WdhAppUpdates' = 'applications'; 'Test-WdhOffice' = 'applications'; 'Test-WdhRestoration' = 'restoration'; 'Test-WdhDrivers' = 'drivers'; 'Test-WdhManufacturerSoftware' = 'hardwareSoftware'; 'Test-WdhSecurity' = 'security'; 'Test-WdhNetwork' = 'network'; 'Test-WdhStorage' = 'storage'; 'Test-WdhCustomizations' = 'customizations'; 'Test-WdhWindowsExperience' = 'customizations' }[$t]
+            $req = $t -notin 'Test-WdhManufacturerSoftware', 'Test-WdhRuntimes', 'Test-WdhAppUpdates', 'Test-WdhWindowsExperience'
             # Manufacturer software is a recommendation: its failure never affects the overall state beyond "Info".
-            if (-not $req) { Add-WdhFinding $C "$cat$(@{ 'Test-WdhRuntimes' = '.runtimes'; 'Test-WdhAppUpdates' = '.updates' }[$t]).checkError" $cat "$($script:WdhCategoryNames[$cat]) check" 'Info' 'Informational' 'The check completes' "The check stopped: $($_.Exception.Message)" $t 'DeploymentHealth.ps1' -Required $false -TechnicianRequired $false | Out-Null; continue }
+            if (-not $req) { Add-WdhFinding $C "$cat$(@{ 'Test-WdhRuntimes' = '.runtimes'; 'Test-WdhAppUpdates' = '.updates'; 'Test-WdhWindowsExperience' = '.experience' }[$t]).checkError" $cat "$($script:WdhCategoryNames[$cat]) check" 'Info' 'Informational' 'The check completes' "The check stopped: $($_.Exception.Message)" $t 'DeploymentHealth.ps1' -Required $false -TechnicianRequired $false | Out-Null; continue }
             Add-WdhFinding $C "$cat$(if ($t -eq 'Test-WdhOffice') { '.office' }).checkError" $cat "$($script:WdhCategoryNames[$cat]) check" 'Unverifiable' 'Error' 'The check completes' "The check stopped: $($_.Exception.Message)" $t 'DeploymentHealth.ps1' 'Run the check again; report this message if it repeats.' | Out-Null
         }
     }
@@ -2667,6 +2848,11 @@ function Invoke-WdhVerify {
         # Engine 1.2.0 sections.
         runtimes = $C.Runtimes
         appUpdates = $C.AppUpdates
+        # Engine 1.4.0 sections.
+        deviceDiagnoses = $C.DeviceDiagnoses.ToArray()
+        resolvedSinceDeployment = $C.Resolved.ToArray()
+        windowsFeatures = $C.WindowsFeatures.ToArray()
+        systemDrive = $C.SystemDrive
     }
     Write-WddJson $current $report
     # The template beside this script first: a newer audit (for example from a recovery download) run on a

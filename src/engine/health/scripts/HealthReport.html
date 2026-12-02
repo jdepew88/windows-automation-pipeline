@@ -80,14 +80,28 @@ textarea { width: 100%; min-height: 70px; }
 .big { font-size: 20px; font-weight: 600; }
 footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 @media (max-width: 600px) { .overall { flex-direction: column; } .kv { grid-template-columns: 1fr; } h1 { font-size: 22px; } }
+@page { size: auto; margin: 12mm 10mm; }
 @media print {
-  body { background: #fff; color: #000; font-size: 12px; }
+  /* Health engine 1.4.0: tables fit the page width (no clipped right column), long package IDs wrap,
+     counters and badges stay on one line, table headers repeat on every page, no forced empty pages. */
+  body { background: #fff; color: #000; font-size: 11px; line-height: 1.35; }
   main { max-width: none; padding: 0; }
-  .card { break-inside: avoid; border-color: #999; }
-  .tools, button, .noprint { display: none !important; }
+  h1 { font-size: 18px; }
+  h2 { font-size: 15px; margin: 14px 0 6px; break-after: avoid; page-break-after: avoid; }
+  .card { border-color: #999; padding: 8px; break-inside: auto; }
+  .overall, .grid .card, .kv, .check, .list li { break-inside: avoid; page-break-inside: avoid; }
+  .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .tools, button, .noprint, input, select { display: none !important; }
   details { display: block; }
   details > summary { list-style: none; }
-  a { color: #000; }
+  a { color: #000; text-decoration: none; overflow-wrap: anywhere; }
+  .table-wrap { overflow: visible; }
+  table { table-layout: fixed; width: 100%; font-size: 10px; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; page-break-inside: avoid; }
+  th, td { padding: 4px 5px; overflow-wrap: anywhere; word-break: break-word; }
+  code, .cmd { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; font-size: 10px; }
+  .badge, .big { white-space: nowrap; }
 }
 </style>
 </head>
@@ -208,7 +222,8 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
           el('td', {}, a.independent + (a.foundIn ? ' (' + a.foundIn + ')' : ''), a.version ? el('div', { 'class': 'muted' }, a.version) : null,
             (a.evidence || []).map(function (e) { return el('div', { 'class': 'muted' }, e.kind + ': ' + e.detail + ' (' + e.where + ')' + (e.version ? ' ' + e.version : '')); }),
             !(a.evidence || []).length && a.verificationNote && a.kind !== 'manual' ? el('div', { 'class': 'muted' }, a.verificationNote) : null),
-          el('td', {}, a.engineStatus || '\u2014', a.outcome ? el('div', { 'class': 'muted' }, a.outcome) : null, el('div', { 'class': 'muted' }, a.attempts ? a.attempts + ' attempt(s)' : ''))));
+          el('td', {}, a.atDeployment || a.engineStatus || '\u2014', a.outcome && a.outcome !== a.atDeployment ? el('div', { 'class': 'muted' }, a.outcome) : null, el('div', { 'class': 'muted' }, a.attempts ? a.attempts + ' attempt(s)' : ''),
+            a.resolvedSinceDeployment ? el('div', {}, badge('Pass', 'Resolved since the deployment')) : null)));
       });
       if (!shown.length) { tbody.appendChild(el('tr', {}, el('td', { colspan: '5' }, apps.length ? 'No application matches.' : 'This deployment selected no applications.'))); }
     }
@@ -216,9 +231,10 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     filter.addEventListener('change', drawApps);
     out.push(el('h2', { id: 'apps' }, 'Applications (' + apps.length + ')'));
     out.push(el('section', { 'class': 'card', 'data-testid': 'apps' },
-      el('p', { 'class': 'muted' }, 'Only the applications this deployment selected, plus its Additional Software. "Found" means evidence exists on this computer now (uninstall records, Store packages, files, registry values or the portable shortcut, as listed); "Deferred" means the evidence lies in the user\u2019s profile, which cannot be read now. The installation engine\u2019s own result is history and is shown separately.'),
+      el('p', { 'class': 'muted' }, 'Only the applications this deployment selected, plus its Additional Software. "Found" means evidence exists on this computer now (uninstall records, Store packages, files, registry values or the portable shortcut, as listed); "Deferred" means the evidence lies in the user\u2019s profile, which cannot be read now. The installation engine\u2019s own result is history: it is shown unchanged under \u201cAt deployment\u201d, and a warning it had that this check no longer finds is marked \u201cResolved since the deployment\u201d.'),
+      (r.resolvedSinceDeployment || []).length ? el('p', { 'data-testid': 'apps-resolved' }, badge('Pass', 'Resolved since the deployment'), ' ' + r.resolvedSinceDeployment.length + ' application(s) the deployment could not verify are verified now: ' + r.resolvedSinceDeployment.map(function (x) { return x.name; }).join(', ') + '.') : null,
       el('div', { 'class': 'tools' }, search, filter),
-      el('div', { 'class': 'table-wrap' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', { scope: 'col' }, 'Application'), el('th', { scope: 'col' }, 'Result'), el('th', { scope: 'col' }, 'Type'), el('th', { scope: 'col' }, 'On this computer'), el('th', { scope: 'col' }, 'Engine'))), tbody))));
+      el('div', { 'class': 'table-wrap' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', { scope: 'col' }, 'Application'), el('th', { scope: 'col' }, 'Result'), el('th', { scope: 'col' }, 'Type'), el('th', { scope: 'col' }, 'Now on this computer'), el('th', { scope: 'col' }, 'At deployment'))), tbody))));
     drawApps();
     var rt = r.runtimes;
     if (rt) {

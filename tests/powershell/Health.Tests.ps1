@@ -1307,6 +1307,90 @@ Test-HealthScenario 'V8. -CheckAppUpdates as the deployment user: read-only list
     Assert-Status $r 'Ready' 'still information only'
 }
 
+Test-HealthScenario 'V9. Device diagnosis (health 1.4.0): a USB descriptor failure is a failed enumeration with connection checks and no driver advice; code 28 stays a missing driver; 48 unsupported, 29 firmware' {
+    Invoke-SimDeployment | Out-Null
+    $script:M.devices += @{ name = 'Unknown USB Device (Device Descriptor Request Failed)'; class = 'USB'; service = ''; problemCode = 43; hardwareId = 'USB\DEVICE_DESCRIPTOR_FAILURE'; deviceId = 'USB\VID_0000&PID_0002\5&1A2B3C4D&0&3' }
+    $script:M.devices += @{ name = 'PCI Simple Communications Controller'; class = 'System'; service = ''; problemCode = 28; hardwareId = 'PCI\VEN_8086&DEV_7AE8' }
+    $script:M.devices += @{ name = 'Contoso Legacy Scanner'; class = 'Image'; service = ''; problemCode = 48; hardwareId = 'USB\VID_1234&PID_5678' }
+    $script:M.devices += @{ name = 'Contoso Serial Port'; class = 'Ports'; service = ''; problemCode = 29; hardwareId = 'ACPI\PNP0501' }
+    $r = Invoke-VerifyWith
+    $usb = @($r.findings | Where-Object { $_.title -like 'Unknown USB Device*' })[0]
+    Assert-True ($usb.observed -match '^Failed USB device enumeration' -and $usb.observed -match 'code 43') "observed: $($usb.observed)"
+    Assert-True ($usb.nextAction -match 'reconnect the device' -and $usb.nextAction -match 'another USB port' -and $usb.nextAction -match 'cable' -and $usb.nextAction -match 'hub' -and $usb.nextAction -match 'another computer') "checks: $($usb.nextAction)"
+    Assert-True ($usb.nextAction -notmatch '(?i)chipset|motherboard|install a driver|Windows Update' -and $usb.recoveryAction -eq '') 'no driver advice, no driver recovery action'
+    $kinds = @{}; foreach ($d in @($r.deviceDiagnoses)) { $kinds[$d.name] = $d.kind }
+    Assert-Equal "$($kinds['Unknown USB Device (Device Descriptor Request Failed)']) $($kinds['PCI Simple Communications Controller']) $($kinds['Contoso Legacy Scanner']) $($kinds['Contoso Serial Port'])" 'enumerationFailure missingDriver unsupported firmware' 'kinds'
+    $missing = @($r.findings | Where-Object { $_.title -eq 'PCI Simple Communications Controller' })[0]
+    Assert-True ($missing.observed -match '^Missing driver' -and $missing.recoveryAction -eq 'AddDrivers') 'missing driver keeps its recovery action'
+    $man = @($r.manualActions | Where-Object { $_.text -like 'Unknown USB Device*' })[0]
+    Assert-True ($man -and $man.url -eq '') 'manual action without a driver link'
+    $txt = [IO.File]::ReadAllText((Join-Path $script:Paths.Root 'reports\health\technician-report.txt'))
+    Assert-True ($txt -match 'enumerationFailure: Unknown USB Device') 'technician text lists the diagnosis'
+}
+
+Test-HealthScenario 'V10. Windows features, XPS Document Writer and the system drive label (health 1.4.0): verified from the experience block; pending = restart needed; absent feature = information; HDD hint without change' {
+    Invoke-SimDeployment | Out-Null
+    $script:Manifest['experience'] = @{ removeXpsWriter = $true; systemDriveLabel = 'Windows SSD'
+        features = @(
+            @{ key = 'virtualMachinePlatform'; featureName = 'VirtualMachinePlatform'; label = 'Virtual Machine Platform'; action = 'enable'; group = 'optional' }
+            @{ key = 'windowsSubsystemForLinux'; featureName = 'Microsoft-Windows-Subsystem-Linux'; label = 'Windows Subsystem for Linux'; action = 'enable'; group = 'optional' }
+            @{ key = 'lpdService'; featureName = 'Printing-Foundation-LPDPrintService'; label = 'LPD Print Service'; action = 'disable'; group = 'printing' }
+            @{ key = 'faxAndScan'; featureName = 'FaxServicesClientPackage'; capabilityName = 'Print.Fax.Scan~~~~0.0.1.0'; label = 'Windows Fax and Scan'; action = 'disable'; group = 'printing' }
+        ) }
+    $script:M.features = @{ 'Printing-XPSServices-Features' = 'Disabled'; 'VirtualMachinePlatform' = 'Enabled'; 'Microsoft-Windows-Subsystem-Linux' = 'EnablePending' }
+    $script:M.capabilities = @{ 'Print.Fax.Scan~~~~0.0.1.0' = 'NotPresent' }
+    $script:M.printers = @('Fax', 'Microsoft Print to PDF')
+    $script:M.systemDrive = @{ letter = 'C'; label = 'Windows SSD'; mediaType = 'SSD'; busType = 'NVMe' }
+    $r = Invoke-VerifyWith
+    Assert-Equal (Get-Finding $r 'experience.xpsWriter').status 'Pass' 'XPS writer off and no queue'
+    Assert-Equal (Get-Finding $r 'experience.feature.virtualMachinePlatform').status 'Pass' 'VMP enabled'
+    $wsl = Get-Finding $r 'experience.feature.windowsSubsystemForLinux'
+    Assert-True ($wsl.status -eq 'Warning' -and $wsl.observed -match 'restart needed' -and $wsl.nextAction -match 'Restart needed') "pending: $($wsl.observed)"
+    Assert-Equal (Get-Finding $r 'experience.feature.lpdService').status 'Info' 'feature not on this build: information'
+    Assert-Equal (Get-Finding $r 'experience.feature.faxAndScan').status 'Pass' 'capability absent counts as off'
+    Assert-Equal (Get-Finding $r 'experience.systemDriveLabel').status 'Pass' 'label'
+    Assert-True (-not (Get-Finding $r 'experience.xpsWriter').required) 'never required for delivery'
+    Assert-Equal "$(@($r.windowsFeatures).Count) $($r.systemDrive.label) $($r.systemDrive.suggestion)" '5 Windows SSD ' 'report sections'
+    Assert-Status $r 'ReadyWithWarnings' 'a pending feature is a warning'
+    # The XPS queue still present, the label different on an HDD, a feature that was turned back on.
+    $script:M.printers = @('Microsoft XPS Document Writer')
+    $script:M.systemDrive = @{ letter = 'C'; label = 'Local Disk'; mediaType = 'HDD'; busType = 'SATA' }
+    $script:M.features['Microsoft-Windows-Subsystem-Linux'] = 'Disabled'
+    $r = Invoke-VerifyWith
+    Assert-Equal (Get-Finding $r 'experience.xpsWriter').status 'Warning' 'queue present'
+    $lbl = Get-Finding $r 'experience.systemDriveLabel'
+    Assert-True ($lbl.status -eq 'Warning' -and $lbl.observed -match "labelled 'Local Disk'" -and $lbl.observed -match "'Windows HD' may suit it better" -and $lbl.observed -match 'Nothing was changed') "label: $($lbl.observed)"
+    Assert-Equal $r.systemDrive.suggestion 'Windows HD' 'suggestion recorded, not applied'
+    Assert-Equal (Get-Finding $r 'experience.feature.windowsSubsystemForLinux').status 'Warning' 'disabled again'
+    # Probes unavailable: unverifiable, still never required.
+    $script:M.fail = @('features', 'printers', 'systemDrive')
+    $r = Invoke-VerifyWith
+    Assert-Equal "$((Get-Finding $r 'experience.xpsWriter').status) $((Get-Finding $r 'experience.systemDriveLabel').status)" 'Unverifiable Unverifiable' 'unreadable'
+    # Without an experience block nothing is checked.
+    [void] $script:Manifest.Remove('experience')
+    $script:M.fail = @()
+    $r = Invoke-VerifyWith
+    Assert-Equal (@($r.findings | Where-Object { $_.id -like 'experience.*' }).Count) 0 'nothing asked, nothing checked'
+}
+
+Test-HealthScenario 'V11. Resolved since the deployment (health 1.4.0): an application the deployment could not verify is verified now; the deployment record stays as history' {
+    Invoke-SimDeployment | Out-Null
+    $app = Join-Path $script:Paths.Root 'Applications\result.json'
+    $res = Read-WddJson $app
+    foreach ($p in @($res.packages)) { if ($p.key -eq 'winget:google.chrome') { $p.outcome = 'InstallerSucceededVerificationFailed'; $p.detection = 'Unconfirmed' } }
+    Write-WddJson $app $res
+    $r = Invoke-VerifyWith
+    $row = Get-AppRow $r 'winget:google.chrome'
+    Assert-Equal "$($row.verification) $($row.atDeployment) $($row.resolvedSinceDeployment)" 'InstalledAndVerified InstalledUnverified True' 'now vs at deployment'
+    $f = Get-Finding $r 'app.winget:google.chrome'
+    Assert-True ($f.status -eq 'Pass' -and $f.observed -match 'Resolved since the deployment') "not an outstanding warning: $($f.status) $($f.observed)"
+    Assert-Equal (Get-Finding $r 'apps.resolvedSinceDeployment').status 'Info' 'summary is information'
+    Assert-Equal (@($r.resolvedSinceDeployment) | ForEach-Object { $_.key }) 'winget:google.chrome' 'resolved list'
+    Assert-True ((Read-WddJson $app).packages.Where({ $_.key -eq 'winget:google.chrome' })[0].outcome -eq 'InstallerSucceededVerificationFailed') 'the deployment record is not rewritten'
+    $html = [IO.File]::ReadAllText((Join-Path $script:Paths.Root 'reports\health\technician-report.html'))
+    Assert-True ($html -match 'Resolved since the deployment' -and $html -match '@media print' -and $html -match 'table-header-group') 'HTML report: resolved marker and print styles'
+}
+
 Write-Output ''
 Write-Output "$($script:Passed) passed, $($script:Failures) failed"
 if ($script:Failures -gt 0) { exit 1 }

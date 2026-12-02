@@ -24,7 +24,7 @@ export * from './contract';
  * reads the engines' own results as evidence, never as proof.
  */
 
-export const HEALTH_ENGINE_VERSION = '1.3.0';
+export const HEALTH_ENGINE_VERSION = '1.4.0';
 export const HEALTH_DIR = 'scripts/health';
 export const HEALTH_ENGINE_FILE = 'DeploymentHealth.ps1';
 export const HEALTH_CONFIG_FILE = 'health-config.json';

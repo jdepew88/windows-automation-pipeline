@@ -127,6 +127,8 @@ export const UPDATE_STATE_FINDING: Record<(typeof UPDATE_STATES)[number], 'Pass'
 export const RETRY_RUN_STATES = ['Finished', 'RunningOrAwaitingRestart', 'StoppedBeforeFinishing'] as const;
 export const DEVICE_COMPARISON_STATES = ['NowHealthy', 'StillHasProblem', 'NotPresent'] as const;
 export const MANUFACTURER_UTILITIES = ['nvidiaApp', 'amdAdrenalin', 'amdRyzenMaster', 'intelXtu'] as const;
+/** Health engine 1.4.0: what kind of problem a device reports (Get-WdhDeviceDiagnosis). */
+export const DEVICE_PROBLEM_KINDS = ['missingDriver', 'enumerationFailure', 'hardwareMalfunction', 'firmware', 'unsupported', 'driverProblem', 'unknown'] as const;
 
 /** One engine result.json (the deployment's or a retry run's); fields of engine 2.1.0 are '' or null when absent. */
 const UpdateResultViewSchema = z
@@ -209,6 +211,8 @@ export const HardwareSoftwareSchema = z
     notes: str,
     findingId: str,
     checkedUtc: str,
+    /** Health engine 1.4.0: opt-in catalog package, or a manual download from the official vendor page. */
+    installation: z.enum(['optInCatalog', 'manualVendorDownload']).optional(),
   })
   .strict();
 const FINDING_ID = /^[a-z][a-z0-9]*(\.[A-Za-z0-9_:+-]+)+$/;
@@ -278,6 +282,9 @@ export const HealthReportSchema = z
           engineVerification: str.optional(),
           failureClass: str.optional(),
           verificationNote: str.optional(),
+          /** Health engine 1.4.0: the deployment's own result (history) and whether a warning it had is resolved now. */
+          atDeployment: str.optional(),
+          resolvedSinceDeployment: z.boolean().optional(),
         })
         .strict(),
     ),
@@ -301,6 +308,28 @@ export const HealthReportSchema = z
     /** Health engine 1.2.0 (absent from older reports). */
     runtimes: RuntimeInventorySchema.nullable().optional(),
     appUpdates: AppUpdatesSchema.nullable().optional(),
+    /** Health engine 1.4.0 (absent from older reports). */
+    deviceDiagnoses: z.array(z.object({ findingId: str, name: str, hardwareId: str, problemCode: z.number().int(), kind: z.enum(DEVICE_PROBLEM_KINDS), guidance: str }).strict()).optional(),
+    resolvedSinceDeployment: z.array(z.object({ key: str, name: str, atDeployment: str, now: str, evidence: str, findingId: str }).strict()).optional(),
+    windowsFeatures: z
+      .array(
+        z
+          .object({
+            key: str,
+            featureName: str,
+            capabilityName: str.optional(),
+            label: str,
+            group: str,
+            action: z.enum(['enable', 'disable']),
+            state: str.nullable(),
+            queuePresent: z.boolean().nullable().optional(),
+            restartNeeded: z.boolean().optional(),
+            result: z.enum(FINDING_STATUSES),
+          })
+          .strict(),
+      )
+      .optional(),
+    systemDrive: z.object({ letter: str, label: str, expected: str, mediaType: str, busType: str, result: z.enum(FINDING_STATUSES), suggestion: str }).strict().nullable().optional(),
   })
   .strict();
 export type HealthReport = z.infer<typeof HealthReportSchema>;
