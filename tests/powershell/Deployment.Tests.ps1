@@ -243,7 +243,7 @@ Test-Scenario 'engine 1.9.0: the application engine starts only as the signed re
     Assert-Equal (Initialize-Embedded) 'Initialized' 'first sign-in'
     $st = Read-WddJson $script:Paths.State
     Assert-Equal $st.stages.applications.engineVerification.status 'Verified' 'verified before the first launch'
-    Assert-True ($st.stages.applications.engineVerification.message -match 'release app-engine-1\.9\.0') $st.stages.applications.engineVerification.message
+    Assert-True ($st.stages.applications.engineVerification.message -match 'release app-engine-1\.10\.0') $st.stages.applications.engineVerification.message
     $launched = @($script:Installers).Count
     # The installer that starts must be a file of the signed release (the launcher path is package data).
     $evil = Join-Path $script:Paths.Package 'scripts\applications\Evil.ps1'
