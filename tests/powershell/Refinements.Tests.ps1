@@ -190,6 +190,27 @@ Test-Scenario 'security fixture: the stage, its configuration and the main queue
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $script:pkgRoot 'scripts\security\ApplicationEngine.ps1'))) 'no second copy of the engine in the package (copied from the verified files)'
 }
 
+Test-Scenario 'the REAL signed installer accepts the security data folder (inside the deployment''s data folder) and still refuses others' {
+    # The simulation replaces Invoke-WddInstaller, so this runs the installer's own data-folder check,
+    # taken verbatim from the packaged (signed) Install-ApplicationEngine.ps1.
+    $text = [IO.File]::ReadAllText((Join-Path $script:pkgRoot 'scripts\applications\Install-ApplicationEngine.ps1'))
+    $lines = @($text -split "`r?`n" | Where-Object { $_ -match '^\s*\$own = \(\[string\] \$dm\.dataRoot\)' -or $_ -match '^\s*if \(\[string\] \$dataRoot -ne \$own' })
+    Assert-Equal $lines.Count 2 'check found in the signed installer'
+    $check = [scriptblock]::Create($lines -join "`n")
+    $dm = [pscustomobject] @{ dataRoot = 'C:\ProgramData\WindowsDeploymentBuilder' }
+    foreach ($case in @(
+        @('C:\ProgramData\WindowsDeploymentBuilder', 'accepted'),
+        @('C:\ProgramData\WindowsDeploymentBuilder\Security', 'accepted'),
+        @('C:\ProgramData\WindowsDeploymentBuilderEvil', 'refused'),
+        @('C:\Temp\Other', 'refused'))) {
+        $dataRoot = $case[0]
+        Assert-Equal (. { try { . $check; 'accepted' } catch { 'refused' } }) $case[1] $case[0]
+    }
+    $cfg = Read-WddJson (Join-Path $script:pkgRoot 'scripts\security\applications-config.json')
+    $dataRoot = $cfg.dataRoot
+    Assert-Equal (. { try { . $check; 'accepted' } catch { 'refused' } }) 'accepted' 'the generated security configuration passes'
+}
+
 Test-Scenario 'first sign-in: the security software is registered with the verified engine and held (task disabled)' {
     Initialize-Embedded | Out-Null
     Assert-True (@($script:Installers) -contains 'security/Install-ApplicationEngine.ps1 -NoStart') 'registered without starting'

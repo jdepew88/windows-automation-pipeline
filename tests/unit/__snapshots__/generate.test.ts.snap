@@ -465,12 +465,12 @@ $scripts = @(
 );
 
 $wdbRules = @(
-	@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
-	@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
-	@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
-	@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
-	@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
-	@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
+	,@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
+	,@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
+	,@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
+	,@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
+	,@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
+	,@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
 );
 
 &amp; {
@@ -554,12 +554,12 @@ $scripts = @(
 );
 
 $wdbRules = @(
-	@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
-	@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
-	@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
-	@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
-	@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
-	@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
+	,@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
+	,@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
+	,@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
+	,@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
+	,@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
+	,@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
 );
 
 &amp; {
@@ -684,12 +684,12 @@ $scripts = @(
 );
 
 $wdbRules = @(
-	@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
-	@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
-	@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
-	@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
-	@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
-	@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
+	,@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
+	,@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
+	,@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
+	,@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
+	,@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
+	,@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
 );
 
 &amp; {
@@ -726,12 +726,12 @@ $scripts = @(
 );
 
 $wdbRules = @(
-	@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
-	@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
-	@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
-	@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
-	@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
-	@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
+	,@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
+	,@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
+	,@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
+	,@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
+	,@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
+	,@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
 );
 
 &amp; {
@@ -3838,7 +3838,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.9.0'
+$script:EngineVersion = '1.10.0'
 # Engine 1.8.0: runtime accounting phases; only the counted ones consume the application runtime limit.
 $script:RuntimePhases = @('waiting', 'downloading', 'installing', 'verifying', 'retryWait', 'restarting')
 $script:CountedPhases = @('downloading', 'installing', 'verifying', 'retryWait')
@@ -8618,7 +8618,10 @@ if ([string] $dataRoot -cnotmatch '^[A-Za-z]:\\\\[A-Za-z0-9 ._()+-]{1,100}(\\\\[
 $deploymentManifest = Join-Path $PSScriptRoot '..\\..\\deployment-manifest.json'
 if (Test-Path -LiteralPath $deploymentManifest) {
     $dm = Get-Content -LiteralPath $deploymentManifest -Raw | ConvertFrom-Json
-    if ([string] $dm.dataRoot -ne [string] $dataRoot) { throw 'The configured data folder is not the deployment''s own data folder; nothing was installed.' }
+    # Engine 1.10.0: the deployment's own data folder, or a folder inside it (the security software that
+    # installs last runs the same engine with its own state in &lt;dataRoot&gt;\\Security).
+    $own = ([string] $dm.dataRoot).TrimEnd('\\')
+    if ([string] $dataRoot -ne $own -and -not ([string] $dataRoot).StartsWith("$own\\", [StringComparison]::OrdinalIgnoreCase)) { throw 'The configured data folder is not the deployment''s own data folder; nothing was installed.' }
 }
 if ([string] $taskPath -cnotmatch '^\\\\[A-Za-z][A-Za-z0-9]{0,40}\\\\$' -or [string] $taskName -cnotmatch '^[A-Za-z][A-Za-z0-9]{0,40}$') {
     throw 'The configured task name is not a plain name; nothing was installed.'
@@ -8708,7 +8711,7 @@ exit 1
 		<File path="C:\\Windows\\Setup\\Scripts\\Applications\\applications-config.json">
 {
   "schemaVersion": 1,
-  "engineVersion": "1.9.0",
+  "engineVersion": "1.10.0",
   "dataRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder",
   "taskPath": "\\\\WindowsDeploymentBuilder\\\\",
   "taskName": "Applications",
@@ -19363,7 +19366,10 @@ function Test-WdhWindowsExperience {
     $off = @('Disabled', 'DisabledWithPayloadRemoved', 'NotPresent')
     if ($x.Contains('removeXpsWriter') -and $x['removeXpsWriter']) {
         $state = Invoke-WdhProbe $C 'feature:Printing-XPSServices-Features' { Get-WdhOptionalFeatureState 'Printing-XPSServices-Features' }
-        $queues = Invoke-WdhProbe $C 'printers' { Get-WdhPrinterNames }
+        # Wrapped: an empty printer list (no printers at all) must read as "absent", not "could not be read".
+        $probe = Invoke-WdhProbe $C 'printers' { @{ names = @(Get-WdhPrinterNames) } }
+        $queues = $null
+        if ($probe -is [System.Collections.IDictionary]) { $queues = @($probe['names']) }   # never $(...): it turns an empty list into $null
         $queue = $(if ($null -ne $queues) { @(@($queues) | Where-Object { [string] $_ -eq 'Microsoft XPS Document Writer' }).Count -gt 0 } else { $null })
         $obs = "Optional feature: $(if ($null -eq $state) { 'could not be read' } else { $state }); print queue 'Microsoft XPS Document Writer': $(if ($null -eq $queue) { 'could not be read' } elseif ($queue) { 'present' } else { 'absent' })"
         $res = $(if ($null -eq $state -or $null -eq $queue) { 'Unverifiable' } elseif ($state -eq 'DisablePending') { 'Warning' } elseif ($state -in $off -and -not $queue) { 'Pass' } else { 'Warning' })
@@ -20893,12 +20899,12 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "format": "windows-deployment-builder/engine-release",
   "formatVersion": 1,
   "component": "application-engine",
-  "version": "1.9.0",
-  "releaseTag": "app-engine-1.9.0",
+  "version": "1.10.0",
+  "releaseTag": "app-engine-1.10.0",
   "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-  "sourceCommit": "5815a6c4806643c16fcd73a1691d0fecf791fa8c",
+  "sourceCommit": "a96fda74ab04977b263de46826786b7a5bd57ebd",
   "configSchemaVersion": 1,
-  "createdUtc": "2026-12-01T06:16:22Z",
+  "createdUtc": "2026-12-02T12:28:12Z",
   "signer": {
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
@@ -20908,9 +20914,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "name": "ApplicationEngine.ps1",
       "packagePath": "scripts/applications/ApplicationEngine.ps1",
-      "size": 307958,
-      "sha256": "85553408E07D74DE48D3F641D93AEDF170527E63872093304C4BECC9235B827C",
-      "textSha256": "0DB625D44E6E534937D0BD6CBB7AEB6213D71FE3C3B1CFBF988F67F5986899F0",
+      "size": 307959,
+      "sha256": "98331D7BDF8C3BE46CE6670C80CC6ECA5B605E98A569A29F604343761D338CB8",
+      "textSha256": "F683796254E8B87DDF58B9BFEA5AAE82947DC50B196908405034E5B720D2932E",
       "required": true
     },
     {
@@ -20924,9 +20930,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "name": "Install-ApplicationEngine.ps1",
       "packagePath": "scripts/applications/Install-ApplicationEngine.ps1",
-      "size": 10977,
-      "sha256": "37A33B1B597DF4E2ACCD4A6B3B7BC0474D3294EBD605D77EAE0F30689816D632",
-      "textSha256": "1890F8CC96A46EA9360D85784E05518974BCE804A55CDCF144AF6ACDD30D32FC",
+      "size": 11291,
+      "sha256": "D436BFC3A177EBB2F71E2B78C43A0F8E667D52F09F449656834474E1B43EEEAE",
+      "textSha256": "C547F16CCA1DC236113B39B896AC990CED450D016050A555CB8D6AE6F376A79B",
       "required": true
     },
     {
@@ -20944,8 +20950,8 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 -----BEGIN SSH SIGNATURE-----
 U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg64S6CDs0oGXLfVtw5PyPreI9bL
 YW/Z4D8sKOW2tFUbgAAAASd2RiLWVuZ2luZS1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABT
-AAAAC3NzaC1lZDI1NTE5AAAAQMYXj0TtkTQpYSWDSSnz8HhjqqyaL9AlBwGfbqGuKTNhdC
-3/IWqkuIjRlTQD2jVgLCkgOvl5H5Za15xhnK8gmgY=
+AAAAC3NzaC1lZDI1NTE5AAAAQFu3ZVWFm2S5cAYwnrnxoOu9jlnWk+GUMGJVJE3a/JktGQ
+Uh2zBaI9e418UN1dlnxWN6PUg/iz8F02rXd5z9qww=
 -----END SSH SIGNATURE-----
 		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\allowed_signers">
@@ -21053,28 +21059,28 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "B20EE849BEB47F98",
+  "packageId": "56E9F6E438BC7D36",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
     "orchestrator": "1.3.0",
     "windowsUpdateEngine": "2.3.0",
-    "applicationEngine": "1.9.0",
+    "applicationEngine": "1.10.0",
     "healthEngine": "1.4.0"
   },
   "engineRelease": {
     "component": "application-engine",
-    "version": "1.9.0",
-    "releaseTag": "app-engine-1.9.0",
+    "version": "1.10.0",
+    "releaseTag": "app-engine-1.10.0",
     "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-    "sourceCommit": "5815a6c4806643c16fcd73a1691d0fecf791fa8c",
-    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/5815a6c4806643c16fcd73a1691d0fecf791fa8c/src/engine/applications/scripts",
-    "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.9.0",
+    "sourceCommit": "a96fda74ab04977b263de46826786b7a5bd57ebd",
+    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/a96fda74ab04977b263de46826786b7a5bd57ebd/src/engine/applications/scripts",
+    "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.10.0",
     "configSchemaVersion": 1,
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
     "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs",
-    "manifestSha256": "CB19EFC1D10B804428FD12AC2BE2ECEB0C8C70B9A18680BCB22FE60593413207",
+    "manifestSha256": "CF64658E06F6D1C4299491EFAFC204265437B2169386303618D6141DCF6E35D8",
     "files": {
       "manifest": "release/wdb-engine-release.json",
       "signature": "release/wdb-engine-release.json.sig",
@@ -21791,9 +21797,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/health/DeploymentHealth.ps1",
       "role": "engine",
-      "size": 288858,
-      "sha256": "ADD50CA79B0E8C6D56FA5E9862AFC0298C640A0C359A8EB5C46F3A70F2656073",
-      "textSha256": "F2B5219F0A0984085545F4BC80F2AEBDDF8906B7EBB1DD021636DD5C39E936D7",
+      "size": 289152,
+      "sha256": "C42AD577334D24958C34DFE5D05D329383996CB0D8684EEBC78B248012C2D000",
+      "textSha256": "092A1673CE56CDE248A5505FBD04B51E95941C05EC0B07D18A7F9F64FE4E3E35",
       "embedded": "Deployment\\\\scripts\\\\health\\\\DeploymentHealth.ps1"
     },
     {
@@ -21815,9 +21821,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 307958,
-      "sha256": "85553408E07D74DE48D3F641D93AEDF170527E63872093304C4BECC9235B827C",
-      "textSha256": "0DB625D44E6E534937D0BD6CBB7AEB6213D71FE3C3B1CFBF988F67F5986899F0",
+      "size": 307959,
+      "sha256": "98331D7BDF8C3BE46CE6670C80CC6ECA5B605E98A569A29F604343761D338CB8",
+      "textSha256": "F683796254E8B87DDF58B9BFEA5AAE82947DC50B196908405034E5B720D2932E",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -21831,17 +21837,17 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/Install-ApplicationEngine.ps1",
       "role": "engine",
-      "size": 10977,
-      "sha256": "37A33B1B597DF4E2ACCD4A6B3B7BC0474D3294EBD605D77EAE0F30689816D632",
-      "textSha256": "1890F8CC96A46EA9360D85784E05518974BCE804A55CDCF144AF6ACDD30D32FC",
+      "size": 11291,
+      "sha256": "D436BFC3A177EBB2F71E2B78C43A0F8E667D52F09F449656834474E1B43EEEAE",
+      "textSha256": "C547F16CCA1DC236113B39B896AC990CED450D016050A555CB8D6AE6F376A79B",
       "embedded": "Applications\\\\Install-ApplicationEngine.ps1"
     },
     {
       "path": "scripts/applications/applications-config.json",
       "role": "configuration",
-      "size": 5581,
-      "sha256": "8D9CF3E9D13CA9E337CFD6650487276F8ADA28D8169749970922089E5122B4E2",
-      "textSha256": "3B75A22BBEF4973CD65A26EBFB0989AC0CF3EA017A02F719C3500F608682FDF3",
+      "size": 5582,
+      "sha256": "EBF19F981B54EF217FEB96BC014B0623BF7E539DED990684B0C17DFA56CE056F",
+      "textSha256": "9001A0C48F0ED7CD780AAF8DB652AB86039751499C6808C1BD170ED1D9346296",
       "embedded": "Applications\\\\applications-config.json"
     },
     {
@@ -21855,17 +21861,17 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "release/wdb-engine-release.json",
       "role": "release",
-      "size": 1914,
-      "sha256": "CB19EFC1D10B804428FD12AC2BE2ECEB0C8C70B9A18680BCB22FE60593413207",
-      "textSha256": "CB19EFC1D10B804428FD12AC2BE2ECEB0C8C70B9A18680BCB22FE60593413207",
+      "size": 1916,
+      "sha256": "CF64658E06F6D1C4299491EFAFC204265437B2169386303618D6141DCF6E35D8",
+      "textSha256": "CF64658E06F6D1C4299491EFAFC204265437B2169386303618D6141DCF6E35D8",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json"
     },
     {
       "path": "release/wdb-engine-release.json.sig",
       "role": "release",
       "size": 313,
-      "sha256": "3C01F6A2089A7DF55A1F40878113848131D91C76D30AD2ECF26332DF17AB3E3B",
-      "textSha256": "3C01F6A2089A7DF55A1F40878113848131D91C76D30AD2ECF26332DF17AB3E3B",
+      "sha256": "5C06419D015BED480C2053398BDDD97E4AB986EB176EC85418BB47A7CC26BCF1",
+      "textSha256": "5C06419D015BED480C2053398BDDD97E4AB986EB176EC85418BB47A7CC26BCF1",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json.sig"
     },
     {
@@ -22486,12 +22492,12 @@ $scripts = @(
 );
 
 $wdbRules = @(
-	@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
-	@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
-	@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
-	@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
-	@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
-	@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
+	,@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
+	,@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
+	,@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
+	,@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
+	,@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
+	,@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
 );
 
 &amp; {
@@ -22575,12 +22581,12 @@ $scripts = @(
 );
 
 $wdbRules = @(
-	@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
-	@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
-	@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
-	@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
-	@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
-	@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
+	,@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
+	,@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
+	,@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
+	,@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
+	,@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
+	,@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
 );
 
 &amp; {
@@ -22705,12 +22711,12 @@ $scripts = @(
 );
 
 $wdbRules = @(
-	@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
-	@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
-	@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
-	@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
-	@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
-	@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
+	,@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
+	,@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
+	,@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
+	,@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
+	,@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
+	,@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
 );
 
 &amp; {
@@ -22747,12 +22753,12 @@ $scripts = @(
 );
 
 $wdbRules = @(
-	@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
-	@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
-	@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
-	@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
-	@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
-	@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
+	,@( 'Enable-WindowsOptionalFeature|Disable-WindowsOptionalFeature|WindowsCapability|dism(\\.exe)?\\s', 'Configuring optional Windows features' );
+	,@( 'AppxProvisionedPackage|AppxPackage|Remove-WindowsPackage|WindowsCapability', 'Removing unwanted apps' );
+	,@( 'netsh|wlan|WLAN|Wi-?Fi', 'Preparing the network configuration' );
+	,@( 'net(\\.exe)? user|LocalUser|LocalGroup|AutoLogon|Winlogon', 'Configuring the local account' );
+	,@( 'Initialize-Deployment|Stage-Deployment|ApplicationEngine|UpdateEngine|Setup\\\\Scripts|Expand-Archive|Copy-Item', 'Staging the deployment scripts' );
+	,@( 'reg(\\.exe)? (add|load|unload|delete)|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty', 'Applying system settings' );
 );
 
 &amp; {
@@ -25859,7 +25865,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.9.0'
+$script:EngineVersion = '1.10.0'
 # Engine 1.8.0: runtime accounting phases; only the counted ones consume the application runtime limit.
 $script:RuntimePhases = @('waiting', 'downloading', 'installing', 'verifying', 'retryWait', 'restarting')
 $script:CountedPhases = @('downloading', 'installing', 'verifying', 'retryWait')
@@ -30639,7 +30645,10 @@ if ([string] $dataRoot -cnotmatch '^[A-Za-z]:\\\\[A-Za-z0-9 ._()+-]{1,100}(\\\\[
 $deploymentManifest = Join-Path $PSScriptRoot '..\\..\\deployment-manifest.json'
 if (Test-Path -LiteralPath $deploymentManifest) {
     $dm = Get-Content -LiteralPath $deploymentManifest -Raw | ConvertFrom-Json
-    if ([string] $dm.dataRoot -ne [string] $dataRoot) { throw 'The configured data folder is not the deployment''s own data folder; nothing was installed.' }
+    # Engine 1.10.0: the deployment's own data folder, or a folder inside it (the security software that
+    # installs last runs the same engine with its own state in &lt;dataRoot&gt;\\Security).
+    $own = ([string] $dm.dataRoot).TrimEnd('\\')
+    if ([string] $dataRoot -ne $own -and -not ([string] $dataRoot).StartsWith("$own\\", [StringComparison]::OrdinalIgnoreCase)) { throw 'The configured data folder is not the deployment''s own data folder; nothing was installed.' }
 }
 if ([string] $taskPath -cnotmatch '^\\\\[A-Za-z][A-Za-z0-9]{0,40}\\\\$' -or [string] $taskName -cnotmatch '^[A-Za-z][A-Za-z0-9]{0,40}$') {
     throw 'The configured task name is not a plain name; nothing was installed.'
@@ -30729,7 +30738,7 @@ exit 1
 		<File path="C:\\Windows\\Setup\\Scripts\\Applications\\applications-config.json">
 {
   "schemaVersion": 1,
-  "engineVersion": "1.9.0",
+  "engineVersion": "1.10.0",
   "dataRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder",
   "taskPath": "\\\\WindowsDeploymentBuilder\\\\",
   "taskName": "Applications",
@@ -41384,7 +41393,10 @@ function Test-WdhWindowsExperience {
     $off = @('Disabled', 'DisabledWithPayloadRemoved', 'NotPresent')
     if ($x.Contains('removeXpsWriter') -and $x['removeXpsWriter']) {
         $state = Invoke-WdhProbe $C 'feature:Printing-XPSServices-Features' { Get-WdhOptionalFeatureState 'Printing-XPSServices-Features' }
-        $queues = Invoke-WdhProbe $C 'printers' { Get-WdhPrinterNames }
+        # Wrapped: an empty printer list (no printers at all) must read as "absent", not "could not be read".
+        $probe = Invoke-WdhProbe $C 'printers' { @{ names = @(Get-WdhPrinterNames) } }
+        $queues = $null
+        if ($probe -is [System.Collections.IDictionary]) { $queues = @($probe['names']) }   # never $(...): it turns an empty list into $null
         $queue = $(if ($null -ne $queues) { @(@($queues) | Where-Object { [string] $_ -eq 'Microsoft XPS Document Writer' }).Count -gt 0 } else { $null })
         $obs = "Optional feature: $(if ($null -eq $state) { 'could not be read' } else { $state }); print queue 'Microsoft XPS Document Writer': $(if ($null -eq $queue) { 'could not be read' } elseif ($queue) { 'present' } else { 'absent' })"
         $res = $(if ($null -eq $state -or $null -eq $queue) { 'Unverifiable' } elseif ($state -eq 'DisablePending') { 'Warning' } elseif ($state -in $off -and -not $queue) { 'Pass' } else { 'Warning' })
@@ -42915,12 +42927,12 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "format": "windows-deployment-builder/engine-release",
   "formatVersion": 1,
   "component": "application-engine",
-  "version": "1.9.0",
-  "releaseTag": "app-engine-1.9.0",
+  "version": "1.10.0",
+  "releaseTag": "app-engine-1.10.0",
   "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-  "sourceCommit": "5815a6c4806643c16fcd73a1691d0fecf791fa8c",
+  "sourceCommit": "a96fda74ab04977b263de46826786b7a5bd57ebd",
   "configSchemaVersion": 1,
-  "createdUtc": "2026-12-01T06:16:22Z",
+  "createdUtc": "2026-12-02T12:28:12Z",
   "signer": {
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
@@ -42930,9 +42942,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "name": "ApplicationEngine.ps1",
       "packagePath": "scripts/applications/ApplicationEngine.ps1",
-      "size": 307958,
-      "sha256": "85553408E07D74DE48D3F641D93AEDF170527E63872093304C4BECC9235B827C",
-      "textSha256": "0DB625D44E6E534937D0BD6CBB7AEB6213D71FE3C3B1CFBF988F67F5986899F0",
+      "size": 307959,
+      "sha256": "98331D7BDF8C3BE46CE6670C80CC6ECA5B605E98A569A29F604343761D338CB8",
+      "textSha256": "F683796254E8B87DDF58B9BFEA5AAE82947DC50B196908405034E5B720D2932E",
       "required": true
     },
     {
@@ -42946,9 +42958,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "name": "Install-ApplicationEngine.ps1",
       "packagePath": "scripts/applications/Install-ApplicationEngine.ps1",
-      "size": 10977,
-      "sha256": "37A33B1B597DF4E2ACCD4A6B3B7BC0474D3294EBD605D77EAE0F30689816D632",
-      "textSha256": "1890F8CC96A46EA9360D85784E05518974BCE804A55CDCF144AF6ACDD30D32FC",
+      "size": 11291,
+      "sha256": "D436BFC3A177EBB2F71E2B78C43A0F8E667D52F09F449656834474E1B43EEEAE",
+      "textSha256": "C547F16CCA1DC236113B39B896AC990CED450D016050A555CB8D6AE6F376A79B",
       "required": true
     },
     {
@@ -42966,8 +42978,8 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 -----BEGIN SSH SIGNATURE-----
 U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg64S6CDs0oGXLfVtw5PyPreI9bL
 YW/Z4D8sKOW2tFUbgAAAASd2RiLWVuZ2luZS1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABT
-AAAAC3NzaC1lZDI1NTE5AAAAQMYXj0TtkTQpYSWDSSnz8HhjqqyaL9AlBwGfbqGuKTNhdC
-3/IWqkuIjRlTQD2jVgLCkgOvl5H5Za15xhnK8gmgY=
+AAAAC3NzaC1lZDI1NTE5AAAAQFu3ZVWFm2S5cAYwnrnxoOu9jlnWk+GUMGJVJE3a/JktGQ
+Uh2zBaI9e418UN1dlnxWN6PUg/iz8F02rXd5z9qww=
 -----END SSH SIGNATURE-----
 		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\allowed_signers">
@@ -43075,28 +43087,28 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "2AADA65638A66379",
+  "packageId": "5230BC9921B4CCFA",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
     "orchestrator": "1.3.0",
     "windowsUpdateEngine": "2.3.0",
-    "applicationEngine": "1.9.0",
+    "applicationEngine": "1.10.0",
     "healthEngine": "1.4.0"
   },
   "engineRelease": {
     "component": "application-engine",
-    "version": "1.9.0",
-    "releaseTag": "app-engine-1.9.0",
+    "version": "1.10.0",
+    "releaseTag": "app-engine-1.10.0",
     "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-    "sourceCommit": "5815a6c4806643c16fcd73a1691d0fecf791fa8c",
-    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/5815a6c4806643c16fcd73a1691d0fecf791fa8c/src/engine/applications/scripts",
-    "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.9.0",
+    "sourceCommit": "a96fda74ab04977b263de46826786b7a5bd57ebd",
+    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/a96fda74ab04977b263de46826786b7a5bd57ebd/src/engine/applications/scripts",
+    "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.10.0",
     "configSchemaVersion": 1,
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
     "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs",
-    "manifestSha256": "CB19EFC1D10B804428FD12AC2BE2ECEB0C8C70B9A18680BCB22FE60593413207",
+    "manifestSha256": "CF64658E06F6D1C4299491EFAFC204265437B2169386303618D6141DCF6E35D8",
     "files": {
       "manifest": "release/wdb-engine-release.json",
       "signature": "release/wdb-engine-release.json.sig",
@@ -43814,9 +43826,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/health/DeploymentHealth.ps1",
       "role": "engine",
-      "size": 288858,
-      "sha256": "ADD50CA79B0E8C6D56FA5E9862AFC0298C640A0C359A8EB5C46F3A70F2656073",
-      "textSha256": "F2B5219F0A0984085545F4BC80F2AEBDDF8906B7EBB1DD021636DD5C39E936D7",
+      "size": 289152,
+      "sha256": "C42AD577334D24958C34DFE5D05D329383996CB0D8684EEBC78B248012C2D000",
+      "textSha256": "092A1673CE56CDE248A5505FBD04B51E95941C05EC0B07D18A7F9F64FE4E3E35",
       "embedded": "Deployment\\\\scripts\\\\health\\\\DeploymentHealth.ps1"
     },
     {
@@ -43838,9 +43850,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 307958,
-      "sha256": "85553408E07D74DE48D3F641D93AEDF170527E63872093304C4BECC9235B827C",
-      "textSha256": "0DB625D44E6E534937D0BD6CBB7AEB6213D71FE3C3B1CFBF988F67F5986899F0",
+      "size": 307959,
+      "sha256": "98331D7BDF8C3BE46CE6670C80CC6ECA5B605E98A569A29F604343761D338CB8",
+      "textSha256": "F683796254E8B87DDF58B9BFEA5AAE82947DC50B196908405034E5B720D2932E",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -43854,17 +43866,17 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/Install-ApplicationEngine.ps1",
       "role": "engine",
-      "size": 10977,
-      "sha256": "37A33B1B597DF4E2ACCD4A6B3B7BC0474D3294EBD605D77EAE0F30689816D632",
-      "textSha256": "1890F8CC96A46EA9360D85784E05518974BCE804A55CDCF144AF6ACDD30D32FC",
+      "size": 11291,
+      "sha256": "D436BFC3A177EBB2F71E2B78C43A0F8E667D52F09F449656834474E1B43EEEAE",
+      "textSha256": "C547F16CCA1DC236113B39B896AC990CED450D016050A555CB8D6AE6F376A79B",
       "embedded": "Applications\\\\Install-ApplicationEngine.ps1"
     },
     {
       "path": "scripts/applications/applications-config.json",
       "role": "configuration",
-      "size": 5581,
-      "sha256": "8D9CF3E9D13CA9E337CFD6650487276F8ADA28D8169749970922089E5122B4E2",
-      "textSha256": "3B75A22BBEF4973CD65A26EBFB0989AC0CF3EA017A02F719C3500F608682FDF3",
+      "size": 5582,
+      "sha256": "EBF19F981B54EF217FEB96BC014B0623BF7E539DED990684B0C17DFA56CE056F",
+      "textSha256": "9001A0C48F0ED7CD780AAF8DB652AB86039751499C6808C1BD170ED1D9346296",
       "embedded": "Applications\\\\applications-config.json"
     },
     {
@@ -43878,17 +43890,17 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "release/wdb-engine-release.json",
       "role": "release",
-      "size": 1914,
-      "sha256": "CB19EFC1D10B804428FD12AC2BE2ECEB0C8C70B9A18680BCB22FE60593413207",
-      "textSha256": "CB19EFC1D10B804428FD12AC2BE2ECEB0C8C70B9A18680BCB22FE60593413207",
+      "size": 1916,
+      "sha256": "CF64658E06F6D1C4299491EFAFC204265437B2169386303618D6141DCF6E35D8",
+      "textSha256": "CF64658E06F6D1C4299491EFAFC204265437B2169386303618D6141DCF6E35D8",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json"
     },
     {
       "path": "release/wdb-engine-release.json.sig",
       "role": "release",
       "size": 313,
-      "sha256": "3C01F6A2089A7DF55A1F40878113848131D91C76D30AD2ECF26332DF17AB3E3B",
-      "textSha256": "3C01F6A2089A7DF55A1F40878113848131D91C76D30AD2ECF26332DF17AB3E3B",
+      "sha256": "5C06419D015BED480C2053398BDDD97E4AB986EB176EC85418BB47A7CC26BCF1",
+      "textSha256": "5C06419D015BED480C2053398BDDD97E4AB986EB176EC85418BB47A7CC26BCF1",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json.sig"
     },
     {

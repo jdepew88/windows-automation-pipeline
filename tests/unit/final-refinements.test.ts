@@ -84,6 +84,8 @@ describe('schema 15 factory defaults', () => {
     const issues = (fn: (p: Profile) => void) => generate(named(fn)).issues.filter((i) => i.path.startsWith('system.'));
     expect(issues((p) => (p.system.systemDriveLabel = 'x'.repeat(33)))[0]).toMatchObject({ severity: 'error' });
     expect(issues((p) => (p.system.systemDriveLabel = 'Win:dows'))[0]).toMatchObject({ severity: 'error' });
+    // Typographic apostrophes are quote characters for PowerShell: refused.
+    expect(issues((p) => (p.system.systemDriveLabel = 'Joe’s PC'))[0]).toMatchObject({ severity: 'error' });
     expect(issues((p) => (p.system.systemDriveLabel = 'Windows HD'))).toEqual([]);
     expect(DRIVE_LABEL_INVALID.test('Windows SSD')).toBe(false);
     expect(issues((p) => (p.system.optionalFeatures.virtualMachinePlatform = 'disable'))[0]).toMatchObject({ severity: 'warning', path: 'system.optionalFeatures.virtualMachinePlatform' });
@@ -261,5 +263,7 @@ describe('setup-window status (no fabricated percentage)', () => {
     expect(ps).toContain('(step {1} of {2}, {3:mm\\:ss} elapsed)');
     expect(ps).toMatch(/'Applying system settings'/);
     expect(ps).toMatch(/'Removing unwanted apps'/);
+    // Each rule is its own two-element array (the comma operator); without it PowerShell flattens the list into strings.
+    expect(ps).toContain(String.raw`	,@( 'reg(\.exe)? (add|load|unload|delete)`);
   });
 });

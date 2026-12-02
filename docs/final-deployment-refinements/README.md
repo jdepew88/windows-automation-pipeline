@@ -1,6 +1,6 @@
 # Final deployment refinements (profile schema 15)
 
-This phase prepares the fourth physical test on the same computer, which runs the full eligible catalog. It builds on PR #11 (schema 14) and keeps its decisions. The engines are extended, not replaced. The signed application engine **1.9.0 is unchanged**: priorities, the security-software stage and the performance figures are produced by the configuration the builder generates and by the orchestrator, so nothing had to be re-signed.
+This phase prepares the fourth physical test on the same computer, which runs the full eligible catalog. It builds on PR #11 (schema 14) and keeps its decisions. The engines are extended, not replaced. Priorities, the security-software stage and the performance figures come from the configuration the builder generates and from the orchestrator. The signed application engine needed one change, released as **1.10.0**: its installer now also accepts a folder inside the deployment's own data folder, so that the security software can run in `<dataRoot>\Security`. Before this change the installer refused that folder, and the security stage could never have registered. The independent review found this; the simulation tests had not, because they replace the installer. Everything else in the engine is unchanged. The release is signed with the maintainer key (`SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs`) and published as the GitHub release `app-engine-1.10.0`.
 
 Physical test checklist: [full-catalog-test.md](full-catalog-test.md).
 
@@ -176,7 +176,7 @@ Kept in the catalog with the existing retry behaviour, and no cause invented wit
 
 - **Measured by the engine (unchanged):** download time and bytes, install time, waiting for Windows Update, restart downtime, active and total minutes.
 - **Derived afterwards from the engine's own timestamps:** the gaps between installations, the minutes spent waiting for the next package's download (with the longest waits named), installs from a verified download versus online, and retries.
-- **Not measured by engine 1.9.0, and listed as such:** package resolution time, installer-lock wait, network wait, retry delay, verification time.
+- **Not measured by the engine, and listed as such:** package resolution time, installer-lock wait, network wait, retry delay, verification time.
 
 **Monitor and progress window:**
 
@@ -264,7 +264,16 @@ The organizer and the startup cleanup themselves stay deferred until the invento
 - The Office log and working-folder locations used for progress.
 - The derived prefetch waits assume the engine's install timestamps are complete for every package.
 - The new performance figures are derived, not measured live.
-- The custom domain blocks automated browsers. Production is verified through deploy-wdb.pages.dev.
+- The security software is not in the health report's application table: the health engine reads the main stage's results. Its result and its registration with Windows Security are in the deployment report.
+- The security software run keeps its activity log and install lock in `<dataRoot>\Security`, so its events appear on its own card and in its own audit, not in the main activity feed.
+- If the security software is released while nobody is signed in, it starts at the next sign-in; the monitor's "run Resume-Deployment" hint is then not needed.
+- Profiles imported from an older schema keep every setting, but these behaviours now apply to them too:
+  - the install order follows the priorities;
+  - selected real-time security software installs last;
+  - the read-only inventories run;
+  - the report files are copied;
+  - the recent-activity preferences are re-checked at the end.
+- - The custom domain blocks automated browsers. Production is verified through deploy-wdb.pages.dev.
 
 ## Deferred (by design)
 
