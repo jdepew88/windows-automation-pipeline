@@ -207,3 +207,41 @@ characters Windows reports ("key ending …" is removed from every status view).
    - with no network: Failed, then a later `-Action Activate` works.
 6. The deployment with activation awaiting the technician finishes as `CompletedWithFollowUp`, and
    the report and the LAN monitor show the activation separately.
+
+## Schema 15: OneNote left out, and what the Office stage can show while it runs
+
+### OneNote is not installed with Office (default)
+
+`office.excludeOneNote` (on for new profiles; off for profiles migrated from schema 14, so they keep installing what they did) adds `<ExcludeApp ID="OneNote" />` to every `<Product>` of the Office Deployment Tool configuration. `ExcludeApp` with `ID="OneNote"` is a documented ODT option for the volume-licensed LTSC products (Standard and Professional Plus 2021/2024 both include OneNote):
+
+- [Office Deployment Tool configuration options: ExcludeApp element](https://learn.microsoft.com/deployoffice/office-deployment-tool-configuration-options#excludeapp-element)
+- [Deployment guide for OneNote](https://learn.microsoft.com/deployoffice/deployment-guide-onenote): use ExcludeApp to leave OneNote out; to add it to a volume-licensed installation later, run an online repair with a configuration that no longer excludes it (OneNoteFreeRetail is not supported with volume-licensed Office).
+
+What changes:
+
+- The 2024 configuration (`config_ProPlus.xml` / `config_standard.xml`, same file names, so `Install_Office.ps1 -Edition` still reads them) gets the `ExcludeApp` lines and is marked `adaptedByWdb: true`; with the option off it is the reviewed upstream file byte for byte. The 2021 configurations were already adapted. The pinned SHA-256 in `office-config.json` covers the adapted text, so the engine still refuses a modified file.
+- `office-config.json` records `excludedApps: ["OneNote"]` (only when something is excluded).
+- Nothing is uninstalled: the configuration has no `<Remove>` element. An OneNote that is already on the computer, or one selected separately in the application catalog, stays. The "Send to OneNote" virtual printer therefore does not come with Office; the separate printer cleanup still removes such a queue when another OneNote adds one.
+
+### Progress evidence (Office engine 1.1.0)
+
+Investigated: the Office Deployment Tool writes no machine-readable progress and does not publish the download size; `setup.exe /download` stores the installation files in the stage's working folder (`<dataRoot>\Office\work`), and with `-LogDirectory` ODT and Click-to-Run write their logs to `<dataRoot>\Office\logs` (Click-to-Run also writes `<COMPUTERNAME>-<date>-<time>.log` files to `%windir%\Temp` while it installs). So the stage reports, every 15 seconds while the installer runs, only what it can measure:
+
+| `status.json` → `progress` field | Meaning |
+|---|---|
+| `stage` | The phase (PreparingTool, Downloading, Installing, Verifying, a waiting phase, or the final status). |
+| `elapsedSeconds` | Time since this installation attempt started. |
+| `downloadedBytes` / `downloadedText` | Size of the files in the Office working folder (what `/download` has stored so far); `null` / `unavailable` when it cannot be read. |
+| `expectedBytes` / `expectedText` | Always `null`: the total is not published by ODT, so no percentage is ever computed or shown. |
+| `lastActivityUtc` | The later of the last growth of the working folder and the newest log write. |
+| `lastLogLine` / `logFile` | The last non-empty line of the newest ODT / Click-to-Run log (ASCII, at most 200 characters; product keys, URL query strings and user folder names removed). |
+| `clickToRunRunning` | Whether `OfficeClickToRun.exe` runs (`null` when not checked). |
+| `waitingReason` | For waiting phases: what the stage waits for (Windows Update, the applications, a restart, the installation lock, the network). |
+| `verification` | `NotYet`, `Checking` (Verifying), `Verified` (Succeeded: the Click-to-Run registration of the product was found) or `NotVerified`. |
+| `evidence` | `measured`, or `unavailable: <working folder / logs / processes>` for what could not be read. |
+
+`result.json` keeps the last observed block as `progress`. The evidence readers (`Get-WdoFolderBytes`, `Get-WdoLogEvidence`, `Test-WdoClickToRun`) refuse to run with `WDB_NO_SYSTEM_CHANGES` set; tests/powershell/Office.Tests.ps1 simulates them.
+
+### Prefetching Office during another stage: deferred
+
+Downloading Office ahead (ODT `/download` into a local source while WinGet installs, then `/configure` from it) would be a separate download, not a second installer, so it would not break the one-installer-at-a-time rule. It is not implemented in this release because it changes the stage's flow and recovery: the pinned `Install_Office.ps1` would have to be run twice (`-DownloadOnly -SourcePath`, later `-SkipDownload`), the 2-4 GB download would compete for bandwidth with the WinGet prefetch, the cache would need its own disk-space and integrity rules, and an interrupted prefetch would need its own recovery state. The progress evidence above shows how long the download really takes in the next physical test, which decides whether this is worth doing.

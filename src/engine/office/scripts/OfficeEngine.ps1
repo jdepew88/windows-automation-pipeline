@@ -30,7 +30,7 @@ param([string] $ConfigPath)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:WdoVersion = '1.0.0'
+$script:WdoVersion = '1.1.0'
 $script:WdoEventSource = 'WindowsDeploymentBuilder'
 $script:WdoLogFile = $null
 $script:WdoStatusFile = $null
@@ -86,10 +86,12 @@ function Write-WdoLog {
 
 <# status.json for the orchestrator, the progress window and the LAN monitor. #>
 function Set-WdoStatus {
-    param([string] $Phase, [string] $Detail, [hashtable] $State, [string] $LastError = '')
+    param([string] $Phase, [string] $Detail, [hashtable] $State, [string] $LastError = '', $Progress = $null)
     if (-not $script:WdoStatusFile) { return }
     $o = [ordered]@{ phase = $Phase; detail = $Detail; updatedUtc = (Get-WdoNow).ToString('o'); engineVersion = $script:WdoVersion; reboots = 0; done = 0; total = 1
-                     product = $script:WdoProductName; attempts = $(if ($State) { @($State.attempts).Count } else { 0 }); lastError = $LastError }
+                     product = $script:WdoProductName; attempts = $(if ($State) { @($State.attempts).Count } else { 0 }); lastError = $LastError
+                     # Engine 1.1.0: what can be observed of the installation (never a percentage).
+                     progress = $(if ($Progress) { $Progress } else { New-WdoProgress $Phase $Detail }) }
     try { Write-WdoJson $script:WdoStatusFile $o } catch { Write-WdoLog "Could not write status.json: $($_.Exception.Message)" 'WARN' }
 }
 
@@ -300,10 +302,131 @@ function Unregister-WdoTask {
 # Decisions
 # ------------------------------------------------------------------------------------------------
 
+# ------------------------------------------------------------------------------------------------
+# Progress evidence (engine 1.1.0). Only what Windows and the Office Deployment Tool expose: the size
+# of the files in the stage's working folder (where setup.exe /download stores Office), the newest
+# Click-to-Run / ODT log and its last line, and whether Click-to-Run runs. The total download size
+# is not published by the Office Deployment Tool, so no percentage is ever computed.
+# ------------------------------------------------------------------------------------------------
+
+$script:WdoProgressState = @{ bytes = $null; growthUtc = $null; last = $null }
+
+<# Total size of the files below $Dir (bytes), $null when it cannot be read. #>
+function Get-WdoFolderBytes {
+    param([string] $Dir)
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Reading the Office working folder refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir)) { return $null }
+    $sum = [int64] 0
+    foreach ($f in @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force -ErrorAction SilentlyContinue)) { $sum += [int64] $f.Length }
+    return $sum
+}
+
+<# The newest *.log in $Dirs written since $Since: @{ file; writeUtc; line } or $null. #>
+function Get-WdoLogEvidence {
+    param([string[]] $Dirs, [DateTime] $Since)
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Reading the Office logs refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    $logs = @()
+    foreach ($d in @($Dirs | Where-Object { $_ -and (Test-Path -LiteralPath $_) })) {
+        $logs += @(Get-ChildItem -LiteralPath $d -Filter '*.log' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $Since -and $_.Name -ne 'engine.log' })
+    }
+    $newest = @($logs | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
+    if (-not $newest.Count) { return $null }
+    $line = ''
+    try {
+        $fs = New-Object IO.FileStream($newest[0].FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+            $len = [Math]::Min([int64] 8192, $fs.Length)
+            [void] $fs.Seek(-$len, [IO.SeekOrigin]::End)
+            $buf = New-Object byte[] $len
+            [void] $fs.Read($buf, 0, $len)
+            $text = [Text.Encoding]::UTF8.GetString($buf)
+            if ($text.IndexOf([char] 0) -ge 0) { $text = [Text.Encoding]::Unicode.GetString($buf) }
+            $line = @($text -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1
+        } finally { $fs.Dispose() }
+    } catch { }
+    return @{ file = $newest[0].Name; writeUtc = $newest[0].LastWriteTimeUtc; line = [string] $line }
+}
+
+function Test-WdoClickToRun {
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Reading processes refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    return [bool] (Get-Process -Name 'OfficeClickToRun' -ErrorAction SilentlyContinue)
+}
+
+<# A log line for people: ASCII, at most 200 characters, nothing that looks like a product key, path user names or URLs with query strings. #>
+function Protect-WdoLogLine {
+    param([string] $Line)
+    $t = ([string] $Line) -replace '[^\x20-\x7E]', ' '
+    $t = $t -replace '[A-Za-z0-9]{5}(-[A-Za-z0-9]{5}){4}', '<key removed>'
+    $t = $t -replace '(?i)(PIDKEY|ProductKey|key)\s*[=:]\s*\S+', '$1=<removed>'
+    $t = $t -replace '(?i)(https?://[^\s?]+)\?\S*', '$1?<query removed>'
+    $t = $t -replace '(?i)C:\\Users\\[^\\\s]+', 'C:\Users\<user>'
+    $t = ($t -replace '\s+', ' ').Trim()
+    if ($t.Length -gt 200) { $t = $t.Substring(0, 197) + '...' }
+    return $t
+}
+
+function Format-WdoBytes { param($Bytes) if ($null -eq $Bytes) { return 'unavailable' } if ([double] $Bytes -ge 1GB) { return ('{0:N2} GB' -f ([double] $Bytes / 1GB)) } return ('{0:N0} MB' -f ([double] $Bytes / 1MB)) }
+
+$script:WdoNoTotal = 'The total download size is not published by the Office Deployment Tool, so no percentage is shown.'
+
+<# The progress block of status.json for a waiting or checking phase (nothing measured). #>
+function New-WdoProgress {
+    param([string] $Phase, [string] $Detail)
+    $verification = 'NotYet'
+    if ($Phase -eq 'Verifying') { $verification = 'Checking' } elseif ($Phase -eq 'Succeeded') { $verification = 'Verified' } elseif ($Phase -in 'Failed', 'Offline', 'CompletedWithFollowUp') { $verification = 'NotVerified' }
+    $last = $script:WdoProgressState.last
+    [ordered]@{
+        stage           = $Phase
+        elapsedSeconds  = $(if ($last) { $last.elapsedSeconds } else { $null })
+        downloadedBytes = $(if ($last) { $last.downloadedBytes } else { $null })
+        downloadedText  = $(if ($last) { $last.downloadedText } else { 'unavailable' })
+        expectedBytes   = $null
+        expectedText    = $script:WdoNoTotal
+        lastActivityUtc = $(if ($last) { $last.lastActivityUtc } else { $null })
+        lastLogLine     = $(if ($last) { $last.lastLogLine } else { '' })
+        logFile         = $(if ($last) { $last.logFile } else { '' })
+        clickToRunRunning = $null
+        waitingReason   = $(if ($Phase -match '^(Waiting|RebootDeferred)') { $Detail } else { '' })
+        verification    = $verification
+        evidence        = 'unavailable'
+    }
+}
+
+<# The progress block while the installer runs: measured evidence only, 'unavailable' otherwise. #>
+function Get-WdoProgress {
+    param([hashtable] $Paths, [string] $Phase, [DateTime] $Started)
+    $now = Get-WdoNow
+    $bytes = $null; $log = $null; $c2r = $null; $notes = @()
+    try { $bytes = Get-WdoFolderBytes $Paths.Work } catch { $notes += 'working folder' }
+    $dirs = @($Paths.Logs, (Join-Path ([string] $env:SystemRoot) 'Temp'))
+    try { $log = Get-WdoLogEvidence $dirs $Started } catch { $notes += 'logs' }
+    try { $c2r = Test-WdoClickToRun } catch { $notes += 'processes' }
+    $ps = $script:WdoProgressState
+    if ($null -ne $bytes -and ($null -eq $ps.bytes -or [int64] $bytes -ne [int64] $ps.bytes)) { $ps.growthUtc = $now; $ps.bytes = $bytes }
+    $activity = @(@($ps.growthUtc, $(if ($log) { $log.writeUtc } else { $null })) | Where-Object { $_ } | Sort-Object -Descending | Select-Object -First 1)
+    $o = [ordered]@{
+        stage           = $Phase
+        elapsedSeconds  = [int] [Math]::Max(0, ($now - $Started).TotalSeconds)
+        downloadedBytes = $bytes
+        downloadedText  = $(if ($null -ne $bytes) { "$(Format-WdoBytes $bytes) in the Office working folder" } else { 'unavailable' })
+        expectedBytes   = $null
+        expectedText    = $script:WdoNoTotal
+        lastActivityUtc = $(if ($activity.Count) { ([DateTime] $activity[0]).ToUniversalTime().ToString('o') } else { $null })
+        lastLogLine     = $(if ($log) { Protect-WdoLogLine $log.line } else { '' })
+        logFile         = $(if ($log) { [string] $log.file } else { '' })
+        clickToRunRunning = $c2r
+        waitingReason   = ''
+        verification    = 'NotYet'
+        evidence        = $(if ($notes.Count) { "unavailable: $($notes -join ', ')" } else { 'measured' })
+    }
+    $ps.last = $o
+    return $o
+}
+
 $script:WdoPhaseText = @{
     Preparing     = 'Preparing the Office installation.'
     PreparingTool = 'Preparing the Microsoft Office Deployment Tool.'
-    Downloading   = 'Downloading the Office installation files from Microsoft. This takes a while and shows no progress.'
+    Downloading   = 'Downloading the Office installation files from Microsoft. This takes a while; the size downloaded so far is shown when it can be measured (the total is not published).'
     Installing    = 'Installing Office.'
     Verifying     = 'Verifying the Office installation.'
 }
@@ -340,6 +463,8 @@ function Complete-Wdo {
         source           = [ordered]@{ installer = $Config.installer.source; configuration = $Config.configuration.source }
         logs             = $Paths.Logs
         activated        = $false
+        # Engine 1.1.0: the last observed installation evidence (download size in the working folder, log), or $null.
+        progress         = $script:WdoProgressState.last
     }
     Write-WdoJson $Paths.Result $result
     $markerDir = Split-Path -Parent $Paths.Marker
@@ -368,7 +493,7 @@ function Watch-WdoInstaller {
         }
         $phase = Get-WdoInstallerActivity $Paths.Work
         if ($phase -ne $last) { Write-WdoLog "Phase: $phase"; Add-WdbActivity $Config.dataRoot 'office' $script:WdoPhaseText[$phase]; $last = $phase }
-        Set-WdoStatus $phase $script:WdoPhaseText[$phase] $State
+        Set-WdoStatus $phase $script:WdoPhaseText[$phase] $State '' (Get-WdoProgress $Paths $phase $Started)
         Wait-Wdo $script:WdoPollSeconds
     }
 }

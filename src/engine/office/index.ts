@@ -30,7 +30,7 @@ import { sha256, utf8 } from '../deployment/sha256';
  * activates Office: activation is a separate, optional final stage (src/engine/activation).
  */
 
-export const OFFICE_ENGINE_VERSION = '1.0.0';
+export const OFFICE_ENGINE_VERSION = '1.1.0';
 export const OFFICE_TASK_NAME = 'Office';
 export const OFFICE_ENGINE_FILE = 'OfficeEngine.ps1';
 export const OFFICE_INSTALLER_FILE = 'Install-OfficeEngine.ps1';
@@ -105,16 +105,55 @@ const crlf = (s: string): string => s.replace(/\r?\n/g, '\r\n');
 /** Same normalization as the deployment's text hash: what survives extraction from the answer file. */
 const textSha256 = (s: string): string => sha256(utf8(s.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim()));
 
-/** The configuration file shipped for a product: the 2024 installer's own, or the adapted 2021 one. */
-export function officeConfiguration(info: OfficeProductInfo): { name: string; content: string; upstreamPath: string; unchanged: boolean } {
+/**
+ * Schema 15: applications left out of Office with ODT's documented <ExcludeApp> element
+ * (learn.microsoft.com/deployoffice/office-deployment-tool-configuration-options#excludeapp-element).
+ * OneNote: an existing OneNote, or one selected separately, is never uninstalled by this.
+ */
+export const OFFICE_EXCLUDABLE_APPS = ['OneNote'] as const;
+export const officeExcludedApps = (p: Profile): string[] => (p.office.excludeOneNote ? ['OneNote'] : []);
+
+/** Adds <ExcludeApp ID="..." /> to every <Product> of an ODT configuration (idempotent). */
+export function withExcludedApps(xml: string, apps: readonly string[]): string {
+  if (!apps.length) return xml;
+  const eol = xml.includes('\r\n') ? '\r\n' : '\n';
+  const out: string[] = [];
+  let inProduct = false;
+  let present = new Set<string>();
+  let indent = '      ';
+  for (const line of xml.split(/\r?\n/)) {
+    const t = line.trim();
+    if (/^<Product\b/.test(t) && !t.endsWith('/>')) {
+      inProduct = true;
+      present = new Set();
+    } else if (inProduct && t.startsWith('</Product>')) {
+      for (const a of apps) if (!present.has(a.toLowerCase())) out.push(`${indent}<ExcludeApp ID="${a}" />`);
+      inProduct = false;
+    } else if (inProduct && t.startsWith('<')) {
+      indent = line.slice(0, line.length - line.trimStart().length);
+      const m = /^<ExcludeApp\s+ID="([^"]+)"/i.exec(t);
+      if (m) present.add((m[1] ?? "").toLowerCase());
+    }
+    out.push(line);
+  }
+  return out.join(eol);
+}
+
+/**
+ * The configuration file shipped for a product: the 2024 installer's own, or the adapted 2021 one.
+ * Schema 15: with excluded applications (OneNote) the 2024 file is adapted too (same file name, so
+ * the installer's -Edition mode still reads it; only <ExcludeApp> lines are added).
+ */
+export function officeConfiguration(info: OfficeProductInfo, excludedApps: readonly string[] = []): { name: string; content: string; upstreamPath: string; unchanged: boolean } {
   if (info.version === 2024) {
     // The installer's -Edition mode reads config_<edition>.xml next to itself (and checks the channel and product).
     const name = info.edition === 'ProPlus' ? 'config_ProPlus.xml' : 'config_standard.xml';
-    return { name, content: info.edition === 'ProPlus' ? config2024ProPlus : config2024Standard, upstreamPath: name, unchanged: true };
+    const content = withExcludedApps(info.edition === 'ProPlus' ? config2024ProPlus : config2024Standard, excludedApps);
+    return { name, content, upstreamPath: name, unchanged: excludedApps.length === 0 };
   }
   return {
     name: `config-2021-${info.edition}.xml`,
-    content: info.edition === 'ProPlus' ? config2021ProPlus : config2021Standard,
+    content: withExcludedApps(info.edition === 'ProPlus' ? config2021ProPlus : config2021Standard, excludedApps),
     upstreamPath: info.edition === 'ProPlus' ? 'config_ProPlus.xml' : 'config_standard.xml',
     unchanged: false,
   };
@@ -139,7 +178,7 @@ export function officeWaitForApplicationsHours(p: Profile): number {
 export function officeConfig(p: Profile) {
   const info = officeProduct(p);
   if (!info) return null;
-  const cfg = officeConfiguration(info);
+  const cfg = officeConfiguration(info, officeExcludedApps(p));
   const src = OFFICE_SOURCES[info.version];
   return {
     schemaVersion: 1,
@@ -157,6 +196,8 @@ export function officeConfig(p: Profile) {
     },
     configuration: { file: cfg.name, textSha256: textSha256(cfg.content), source: { repository: OFFICE_REPOSITORY, branch: src.branch, commit: src.commit, path: cfg.upstreamPath }, adaptedByWdb: !cfg.unchanged },
     removeMsiOffice: p.office.removeMsiOffice,
+    // Schema 15: only when something is excluded, so earlier configurations keep their shape.
+    ...(officeExcludedApps(p).length ? { excludedApps: officeExcludedApps(p) } : {}),
     minimumFreeSpaceGB: OFFICE_MIN_FREE_GB,
     // ODT downloads about 2-4 GB and may be quiet for a long time; the engine checks the processes, not the output.
     installTimeoutMinutes: 240,
@@ -179,7 +220,8 @@ const README = (p: Profile): string => {
 Product:   ${info.displayName} (${info.productId}, channel ${info.channel})
 Installer: Install_Office.ps1 from ${OFFICE_REPOSITORY}
            branch ${OFFICE_SOURCES[2024].branch}, commit ${OFFICE_SOURCES[2024].commit} (unchanged)
-Config:    ${officeConfiguration(info).name} from branch ${OFFICE_SOURCES[info.version].branch}, commit ${OFFICE_SOURCES[info.version].commit}${officeConfiguration(info).unchanged ? ' (unchanged)' : ' (adapted: no automatic activation, no unconditional RemoveMSI)'}
+Config:    ${officeConfiguration(info, officeExcludedApps(p)).name} from branch ${OFFICE_SOURCES[info.version].branch}, commit ${OFFICE_SOURCES[info.version].commit}${officeConfiguration(info, officeExcludedApps(p)).unchanged ? ' (unchanged)' : info.version === 2024 ? ' (adapted: ExcludeApp lines added)' : ' (adapted: no automatic activation, no unconditional RemoveMSI)'}${officeExcludedApps(p).length ? `
+           Not installed: ${officeExcludedApps(p).join(', ')} (ExcludeApp; an existing ${officeExcludedApps(p).join(', ')} is never uninstalled)` : ''}
 
 OfficeEngine.ps1 runs as SYSTEM from the scheduled task ${TASK_PATH}${OFFICE_TASK_NAME}:
   1. waits until Windows Update${applicationsActive(p) ? ' and the WinGet applications' : ''} have finished and no restart is pending;
@@ -198,7 +240,7 @@ Office is NOT activated by this stage. Logs: ${DATA_ROOT}\\Office\\logs
 export function officeAssets(p: Profile): DeploymentAsset[] {
   const info = officeProduct(p);
   if (!info) return [];
-  const cfg = officeConfiguration(info);
+  const cfg = officeConfiguration(info, officeExcludedApps(p));
   return [
     { name: OFFICE_ENGINE_FILE, content: crlf(engineSource), mime: 'text/plain', description: 'Office stage engine (runs as SYSTEM from its scheduled task)', group: 'office' },
     { name: OFFICE_INSTALLER_FILE, content: crlf(installerSource), mime: 'text/plain', description: 'Installs the Office stage engine and registers its task', group: 'office' },
