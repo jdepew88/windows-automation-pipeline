@@ -17,6 +17,7 @@ import { HEALTH_SHORTCUT, healthActive } from './health';
 import { migrationActive, settingsRestoreActive } from './migration/plan';
 import { NETWORK_READINESS_LABEL, NO_NETWORK_TITLE, NO_NETWORK_WARNING, networkReadiness } from '../features/wifi';
 import { officeActive } from './office';
+import { recentActivityExceptions, recentActivityState } from './recent-activity';
 
 import { PROFILE_FILE_NAME } from './deployment';
 
@@ -71,14 +72,10 @@ export type Touchscreen = Profile['accounts']['touchscreen'];
 
 /** Schema 12/13: what the Start and File Explorer recent-item options do, in one line. */
 function recentActivityText(p: Profile): string {
-  const hidden = [
-    p.start.hideRecentFiles ? 'recent files (Start, Jump Lists, Explorer)' : '',
-    p.explorer.hideRecentInHome ? 'recent files in Explorer Home' : '',
-    p.explorer.hideFrequentFolders ? 'frequent folders' : '',
-    p.start.hideRecentlyAddedApps ? 'recently added apps' : '',
-    p.start.hideRecommendations ? 'recommendations' : '',
-  ].filter(Boolean);
-  return hidden.length ? `Hidden: ${hidden.join(', ')}` : 'Windows default (shown)';
+  const state = recentActivityState(p);
+  if (state === 'all') return 'Off everywhere: recent files, recently added and most used apps, recommendations, Explorer recent files and frequent folders, search history and activity history';
+  if (state === 'none') return 'Windows default (shown)';
+  return `Off, except: ${recentActivityExceptions(p).join(', ')}`;
 }
 
 /** The device profiles the answers recommend: Laptop for laptops, Touchscreen / 2-in-1 for tablets and touchscreens. */
@@ -445,7 +442,9 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
       office: officeActive(p) ? (((SETTINGS_BY_PATH.get('office.product')?.choices as { value: string; label: string }[] | undefined) ?? []).find((c) => c.value === p.office.product)?.label ?? p.office.product) : 'None',
     },
     personalization: {
-      startPins: p.start.pinsMode === 'empty' ? 'Empty (no standard or promotional pins)' : p.start.pinsMode === 'custom' ? 'Custom layout' : 'Windows default',
+      startPins: p.start.pinsMode === 'minimal' ? 'Microsoft Edge and Settings (initial layout; the user can change it)' : p.start.pinsMode === 'empty' ? 'Empty (no standard or promotional pins)' : p.start.pinsMode === 'custom' ? 'Custom layout' : 'Windows default',
+      allAppsView: p.start.allAppsView === 'windowsDefault' ? 'Windows default' : `${{ list: 'List (alphabetical)', grid: 'Grid', category: 'Category' }[p.start.allAppsView]} on the redesigned Start menu; earlier builds are already alphabetical`,
+      printers: [p.system.removePrintToPdf ? 'Microsoft Print to PDF removed' : '', p.system.removeOneNotePrinter ? 'OneNote printer removed' : ''].filter(Boolean).join(', ') || 'Unchanged',
       taskbarPins: p.taskbar.icons === 'empty' ? 'Empty' : p.taskbar.icons === 'custom' ? 'Custom layout' : 'Windows default',
       recentActivity: recentActivityText(p),
       displayScaling: !p.display.optimizeScaling
@@ -464,14 +463,14 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
     updates: {
       initial: p.windowsUpdate.enabled ? `Automatic after the first sign-in: every applicable update, restarts and resumes (at most ${p.windowsUpdate.maxReboots} restarts, ${p.windowsUpdate.maxRuntimeHours} h); feature updates ${p.windowsUpdate.featureUpdates === 'skip' ? 'skipped' : 'installed'}` : 'Off: Windows updates itself on its own schedule',
       ongoing: ongoingPolicyText(p),
-      optionalDrivers: p.windowsUpdate.drivers === 'exclude' ? 'Not installed' : p.windowsUpdate.drivers === 'include' ? 'Installed' : 'Follow the Windows Update policy',
+      optionalDrivers: p.windowsUpdate.drivers === 'exclude' ? 'Not part of WDB’s update passes (Windows’ own driver servicing is unchanged)' : p.windowsUpdate.drivers === 'include' ? 'Installed' : 'Follow the Windows Update policy',
       previews: p.windowsUpdate.previewUpdates ? 'Installed' : 'Not installed',
       timing: ongoingPolicyTiming(p),
     },
     drivers: {
       summary: p.drivers.enabled
         ? 'Windows will identify hardware, use compatible existing or Windows Update drivers, and report any missing drivers.'
-        : 'Off: the deployment does not install or change drivers.',
+        : 'WDB driver engine off: Windows installs drivers itself (Plug and Play and its normal Windows Update servicing); the health report lists any device still missing a driver.',
       detail: p.drivers.enabled
         ? `Detected on the installed computer, not by this website.${p.windowsUpdate.enabled && p.updates.excludeDrivers && p.windowsUpdate.drivers === 'followPolicy' ? ' Windows Update is set not to install drivers, so missing ones come from the Windows driver store or approved offline packages, or are reported.' : p.windowsUpdate.enabled && p.drivers.useWindowsUpdate && resolveDrivers(p) === 'include' ? ' Windows Update goes first and may supply compatible drivers; the driver stage handles only what is still missing.' : ''}`
         : null,

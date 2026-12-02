@@ -137,6 +137,30 @@ export const settings: SettingDef[] = [
     advanced: false,
     verification: 'documented',
   },
+  {
+    path: 'privacy.disableSearchHistory',
+    section: 'privacy',
+    label: 'Turn off search history on this device',
+    control: 'checkbox',
+    description: 'On (default): Windows Search does not keep or suggest your recent searches. This is the "Search history on this device" switch under Settings › Privacy & security › Search permissions, set for every new user; each user can turn it back on.',
+    applicability: 'Windows 10 2004+ / Windows 11',
+    stages: ['defaultUser'],
+    mapping: `${HKU_DEFAULT}\\Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings\\IsDeviceSearchHistoryEnabled = 0`,
+    advanced: false,
+    verification: 'unverified',
+  },
+  {
+    path: 'privacy.disableActivityHistory',
+    section: 'privacy',
+    label: 'Turn off activity history',
+    control: 'checkbox',
+    description: 'On (default): Windows does not record or upload the apps, files and websites you used (activity history). Sets the policies "Allow publishing of User Activities" and "Allow upload of User Activities" to disabled.',
+    applicability: 'Windows 10 1803+ / Windows 11',
+    stages: ['specialize'],
+    mapping: `${HKLM_POLICIES}\\Windows\\System\\{PublishUserActivities, UploadUserActivities} = 0`,
+    advanced: false,
+    verification: 'documented',
+  },
 ];
 
 const APP_SUGGESTION_NAMES = [
@@ -211,4 +235,8 @@ foreach( $name in $names ) {
   if (p.disableBingResults) du.append(regAdd(`${HKU_DEFAULT}\\Software\\Policies\\Microsoft\\Windows\\Explorer`, 'DisableSearchBoxSuggestions', 1));
   if (p.disableCopilot) du.append(regAdd(`${HKU_DEFAULT}\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot`, 'TurnOffWindowsCopilot', 1));
   if (p.disableRecall) sp.append(regAdd(`${HKLM_POLICIES}\\Windows\\WindowsAI`, 'DisableAIDataAnalysis', 1));
+  if (p.disableSearchHistory) du.append(regAdd(`${HKU_DEFAULT}\\Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings`, 'IsDeviceSearchHistoryEnabled', 0));
+  if (p.disableActivityHistory) {
+    sp.append([regAdd(`${HKLM_POLICIES}\\Windows\\System`, 'PublishUserActivities', 0), regAdd(`${HKLM_POLICIES}\\Windows\\System`, 'UploadUserActivities', 0)].join('\n'));
+  }
 }

@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
  * its applications until the technician adopts the new profile defaults.
  */
 
-const CATALOG_SIZE = 287; // catalog audit 2026-11-27
+const CATALOG_SIZE = 288; // catalog audit 2026-11-27 plus Intel XTU (schema 14)
 const wiz = (page: Page) => page.getByTestId('wizard');
 const next = (page: Page) => wiz(page).locator('[data-wiz="top-next"]').click();
 const catalog = (page: Page) => wiz(page).getByTestId('app-catalog');

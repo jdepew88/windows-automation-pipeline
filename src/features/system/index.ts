@@ -192,7 +192,42 @@ export const settings: SettingDef[] = [
     advanced: false,
     verification: 'unverified',
   },
+  {
+    path: 'system.removePrintToPdf',
+    section: 'system',
+    label: 'Remove the Microsoft Print to PDF virtual printer',
+    control: 'checkbox',
+    description:
+      'On (default): turns off the Windows optional feature "Microsoft Print to PDF" at the end of the deployment and verifies its state (no restart is forced; Windows may finish the change at the next restart). Applications that save PDFs themselves are not affected. It can be turned back on in Windows Features. Without a deployment stage it runs at the first sign-in instead.',
+    applicability: 'Windows 10/11',
+    stages: ['firstLogon'],
+    mapping: 'WindowsExperience.ps1 (finalization, SYSTEM): Disable-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -NoRestart, then Get-WindowsOptionalFeature (Disabled / DisablePending)',
+    advanced: false,
+    verification: 'documented',
+  },
+  {
+    path: 'system.removeOneNotePrinter',
+    section: 'system',
+    label: 'Remove the OneNote (Send to OneNote) virtual printer',
+    control: 'checkbox',
+    description:
+      'On (default): after the applications and Office have installed, removes only print queues confidently identified as OneNote by both the name ("OneNote (Desktop)", "Send To OneNote 16", "OneNote for Windows 10", ...) and a OneNote driver or port, on a local queue. OneNote itself and physical or network printers are never touched. OneNote can add its queue again when it runs. Needs the deployment (the queue appears only after Office or OneNote is installed).',
+    applicability: 'Windows 10/11 with OneNote installed; deployments that run the deployment engine',
+    stages: ['firstLogon'],
+    mapping: 'WindowsExperience.ps1 (finalization, SYSTEM): Get-Printer, Test-WdxOneNoteQueue (name AND driver/port), Remove-Printer, verified with Get-Printer',
+    advanced: false,
+    verification: 'unverified',
+  },
 ];
+
+/**
+ * Schema 14: without a deployment (nothing runs at the end), Microsoft Print to PDF is turned off at
+ * the first sign-in. With a deployment, WindowsExperience.ps1 does it at the end and verifies it.
+ */
+export function modifyPrinters(ctx: GenContext, deploymentRuns: boolean): void {
+  if (deploymentRuns || !ctx.profile.system.removePrintToPdf) return;
+  ctx.seq.firstLogon.append("try { Disable-WindowsOptionalFeature -Online -FeatureName 'Printing-PrintToPDFServices-Features' -NoRestart -ErrorAction 'Stop' | Out-Null; } catch { Write-Warning \"Microsoft Print to PDF could not be turned off: $_\"; }");
+}
 
 export function modify(ctx: GenContext): void {
   const s = ctx.profile.system;

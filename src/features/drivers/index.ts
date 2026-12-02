@@ -47,10 +47,10 @@ export const settings: SettingDef[] = [
   {
     path: 'drivers.enabled',
     section: 'drivers',
-    label: 'Detect hardware automatically and provision drivers',
+    label: 'WDB Hardware-aware Driver Engine: detect hardware and provision drivers (opt-in)',
     control: 'checkbox',
     description:
-      'On the installed computer, a SYSTEM task identifies every device by its hardware IDs, keeps every working driver, lets Windows Update go first and installs a verified driver only where one is missing or not working. Everything else is reported with what to do.',
+      'Off (default): WDB does not install, replace or optimize drivers itself. Windows keeps doing what it always does: Plug and Play installs the drivers it has, and Windows Update keeps offering drivers through its normal servicing. The health report still lists devices with a missing or failing driver and what to do. On: on the installed computer, a SYSTEM task identifies every device by its hardware IDs, keeps every working driver, lets Windows Update go first and installs a verified driver only where one is missing or not working. Everything else is reported with what to do.',
     applicability: APPLIES,
     risk: 'Driver installation can restart the computer (with a warning). Tested with simulated hardware only.',
     stages: ['specialize', 'firstLogon'],
@@ -184,7 +184,7 @@ export function validate(p: Profile, issues: Issue[]): void {
   const [min, max] = DRIVER_LIMITS.maxReboots;
   if (d.maxReboots < min || d.maxReboots > max) err('drivers.maxReboots', `Must be between ${min} and ${max}.`);
   // The Windows Update driver policy is explained on the card and in the report, not warned about:
-  // the owner default (drivers withheld from Windows Update) is a deliberate, valid combination.
+  // a deliberate, valid combination.
   const ids = new Set<string>();
   for (const v of d.verifiedPackages) {
     if (ids.has(v.id)) err('drivers.verifiedPackages', `Two verified packages have the id "${v.id}".`);

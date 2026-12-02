@@ -29,7 +29,18 @@ import { orchestrationContract } from '../../src/engine/orchestration';
 import { importProfile, ownerDefaults } from '../../src/engine/profiles';
 import { SCHEMA_VERSION } from '../../src/engine/schema/profile';
 import { reviewSummary } from '../../src/engine/quick';
-import { errorsOf, generateOk, profile } from './helpers';
+import { errorsOf, generateOk, profile as baseProfile } from './helpers';
+import type { Profile } from '../../src/engine/schema/profile';
+
+/**
+ * Schema 14: the driver engine is opt-in (off for new profiles). These tests cover the engine, so their
+ * profiles turn it on, with the Windows Update driver choice it had before (follow the policy).
+ */
+const withDrivers = (p: Profile) => {
+  p.drivers.enabled = true;
+  p.windowsUpdate.drivers = 'followPolicy';
+};
+const profile = (mutate?: (p: Profile) => void, name?: string) => baseProfile((p) => (withDrivers(p), mutate?.(p)), name);
 import { FIXTURE_DRIVER_PACKAGES, fixtureInf } from '../powershell/deployment-fixture';
 
 /** Phase 8: hardware-aware driver provisioning (website side, contracts and static safety checks). */
@@ -87,8 +98,20 @@ function inventory(mutate?: (i: Record<string, unknown> & { devices: Record<stri
 }
 
 describe('driver policy and engine configuration', () => {
-  it('new deployments start with safe defaults; the configuration carries the policy, timing and identification data', () => {
+  it('schema 14: new deployments leave drivers to Windows: the WDB driver engine is off and WDB update passes exclude drivers, without the system-wide policy', () => {
     const p = ownerDefaults();
+    expect(p.drivers.enabled).toBe(false);
+    expect(p.windowsUpdate.drivers).toBe('exclude');
+    expect(p.updates.excludeDrivers).toBe(false);
+    const r = generateOk(baseProfile());
+    // Windows' own driver servicing is not blocked: no ExcludeWUDriversInQualityUpdate policy is written.
+    expect(r.embeddedFiles.find((x) => x.path.endsWith('Specialize.ps1'))!.content).not.toMatch(/reg\.exe add .*ExcludeWUDriversInQualityUpdate/);
+    expect(r.embeddedFiles.some((x) => x.path.includes('\\Drivers\\'))).toBe(false);
+  });
+
+  it('when turned on, the engine starts with safe defaults; the configuration carries the policy, timing and identification data', () => {
+    const p = ownerDefaults();
+    withDrivers(p);
     expect(p.schemaVersion).toBe(SCHEMA_VERSION);
     expect(p.drivers).toMatchObject({ enabled: true, useWindowsUpdate: true, resolveMissing: true, includeOfflinePackages: true, optionalReplacements: 'never', reportUnresolved: true, networkBootstrap: true, bundle: null, verifiedPackages: [], approvals: [] });
     const c = driversConfig(p);
@@ -314,11 +337,13 @@ describe('static safety checks of the driver engine', () => {
 
 describe('Quick Deployment', () => {
   it('summarises the driver stage without implying the website can see the hardware', () => {
-    const s = reviewSummary(ownerDefaults());
+    const on = ownerDefaults();
+    withDrivers(on);
+    const s = reviewSummary(on);
     expect(s.drivers.summary).toBe('Windows will identify hardware, use compatible existing or Windows Update drivers, and report any missing drivers.');
     expect(s.drivers.detail).toMatch(/^Detected on the installed computer, not by this website\./);
     const off = ownerDefaults();
     off.drivers.enabled = false;
-    expect(reviewSummary(off).drivers.summary).toMatch(/^Off/);
+    expect(reviewSummary(off).drivers.summary).toMatch(/^WDB driver engine off: Windows installs drivers itself .*health report lists any device still missing a driver/);
   });
 });

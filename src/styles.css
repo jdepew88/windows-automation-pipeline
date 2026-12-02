@@ -4622,3 +4622,13 @@ details.drv-tr.attention {
     padding-left: 4px;
   }
 }
+
+/* Schema 14: Install All / Clear All above both application catalogs. */
+.bulk-bar { display: grid; gap: 0.5rem; padding: 0.75rem 1rem; margin-bottom: 0.75rem; border: 1px solid var(--border, #d0d7de); border-radius: 10px; background: var(--surface-2, transparent); }
+.bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.bulk-result:empty { display: none; }
+.bulk-facts { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.25rem; }
+.bulk-held summary { cursor: pointer; }
+.bulk-held > div { margin: 0.35rem 0 0 1rem; overflow-wrap: anywhere; }
+.recent-master .check strong { font-weight: 600; }
+.bulk-panel > summary { cursor: pointer; }

@@ -393,7 +393,7 @@ test('schema 13: display scaling and recent activity in the review; the Advanced
   await expect(pers).toContainText('Display scaling');
   await expect(pers).toContainText('Automatic after the graphics drivers');
   await expect(pers).toContainText('Recent activity');
-  await expect(pers).toContainText('Hidden:');
+  await expect(pers).toContainText('Off everywhere:'); // schema 14: recent activity off everywhere
   // Advanced: Hardware & Drivers › Display scaling, the fixed rule.
   await advanced(page);
   await adv(page, 'section-drivers');

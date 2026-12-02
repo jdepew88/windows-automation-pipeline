@@ -3231,6 +3231,39 @@
       }
     },
     {
+      "id": "intel-xtu",
+      "displayName": "Intel Extreme Tuning Utility (XTU)",
+      "packageIdentifier": "Intel.IntelExtremeTuningUtility",
+      "source": "winget",
+      "category": "hardware",
+      "description": "Intel's monitoring and tuning tool for unlocked Intel desktop processors. Opt-in only: it is never selected because of the hardware, and the deployment never applies tuning, overclocking or voltage changes.",
+      "architectures": [
+        "x64"
+      ],
+      "scope": "unknown",
+      "installerType": "burn",
+      "license": "Proprietary",
+      "requires": [],
+      "interaction": "silent",
+      "accountSignIn": false,
+      "reboot": "mayRequire",
+      "publisher": "Intel Corporation",
+      "kind": "manufacturer",
+      "removal": "caution",
+      "upgrade": "winget",
+      "hardware": {
+        "requirement": "An unlocked Intel desktop processor supported by XTU (for example K, KF or KS models)",
+        "vendors": [
+          "Intel"
+        ]
+      },
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-12-02",
+        "method": "winget-pkgs 81f22e26 manifests/i/Intel/IntelExtremeTuningUtility/7.14.2.69 (installer + Intel.IntelExtremeTuningUtility.locale.en-US.yaml; folder last changed in 076c9347): Intel(R) Extreme Tuning Utility 7.14.2.69, publisher Intel Corporation; burn installer (WinGet supplies the silent switches); no scope declared; package agreement (accepted by --accept-package-agreements)"
+      }
+    },
+    {
       "id": "lenovo-system-update",
       "displayName": "Lenovo System Update",
       "packageIdentifier": "Lenovo.SystemUpdate",

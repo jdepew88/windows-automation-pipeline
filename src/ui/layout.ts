@@ -132,6 +132,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     { title: 'Diagnostic data', paths: ['privacy.diagnosticData', 'privacy.disableTailoredExperiences', 'privacy.disableInkingTypingCollection'] },
     { title: 'Advertising & suggestions', paths: ['privacy.disableAdvertisingId', 'privacy.disableAppSuggestions', 'privacy.disableBingResults'] },
     { title: 'Location & AI features', paths: ['privacy.disableLocation', 'privacy.disableCopilot', 'privacy.disableRecall'] },
+    { title: 'Search & activity history', description: 'Part of "Disable Windows recent activity everywhere" above.', paths: ['privacy.disableSearchHistory', 'privacy.disableActivityHistory'] },
   ],
   windowsUpdate: [
     {
@@ -267,6 +268,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     { title: 'Hardware & input', paths: ['system.disableWpbt', 'system.preventDeviceApps', 'system.disablePointerPrecision'] },
     { title: 'Microsoft Edge', paths: ['system.hideEdgeFirstRun', 'system.disableEdgeStartupBoost', 'system.makeEdgeUninstallable'] },
     { title: 'Sounds & error reporting', paths: ['system.disableErrorReporting', 'system.turnOffSystemSounds'] },
+    { title: 'Printers', description: 'Virtual printers only: physical and network printers are never touched. Done at the end of the deployment and verified.', paths: ['system.removePrintToPdf', 'system.removeOneNotePrinter'] },
   ],
   explorer: [
     { title: 'Files & folders', paths: ['explorer.showFileExtensions', 'explorer.hiddenFiles', 'explorer.launchToThisPC'] },

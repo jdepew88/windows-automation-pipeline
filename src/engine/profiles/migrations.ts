@@ -266,6 +266,20 @@ export const MIGRATIONS: Record<number, Migration> = {
     if (isObj(value.taskbar)) value.taskbar = { customLayoutXml: '', ...value.taskbar };
     return { value, note };
   },
+
+  // v14 (final defaults): more recent-activity surfaces, the All apps view, a minimal pinned layout and
+  // the virtual printers. An older profile keeps what it generated before: every new option starts at
+  // the Windows default (nothing written), and the values the profile already had stay as they were.
+  13: (input) => {
+    const value: Record<string, unknown> = { ...input };
+    if (isObj(value.start)) value.start = { hideMostUsedApps: false, hideRecommendedSection: false, allAppsView: 'windowsDefault', ...value.start };
+    if (isObj(value.privacy)) value.privacy = { disableSearchHistory: false, disableActivityHistory: false, ...value.privacy };
+    if (isObj(value.system)) value.system = { removePrintToPdf: false, removeOneNotePrinter: false, ...value.system };
+    return {
+      value,
+      note: 'New in this version and left off for this profile, so it generates what it did before: more recent-activity settings (most used apps, search history, activity history), the Start menu All apps view (List), and removing the Microsoft Print to PDF and OneNote virtual printers. Turn them on under Privacy, Start menu and System tweaks, or with "Disable Windows recent activity everywhere". One fix applies to every profile: with a Wi-Fi network configured, Windows Setup no longer shows its network page (the network is still added automatically).',
+    };
+  },
 };
 
 /** Owner defaults before schema 12 for the values schema 12 changed (Owner-default (3)). */

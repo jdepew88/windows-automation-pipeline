@@ -75,7 +75,7 @@ $script:WdhArgs = @{ Mode = $Mode; Trigger = $Trigger; ScanUpdates = [bool] $Sca
 if (-not (Get-Command Read-WddManifest -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot '..\common\DeploymentCommon.ps1') }
 Set-StrictMode -Version 2.0
 
-$script:WdhVersion = '1.2.0'
+$script:WdhVersion = '1.3.0'
 $script:WdhScriptRoot = $PSScriptRoot
 $script:WdhStates = @('Ready', 'ReadyWithWarnings', 'NeedsAttention', 'Incomplete', 'Unverifiable', 'Failed')
 $script:WdhExitCodes = @{ Ready = 0; ReadyWithWarnings = 10; NeedsAttention = 20; Incomplete = 30; Unverifiable = 50; Failed = 60 }
@@ -2074,6 +2074,13 @@ function Test-WdhManufacturerSoftware {
                       compatibility = "AMD Ryzen desktop processor ($($ryzen.name)) in a $($kind.text): AMD Ryzen Master is an optional monitoring and tuning tool, not a chipset driver."
                       signIn = 'No account is required.'; notes = 'Windows Deployment Builder never applies tuning, overclocking, undervolting, voltage, BIOS or profile changes; any tuning is the owner''s own decision.' }
     } elseif ($ryzen) { $notes += "AMD Ryzen Master is not recommended: $($kind.text) (it is meant for desktop Ryzen processors)" }
+    # Schema 14: Intel XTU only for an unlocked Intel desktop processor (K/KF/KS), detected independently of the graphics.
+    $xtu = @($cpuList | Where-Object { [string] $_.name -match '(?i)\bIntel\b' -and [string] $_.name -match '(?i)\b(i[3579]-\d{4,5}|Ultra \d \d{3})(K|KF|KS)\b' }) | Select-Object -First 1
+    if ($xtu -and $kind.kind -eq 'desktop') {
+        $recs += , @{ id = 'intelXtu'; utility = 'Intel Extreme Tuning Utility (XTU)'; vendor = 'Intel'; pattern = '^Intel.*Extreme Tuning Utility'; url = 'https://www.intel.com/content/www/us/en/download/17881/intel-extreme-tuning-utility-intel-xtu.html'; detected = "$($xtu.name); $($kind.text)"
+                      compatibility = "Unlocked Intel desktop processor ($($xtu.name)) in a $($kind.text): Intel XTU is an optional monitoring and tuning tool (also in the application catalog, opt-in)."
+                      signIn = 'No account is required.'; notes = 'Windows Deployment Builder never applies tuning, overclocking, undervolting, voltage, BIOS or profile changes; any tuning is the owner''s own decision.' ; autoReason = 'Opt-in only: available as Intel.IntelExtremeTuningUtility in the application catalog, never installed because of the hardware' }
+    }
     if (-not $amd -and @($cpuList | Where-Object { [string] $_.name -match '(?i)\bAMD\b' -or [string] $_.manufacturer -match '(?i)AMD' }).Count) { $notes += 'AMD Software: Adrenalin Edition is not recommended: no Radeon graphics (an AMD processor alone does not need it)' }
     $items = @()
     foreach ($r in $recs) {
@@ -2081,10 +2088,10 @@ function Test-WdhManufacturerSoftware {
         $installed = $(if ($uninstallFailed) { $null } else { [bool] $hit })
         $fid = "vendor.$($r.id)"
         $manual = $(if ($installed) { 'Already installed; nothing to do.' } else { "Optional: if the customer wants it, download it from $($r.url) and install it with them." })
-        $obs = "Detected: $($r.detected). $($r.compatibility) Installed: $(if ($null -eq $installed) { 'could not be read' } elseif ($installed) { "yes ($($hit.displayName)$(if ($hit.displayVersion) { " $($hit.displayVersion)" }))" } else { 'no' }). Automatic installation: no ($script:WdhNoAutoInstall). $($r.signIn) $($r.notes)"
+        $obs = "Detected: $($r.detected). $($r.compatibility) Installed: $(if ($null -eq $installed) { 'could not be read' } elseif ($installed) { "yes ($($hit.displayName)$(if ($hit.displayVersion) { " $($hit.displayVersion)" }))" } else { 'no' }). Automatic installation: no ($(if ($r.ContainsKey('autoReason')) { $r.autoReason } else { $script:WdhNoAutoInstall })). $($r.signIn) $($r.notes)"
         Add-WdhFinding $C $fid 'hardwareSoftware' "$($r.utility) (optional)" 'Info' 'Informational' 'Optional manufacturer utility (recommendation only)' $obs $method $r.url $(if ($installed) { '' } else { $manual }) -Required $false -TechnicianRequired $false | Out-Null
         $items += , [ordered]@{ id = $r.id; utility = $r.utility; vendor = $r.vendor; recommended = $true; detectedHardware = $r.detected; compatibility = $r.compatibility; installed = $installed
-                                installedVersion = $(if ($hit) { [string] $hit.displayVersion } else { '' }); automaticInstall = $false; automaticInstallReason = $script:WdhNoAutoInstall; manualAction = $manual; url = $r.url
+                                installedVersion = $(if ($hit) { [string] $hit.displayVersion } else { '' }); automaticInstall = $false; automaticInstallReason = $(if ($r.ContainsKey('autoReason')) { $r.autoReason } else { $script:WdhNoAutoInstall }); manualAction = $manual; url = $r.url
                                 signIn = $r.signIn; notes = $r.notes; findingId = $fid; checkedUtc = $now }
     }
     foreach ($i in $items) { $C.HardwareSoftware.Add($i) }

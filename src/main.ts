@@ -17,6 +17,7 @@ import { renderDeploymentPage } from './ui/deployment';
 import { Store } from './ui/store';
 import { profileLibrary } from './ui/library';
 import { renderWizard } from './ui/wizard';
+import { recentActivityMaster } from './ui/recent-activity';
 import { ackKey, isEmptyPasswordAutoAdmin, wifiSecretEmbedded } from './engine/quick';
 
 type View = 'basic' | 'advanced';
@@ -262,6 +263,7 @@ for (const section of SECTIONS) {
     section.id === 'setup' ? advancedImportBanner : null,
     section.id === 'accounts' ? identity : null,
     section.id === 'accounts' ? autologonBanner : null,
+    section.id === 'privacy' ? recentActivityMaster(store).el : null,
   );
   const groups = FIELD_GROUPS[section.id] ?? [{ title: '', paths: defs.map((d) => d.path) }];
   for (const g of groups) {

@@ -36,6 +36,12 @@ export function preSchema12Defaults(p: Profile): void {
   p.taskbar.icons = 'default';
   Object.assign(p.start, { pinsMode: 'default', hideRecommendations: false, hideRecentFiles: false, hideRecentlyAddedApps: false });
   p.security.disableInsiderBuilds = true;
+  // Schema 14 defaults (recent activity everywhere, All apps List, printers, OOBE network page skipped).
+  Object.assign(p.start, { hideMostUsedApps: false, hideRecommendedSection: false, allAppsView: 'windowsDefault' });
+  Object.assign(p.explorer, { hideRecentInHome: false, hideFrequentFolders: false });
+  Object.assign(p.privacy, { disableSearchHistory: false, disableActivityHistory: false });
+  Object.assign(p.system, { removePrintToPdf: false, removeOneNotePrinter: false });
+  p.wifi.mode = 'interactive';
   Object.assign(p.bloatware, {
     BingSearch: 'untouched', Camera: 'keep', Clock: 'keep', Copilot: 'untouched', Cortana: 'untouched', GetHelp: 'keep', MailCalendar: 'keep', Office365: 'untouched',
     Outlook: 'untouched', RdpClient: 'untouched', Recall: 'untouched', Solitaire: 'keep', StickyNotes: 'keep', ToDo: 'keep', WindowsMediaPlayer: 'untouched', ZuneMusic: 'keep',

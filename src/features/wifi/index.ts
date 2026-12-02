@@ -5,7 +5,7 @@ import type { Issue } from '../../engine/validation/issues';
 import wifiScript from './Add-WifiProfile.ps1?raw';
 import { parseXml } from '../../engine/xml/parse';
 import { serializeFragment } from '../../engine/xml/serialize';
-import { child, el, leaf, remove, textContent, type XElement } from '../../engine/xml/tree';
+import { child, el, leaf, textContent, type XElement } from '../../engine/xml/tree';
 
 export const WLAN_NS = 'http://www.microsoft.com/networking/WLAN/profile/v1';
 const WLAN_NS_V4 = 'http://www.microsoft.com/networking/WLAN/profile/v4';
@@ -38,8 +38,8 @@ export const settings: SettingDef[] = [
     label: 'Wi-Fi during setup',
     control: 'radio',
     choices: [
-      { value: 'interactive', label: 'Show the Wi-Fi page in OOBE and connect interactively (owner default)' },
-      { value: 'skip', label: 'Skip Wi-Fi setup' },
+      { value: 'skip', label: 'Skip the network page in OOBE (owner default)' },
+      { value: 'interactive', label: 'Show the network page in OOBE and connect interactively (Windows Setup waits for a person)' },
       { value: 'parameters', label: 'Configure a network from SSID and password' },
       { value: 'profileXml', label: 'Import a WLAN profile XML (netsh wlan export profile)' },
     ],
@@ -49,7 +49,7 @@ export const settings: SettingDef[] = [
     risk: 'SSID/password modes put the Wi-Fi key in the answer file. It is deleted from disk at first logon unless "Keep sensitive files" is on.',
     stages: ['oobeSystem', 'specialize'],
     mapping:
-      'oobeSystem › Shell-Setup › OOBE/HideWirelessSetupInOOBE (false = interactive, true = skip). Profiles: embedded Wifi.xml and Add-WifiProfile.ps1. Specialize waits for WlanSvc, checks for a Wi-Fi adapter with a driver and runs netsh wlan add profile … user=all [connect]; without an adapter it retries once at the first sign-in. Result (no key): C:\\ProgramData\\WindowsDeploymentBuilder\\Network\\wifi-result.json.',
+      'oobeSystem › Shell-Setup › OOBE/HideWirelessSetupInOOBE (false = interactive; true = skip, and also with a Wi-Fi profile, so OOBE never waits on the network page). Profiles: embedded Wifi.xml and Add-WifiProfile.ps1. Specialize waits for WlanSvc, checks for a Wi-Fi adapter with a driver and runs netsh wlan add profile … user=all [connect]; without an adapter it retries once at the first sign-in. Result (no key): C:\\ProgramData\\WindowsDeploymentBuilder\\Network\\wifi-result.json.',
     advanced: false,
     verification: 'upstream-tested',
   },
@@ -239,6 +239,9 @@ export function validate(p: Profile, issues: Issue[]): void {
     issues.push({ severity: 'error', path: 'wifi.profileXml', message: 'This profile was saved without its Wi-Fi profile XML (it contained the network key). Paste it again, or choose another connection.' });
   }
   if (networkReadiness(p) === 'offline') issues.push({ severity: 'warning', path: 'wifi.connection', message: `${NO_NETWORK_TITLE}: ${NO_NETWORK_WARNING}` });
+  if (w.mode === 'interactive') {
+    issues.push({ severity: 'warning', path: 'wifi.mode', message: `Windows Setup will stop at the network page ("Let's connect you to a network") until someone connects or chooses "I don't have internet". Choose Ethernet, Wi-Fi or "No network" for an unattended setup.` });
+  }
   if (w.connection === 'wifi' && (w.mode === 'interactive' || w.mode === 'skip')) {
     issues.push({ severity: 'warning', path: 'wifi.mode', message: 'Wi-Fi is the chosen connection, but no network is configured here: enter the network name and password, or choose Ethernet or "No network".' });
   }
@@ -276,7 +279,10 @@ export function modify(ctx: GenContext): void {
     hide.children = [{ kind: 'text', value: 'true' }];
     return;
   }
-  remove(oobe, hide);
+  // Schema 14 (OOBE fix): the network page stays hidden with a Wi-Fi profile too. Specialize has
+  // already added (and connected) the profile; without a Wi-Fi driver at that point the page used to
+  // appear and stop the unattended setup. The first sign-in retries the profile either way.
+  hide.children = [{ kind: 'text', value: 'true' }];
   const profile = w.mode === 'parameters' ? profileFromParameters(w) : (profileFromXml(w.profileXml) as WifiProfile);
   const xmlFile = ctx.embedFile('Wifi.xml', serializeFragment(profile.doc));
   // Phase 4.3: Add-WifiProfile.ps1 checks for the WLAN service and a Wi-Fi adapter with a driver,

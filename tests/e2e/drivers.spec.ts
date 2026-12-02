@@ -18,6 +18,13 @@ async function go(page: Page, target: string) {
   await expect(page.locator(`#${target}`)).toBeVisible();
 }
 
+/** Schema 14: the driver engine is opt-in; the tests that cover it turn it on first. */
+async function enableDrivers(page: Page) {
+  await go(page, 'section-drivers');
+  const box = page.locator('.field[data-path="drivers.enabled"] input[type="checkbox"]');
+  if (!(await box.isChecked())) await box.check();
+}
+
 const file = (name: string, v: unknown) => ({ name, mimeType: 'application/json', buffer: Buffer.from(typeof v === 'string' ? v : JSON.stringify(v, null, 2)) });
 const field = (page: Page, path: string) => page.locator(`.field[data-path="${path}"]`);
 
@@ -68,8 +75,10 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/');
 });
 
-test('Hardware & Drivers: safe defaults on; the website says it cannot see the hardware; the tool is read-only', async ({ page }) => {
+test('Hardware & Drivers: off by default (schema 14: Windows handles drivers); turned on, safe defaults; the website says it cannot see the hardware; the tool is read-only', async ({ page }) => {
   await go(page, 'section-drivers');
+  await expect(field(page, 'drivers.enabled').locator('input[type="checkbox"]')).not.toBeChecked();
+  await enableDrivers(page);
   const section = page.locator('#section-drivers');
   await expect(section).toContainText('Hardware is detected on the installed computer, not here');
   for (const p of ['drivers.enabled', 'drivers.useWindowsUpdate', 'drivers.resolveMissing', 'drivers.includeOfflinePackages', 'drivers.reportUnresolved']) await expect(field(page, p).locator('input[type="checkbox"]'), p).toBeChecked();
@@ -82,7 +91,7 @@ test('Hardware & Drivers: safe defaults on; the website says it cannot see the h
 });
 
 test('Hardware & Drivers: an imported inventory is shown exactly as collected, attention first, with advanced details', async ({ page }) => {
-  await go(page, 'section-drivers');
+  await enableDrivers(page);
   await page.getByTestId('drv-inventory-input').setInputFiles(file('hardware-inventory.json', inventory()));
   await expect(page.getByTestId('drv-import-status')).toContainText('Imported hardware-inventory.json: 4 device(s)');
   await expect(page.getByTestId('drv-banner')).toContainText('Pre-installation information: collected on Contoso Workstation 7');
@@ -103,7 +112,7 @@ test('Hardware & Drivers: an imported inventory is shown exactly as collected, a
 });
 
 test('Hardware & Drivers: a pinned bundle reaches the package and the USB card; storage drivers are Setup-critical', async ({ page }) => {
-  await go(page, 'section-drivers');
+  await enableDrivers(page);
   await page.locator('[data-action="drv-attach-bundle"]').click();
   await page.getByTestId('drv-bundle-input').setInputFiles(file('drivers-manifest.json', bundle()));
   await expect(page.getByTestId('drv-bundle-status')).toContainText('Attached bundle WDB-Drivers-20261022-120000-abc123: 2 driver package(s)');
@@ -134,12 +143,13 @@ test('Quick Deployment states what happens to drivers without implying the websi
   for (let i = 0; i < 3; i++) await wiz.locator('[data-wiz="top-next"]').click();
   await expect(wiz).toHaveAttribute('data-step', 'review');
   const r = wiz.getByTestId('final-review').getByTestId('review-drivers');
-  await expect(r).toContainText('Windows will identify hardware, use compatible existing or Windows Update drivers, and report any missing drivers.');
-  await expect(r).toContainText('Detected on the installed computer, not by this website.');
+  // Schema 14: Windows handles drivers by default; the health report lists any device still missing one.
+  await expect(r).toContainText('WDB driver engine off: Windows installs drivers itself (Plug and Play and its normal Windows Update servicing)');
+  await expect(r).toContainText('the health report lists any device still missing a driver');
 });
 
 test('Hardware & Drivers: readable in light and dark themes without horizontal scrolling', async ({ page }, info) => {
-  await go(page, 'section-drivers');
+  await enableDrivers(page);
   await page.getByTestId('drv-inventory-input').setInputFiles(file('hardware-inventory.json', inventory()));
   await page.getByTestId('drv-review').locator('details.drv-tr').first().locator('summary').click();
   for (const theme of ['Light', 'Dark']) {

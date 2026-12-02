@@ -987,6 +987,8 @@ Test-HealthScenario 'W8. Office LTSC selected: verified in the Click-to-Run regi
 Test-HealthScenario 'W9. manufacturer software: RTX 4080 -> NVIDIA App; RX 6700 XT -> Adrenalin; AMD CPU + NVIDIA GPU -> no Adrenalin; Ryzen desktop -> Ryzen Master; Ryzen laptop -> none; installed detection; never required' {
     Invoke-SimDeployment | Out-Null
     $ids = { param($r) (@($r.hardwareSoftware) | ForEach-Object { $_.id }) -join ',' }
+    # A locked Intel processor (no K): Intel XTU is not part of this scenario (see W9b).
+    $script:M.processors = @(@{ name = 'Intel(R) Core(TM) i7-12700'; manufacturer = 'GenuineIntel' })
     $script:M.videoControllers = @(@{ name = 'NVIDIA GeForce RTX 4080'; pnpDeviceId = 'PCI\VEN_10DE&DEV_2704&SUBSYS_167A10DE&REV_A1\4&1' })
     $r = Invoke-VerifyWith
     Assert-Equal (& $ids $r) 'nvidiaApp' 'RTX 4080'
@@ -1020,6 +1022,27 @@ Test-HealthScenario 'W9. manufacturer software: RTX 4080 -> NVIDIA App; RX 6700 
     $r = Invoke-VerifyWith
     Assert-Equal "$((Get-Finding $r 'vendor.summary').status) $(@($r.hardwareSoftware).Count)" 'Info 0' 'probes unavailable: information only'
     Assert-Status $r 'Ready' 'still ready'
+}
+
+Test-HealthScenario 'W9b. Intel XTU (schema 14): only for an unlocked Intel desktop CPU, independent of the graphics; opt-in in the catalog, never installed' {
+    Invoke-SimDeployment | Out-Null
+    $ids = { param($r) (@($r.hardwareSoftware) | ForEach-Object { $_.id }) -join ',' }
+    $script:M.videoControllers = @(@{ name = 'AMD Radeon RX 6700 XT'; pnpDeviceId = 'PCI\VEN_1002&DEV_73DF&SUBSYS_E4451DA2&REV_C1\4&1' })
+    $script:M.processors = @(@{ name = 'Intel(R) Core(TM) i9-13900K'; manufacturer = 'GenuineIntel' })
+    $r = Invoke-VerifyWith
+    Assert-Equal (& $ids $r) 'amdAdrenalin,intelXtu' 'Intel CPU and AMD GPU detected independently'
+    $x = @($r.hardwareSoftware | Where-Object { $_.id -eq 'intelXtu' })[0]
+    Assert-Equal "$($x.automaticInstall) $($x.vendor)" 'False Intel' 'never automatic'
+    Assert-True ($x.automaticInstallReason -match 'Opt-in only: available as Intel\.IntelExtremeTuningUtility') "reason: $($x.automaticInstallReason)"
+    Assert-Equal (Get-Finding $r 'vendor.intelXtu').status 'Info' 'information only'
+    $script:M.processors = @(@{ name = 'Intel(R) Core(TM) i7-12700H'; manufacturer = 'GenuineIntel' })
+    Assert-Equal (& $ids (Invoke-VerifyWith)) 'amdAdrenalin' 'a locked or mobile part: no XTU'
+    $script:M.processors = @(@{ name = 'Intel(R) Core(TM) Ultra 9 285K'; manufacturer = 'GenuineIntel' })
+    $script:M.chassis = @{ chassisTypes = @(10); battery = $true }
+    Assert-Equal (& $ids (Invoke-VerifyWith)) 'amdAdrenalin' 'not on a portable computer'
+    $script:M.chassis = @{ chassisTypes = @(3); battery = $false }
+    Assert-Equal (& $ids (Invoke-VerifyWith)) 'amdAdrenalin,intelXtu' 'Core Ultra K desktop'
+    Assert-Status (Invoke-VerifyWith) 'Ready' 'recommendations never change the outcome'
 }
 
 Test-HealthScenario 'W10. orchestrator API unavailable (before Windows 11 24H2) or unreadable: reported as information, never a failure' {

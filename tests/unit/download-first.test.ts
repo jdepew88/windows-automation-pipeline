@@ -59,7 +59,7 @@ describe('engine 1.8.0: download-first settings', () => {
     const r = importProfile(JSON.stringify(p));
     expect(r.errors).toEqual([]);
     expect(r.profile?.applications.downloadFirst).toEqual(DOWNLOAD_FIRST_DEFAULTS);
-    expect(r.profile?.schemaVersion).toBe(13);
+    expect(r.profile?.schemaVersion).toBe(14);
   });
 
   it.each([
