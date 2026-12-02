@@ -90,7 +90,60 @@ function Reset-ExperienceSim {
     )
     $script:SimPrinterRemoveFail = @()
     $script:SimExperienceCalls = New-Object System.Collections.Generic.List[string]
+    # Schema 15: optional features (by name), capabilities, the system volume, pinned-item targets,
+    # the deployment user's recent-activity values, virtualization in the firmware.
+    $script:SimFeatures = @{ 'VirtualMachinePlatform' = 'Disabled'; 'Microsoft-Windows-Subsystem-Linux' = 'Disabled'; 'Printing-XPSServices-Features' = 'Enabled'
+                             'Printing-Foundation-LPDPrintService' = 'Disabled'; 'Printing-Foundation-LPRPortMonitor' = 'Disabled'; 'Printing-Foundation-InternetPrinting-Client' = 'Enabled'
+                             'MSRDC-Infrastructure' = 'Enabled'; 'SmbDirect' = 'Enabled'; 'WorkFolders-Client' = 'Enabled' }
+    $script:SimFeatureAfter = @{}
+    $script:SimFeatureFail = @()
+    $script:SimCapabilities = @{ 'Print.Fax.Scan~~~~0.0.1.0' = 'Installed' }
+    $script:SimVolume = @{ driveLetter = 'C'; label = ''; fileSystem = 'NTFS'; mediaType = 'SSD' }
+    $script:SimVolumeFail = $false
+    $script:SimPinTargets = @{ 'Microsoft Edge' = $true; 'Settings' = $true; 'Control Panel' = $true; 'Microsoft Store' = $true; 'File Explorer' = $true }
+    $script:SimUserValues = @{}
+    $script:SimVirtualizationFirmware = $true
+    $script:SimPrinters += @{ name = 'Microsoft XPS Document Writer'; driverName = 'Microsoft XPS Document Writer v4'; portName = 'PORTPROMPT:'; type = 'Local' }
 }
+function Get-WdxFeatureState {
+    param([string] $Name)
+    $script:SimExperienceCalls.Add("Feature Get $Name")
+    if ($script:SimFeatures.ContainsKey($Name)) { return $script:SimFeatures[$Name] }
+    return 'NotPresent'
+}
+function Set-WdxFeature {
+    param([string] $Name, [string] $Action)
+    $script:SimExperienceCalls.Add("Feature $Action $Name")
+    if ($script:SimFeatureFail -contains $Name) { throw 'Error 0x800f0922 (simulated).' }
+    $script:SimFeatures[$Name] = $(if ($script:SimFeatureAfter.ContainsKey($Name)) { $script:SimFeatureAfter[$Name] } elseif ($Action -eq 'enable') { 'EnablePending' } else { 'Disabled' })
+    if ($Name -eq 'Printing-XPSServices-Features' -and $Action -eq 'disable' -and $script:SimFeatures[$Name] -eq 'Disabled') { $script:SimPrinters = @($script:SimPrinters | Where-Object { $_.name -ne 'Microsoft XPS Document Writer' }) }
+}
+function Get-WdxCapabilityState { param([string] $Name) $script:SimExperienceCalls.Add("Capability Get $Name"); if ($script:SimCapabilities.ContainsKey($Name)) { return $script:SimCapabilities[$Name] }; return 'NotPresent' }
+function Set-WdxCapability { param([string] $Name, [string] $Action) $script:SimExperienceCalls.Add("Capability $Action $Name"); $script:SimCapabilities[$Name] = $(if ($Action -eq 'enable') { 'Installed' } else { 'NotPresent' }) }
+function Get-WdxVirtualizationFirmware { return $script:SimVirtualizationFirmware }
+function Get-WdxSystemVolume { if ($script:SimVolumeFail) { throw 'The volume could not be read (simulated).' }; return @{} + $script:SimVolume }
+function Set-WdxVolumeLabel { param([string] $DriveLetter, [string] $Label) $script:SimExperienceCalls.Add("Label $DriveLetter $Label"); $script:SimVolume.label = $Label }
+function Test-WdxPinTarget { param([string] $Name) return [bool] $script:SimPinTargets[$Name] }
+function Invoke-WdxUserValue {
+    param([string] $Operation, [string] $Sid, [string] $Path, [string] $Name, [int] $Value = 0)
+    $k = "$Path\$Name"
+    $script:SimExperienceCalls.Add("UserValue $Operation $k $Value")
+    if ($Operation -eq 'Set') { $script:SimUserValues[$k] = $Value; return $Value }
+    return $(if ($script:SimUserValues.ContainsKey($k)) { $script:SimUserValues[$k] } else { $null })
+}
+
+# Schema 15: the read-only inventories and the antivirus registration (never the real computer in tests).
+function Get-WdiShortcutFiles { param([string] $UserProfile) return , @(@{ path = 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\7-Zip\7-Zip File Manager.lnk'; scope = 'machine'; root = 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs' }
+                                                                         @{ path = 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\qBittorrent\Uninstall qBittorrent.lnk'; scope = 'machine'; root = 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs' }) }
+function Read-WdiShortcut { param([string] $Path) if ($Path -like '*Uninstall*') { return @{ target = 'C:\Program Files\qBittorrent\uninst.exe'; arguments = ''; workingDirectory = ''; icon = '' } }; return @{ target = 'C:\Program Files\7-Zip\7zFM.exe'; arguments = ''; workingDirectory = ''; icon = '' } }
+function Get-WdiPublisher { param([string] $Path) return '' }
+function Get-WdiPackagedApps { param([string] $Sid) return , @(@{ name = 'Microsoft.WindowsCalculator'; publisher = 'CN=Microsoft Corporation'; packageFamilyName = 'Microsoft.WindowsCalculator_8wekyb3d8bbwe'; installLocation = ''; signatureKind = 'Store' }) }
+function Get-WdiRegistryValues { param([string] $Key) if ($Key -like '*\CurrentVersion\Run') { return , @(@{ name = 'Steam'; value = '"C:\Program Files (x86)\Steam\steam.exe" -silent' }, @{ name = 'SecurityHealth'; value = '%windir%\system32\SecurityHealthSystray.exe' }) }; return , @() }
+function Get-WdiStartupFolderFiles { param([string] $Folder) return , @() }
+function Get-WdiLogonTasks { return , @() }
+function Get-WdiUserProfile { param([string] $Sid) return 'C:\Users\Alex' }
+function Get-WddAntivirusProducts { return , @([ordered]@{ name = 'Windows Defender'; enabled = $true; upToDate = $true; productState = 397568 }) }
+function Get-WddReportExportRoot { return (Join-Path $script:Paths.Root 'ExportedReports') }
 function Get-WdxOsBuild { if ($script:SimOsThrows) { throw 'Registry not readable (simulated).' }; return $script:SimOs }
 function Get-WdxUserSid { param([hashtable] $State) return $script:SimUserSid }
 function Invoke-WdxStartPinsPolicy {
@@ -238,6 +291,13 @@ function Get-WddBootTime { $script:SimBoot }
 function Get-WddIdentity { $script:SimIdentity }
 function Test-WddWinPE { $script:SimWinPE }
 function Get-WddTask { param([string] $TaskPath, [string] $TaskName) $script:SimTasks.ContainsKey("$TaskPath$TaskName") }
+# Schema 15: the security-software task is registered disabled and enabled when the monitor releases it.
+function Set-WddTaskEnabled {
+    param([string] $TaskPath, [string] $TaskName, [bool] $Enabled)
+    if (-not $script:SimTasks.ContainsKey("$TaskPath$TaskName")) { throw "The task $TaskPath$TaskName does not exist (simulated)." }
+    if ($null -eq $script:SimTaskEnabled) { $script:SimTaskEnabled = @{} }
+    $script:SimTaskEnabled["$TaskPath$TaskName"] = $Enabled
+}
 function Unregister-WddTask { param([string] $TaskPath, [string] $TaskName) $script:SimTasks.Remove("$TaskPath$TaskName") }
 function Start-WddTask { param([string] $TaskPath, [string] $TaskName) $script:StartedTasks.Add("$TaskPath$TaskName") }
 function Get-WddTaskInfo {
@@ -273,18 +333,20 @@ function Start-WddConsole { param([hashtable] $Paths) $script:Consoles++ }
 function Write-WddEvent { param([int] $EventId, [string] $Message, [string] $EntryType = 'Information') $script:Events.Add($EventId) }
 function Get-WddSystemInfo { [ordered]@{ computerName = 'ALEX-COMPUTER'; windows = 'Microsoft Windows 11 Pro'; edition = 'Professional'; displayVersion = '25H2'; build = '26200.1'; installDateUtc = '2026-10-20T07:00:00Z'; manufacturer = 'Sim'; model = 'VM' } }
 function Invoke-WddInstaller {
-    param([string] $Path)
+    param([string] $Path, [string[]] $Arguments = @())
     $leaf = Split-Path -Leaf $Path
-    $script:Installers.Add($leaf)
+    # Schema 15: the security-software run of the engine (its own folder, task and data folder).
+    $isSecurity = (Split-Path -Leaf (Split-Path -Parent $Path)) -eq 'security'
+    $script:Installers.Add($(if ($isSecurity) { "security/$leaf $($Arguments -join ' ')".Trim() } else { $leaf }))
     if (-not (Test-Path -LiteralPath $Path)) { throw "installer not staged: $Path" }
     $b = if ($script:InstallerBehaviour.ContainsKey($leaf)) { $script:InstallerBehaviour[$leaf] } else { 'ok' }
     if ($b -eq 'throw') { throw 'simulated installer crash' }
     # Like the real installer when it cannot read its own staged files (the bare-metal failure).
     if ($b -eq 'noTask') { $script:WddInstallerOutput = @('Starting.', "Access to the path '$Path' is denied."); return 1 }
-    $task = if ($leaf -eq 'Install-UpdateEngine.ps1') { '\WindowsDeploymentBuilder\WindowsUpdate' } else { '\WindowsDeploymentBuilder\Applications' }
+    $task = if ($isSecurity) { '\WindowsDeploymentBuilder\SecuritySoftware' } elseif ($leaf -eq 'Install-UpdateEngine.ps1') { '\WindowsDeploymentBuilder\WindowsUpdate' } else { '\WindowsDeploymentBuilder\Applications' }
     $script:SimTasks[$task] = $script:SimIdentity.Name
     # Like the real installers: a new installation archives the engine's previous run.
-    $dir = Join-Path $script:Paths.Root $(if ($leaf -eq 'Install-UpdateEngine.ps1') { 'Updates' } else { 'Applications' })
+    $dir = Join-Path $script:Paths.Root $(if ($isSecurity) { 'Security\Applications' } elseif ($leaf -eq 'Install-UpdateEngine.ps1') { 'Updates' } else { 'Applications' })
     foreach ($n in 'state.json', 'result.json', 'status.json') { $f = Join-Path $dir $n; if (Test-Path -LiteralPath $f) { Move-Item -LiteralPath $f -Destination "$f.$($script:Installers.Count).bak" -Force } }
     return 0
 }
@@ -301,16 +363,16 @@ function Set-WddAuPolicyValue { param([string] $Name, [int] $Value) if ($script:
 # Engines write these files themselves; the simulation writes them for the scenarios.
 function Set-EngineResult {
     param([string] $Stage, [string] $Status, [hashtable] $Extra = @{})
-    $dir = if ($Stage -eq 'windowsUpdate') { 'Updates' } else { 'Applications' }
+    $dir = if ($Stage -eq 'windowsUpdate') { 'Updates' } elseif ($Stage -eq 'security') { 'Security\Applications' } else { 'Applications' }
     $r = @{ status = $Status; reason = "sim $Status"; reboots = 1; finishedUtc = $script:SimNow.ToString('o') }
     foreach ($k in $Extra.Keys) { $r[$k] = $Extra[$k] }
     Write-WddJson (Join-Path $script:Paths.Root "$dir\result.json") $r
-    $task = if ($Stage -eq 'windowsUpdate') { '\WindowsDeploymentBuilder\WindowsUpdate' } else { '\WindowsDeploymentBuilder\Applications' }
+    $task = if ($Stage -eq 'windowsUpdate') { '\WindowsDeploymentBuilder\WindowsUpdate' } elseif ($Stage -eq 'security') { '\WindowsDeploymentBuilder\SecuritySoftware' } else { '\WindowsDeploymentBuilder\Applications' }
     $script:SimTasks.Remove($task)   # engines remove their own task when they finish
 }
 function Set-EngineStatus {
     param([string] $Stage, [string] $Phase, [string] $Detail = '', [int] $Done = 0, [int] $Total = 0)
-    $dir = if ($Stage -eq 'windowsUpdate') { 'Updates' } else { 'Applications' }
+    $dir = if ($Stage -eq 'windowsUpdate') { 'Updates' } elseif ($Stage -eq 'security') { 'Security\Applications' } else { 'Applications' }
     Write-WddJson (Join-Path $script:Paths.Root "$dir\status.json") @{ phase = $Phase; detail = $Detail; updatedUtc = $script:SimNow.ToString('o'); reboots = 0; done = $Done; total = $Total }
 }
 

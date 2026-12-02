@@ -25,7 +25,19 @@ function Reset-HealthSim {
             $reg[$k] = [int] $c.registry.expected
         }
     }
+    # Health engine 1.4.0: the optional features, print queues and system drive label as the package's
+    # experience block asks for them (so the fixtures verify), unless a scenario changes them.
+    $features = @{}; $capabilities = @{}
+    $man = Read-WddJson (Join-Path $script:pkgRoot 'deployment-manifest.json')
+    $xp = $(if ($man -and $man.ContainsKey('experience') -and $man.experience -is [hashtable]) { $man.experience } else { @{} })
+    if ($xp.ContainsKey('removeXpsWriter') -and $xp.removeXpsWriter) { $features['Printing-XPSServices-Features'] = 'Disabled' }
+    foreach ($f in @($xp['features'])) { if ($f -is [hashtable] -and $f.featureName) { $features[[string] $f.featureName] = $(if ($f.action -eq 'enable') { 'Enabled' } else { 'Disabled' }) } }
+    $label = $(if ($xp.ContainsKey('systemDriveLabel') -and $xp.systemDriveLabel) { [string] $xp.systemDriveLabel } else { 'Local Disk' })
     $script:M = @{
+        features       = $features
+        capabilities   = $capabilities
+        printers       = @('Fax')
+        systemDrive    = @{ letter = 'C'; label = $label; mediaType = 'SSD'; busType = 'NVMe' }
         os             = @{ caption = 'Microsoft Windows 11 Pro'; editionId = 'Professional'; displayVersion = '25H2'; build = 26200; ubr = 6899; architecture = 'amd64'; productType = 1; lastBootUtc = '2026-10-20T07:55:00.0000000Z' }
         setup          = @{ imageState = 'IMAGE_STATE_COMPLETE'; oobeInProgress = 0; systemSetupInProgress = 0 }
         activation     = @{ available = $true; licenseStatus = 1; channel = 'OEM' }
@@ -126,6 +138,10 @@ function Get-WdhProcessors { Assert-SimProbe 'processors'; @($script:M.processor
 function Get-WdhChassis { Assert-SimProbe 'chassis'; $script:M.chassis }
 function Get-WdhUpdateHistory { Assert-SimProbe 'updateHistory'; $script:M.HistoryQueries++; @($script:M.updateHistory) }
 function Get-WdhOrchestratorScan { Assert-SimProbe 'orchestrator'; $script:M.orchestrator }
+function Get-WdhOptionalFeatureState { param([string] $Name) Assert-SimProbe 'features'; if ($script:M.features.ContainsKey($Name)) { [string] $script:M.features[$Name] } else { 'NotPresent' } }
+function Get-WdhCapabilityState { param([string] $Name) Assert-SimProbe 'capabilities'; if ($script:M.capabilities.ContainsKey($Name)) { [string] $script:M.capabilities[$Name] } else { 'NotPresent' } }
+function Get-WdhPrinterNames { Assert-SimProbe 'printers'; $l = @($script:M.printers); return , $l }
+function Get-WdhSystemDrive { Assert-SimProbe 'systemDrive'; $script:M.systemDrive }
 function Register-WdhRecheckTask { param([string] $Script) $script:SimTasks['\WindowsDeploymentBuilder\HealthCheck'] = 'SYSTEM' }
 
 function Get-WdhRegValue {

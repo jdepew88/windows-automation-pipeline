@@ -54,7 +54,29 @@ export function writeDeploymentFixture(dir: string): { packageId: string; files:
   writeDriversFixture(join(dir, 'drivers'));
   writeHealthFixture(join(dir, 'health'));
   writeOfficeFixture(join(dir, 'office'));
+  writeSecurityFixture(join(dir, 'security'));
   return { packageId: pkg.manifest.packageId, files: pkg.manifest.files.length };
+}
+
+/**
+ * Schema 15 fixture (<dir>/security): the owner defaults with Malwarebytes selected, so the package has
+ * the security-software stage (installed last by a second run of the signed engine). Same layout as the
+ * main fixture (<dir>/security/usb).
+ */
+export function writeSecurityFixture(dir: string): { packageId: string } {
+  const p = ownerDefaults();
+  p.accounts.personName = 'Alex';
+  p.applications.selection.added.push(catalogRef(catalogEntryById('malwarebytes')!)!);
+  const r = generate(p);
+  if (!r.ok) throw new Error(`security fixture profile is invalid: ${JSON.stringify(r.issues)}`);
+  const pkg = buildDeploymentPackage(p, r);
+  rmSync(dir, { recursive: true, force: true });
+  for (const e of readZip(pkg.zip)) {
+    const target = join(dir, 'usb', ...e.path.split('/'));
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, e.data);
+  }
+  return { packageId: pkg.manifest.packageId };
 }
 
 /**

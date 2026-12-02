@@ -10,25 +10,19 @@
           "PackageIdentifier": "7zip.7zip"
         },
         {
-          "PackageIdentifier": "VideoLAN.VLC"
-        },
-        {
           "PackageIdentifier": "Notepad++.Notepad++"
-        },
-        {
-          "PackageIdentifier": "Bitwarden.Bitwarden"
-        },
-        {
-          "PackageIdentifier": "SumatraPDF.SumatraPDF"
-        },
-        {
-          "PackageIdentifier": "DuongDieuPhap.ImageGlass"
         },
         {
           "PackageIdentifier": "Microsoft.VCRedist.2015+.x64"
         },
         {
           "PackageIdentifier": "Microsoft.VCRedist.2015+.x86"
+        },
+        {
+          "PackageIdentifier": "SumatraPDF.SumatraPDF"
+        },
+        {
+          "PackageIdentifier": "Bitwarden.Bitwarden"
         },
         {
           "PackageIdentifier": "Git.Git"
@@ -38,6 +32,12 @@
         },
         {
           "PackageIdentifier": "Docker.DockerDesktop"
+        },
+        {
+          "PackageIdentifier": "VideoLAN.VLC"
+        },
+        {
+          "PackageIdentifier": "DuongDieuPhap.ImageGlass"
         }
       ],
       "SourceDetails": {

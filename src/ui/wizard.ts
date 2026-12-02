@@ -1,4 +1,5 @@
 import type { GenerateResult } from '../engine/pipeline';
+import { DRIVE_LABEL_SUGGESTIONS } from '../features/windows-features';
 import type { Profile } from '../engine/schema/profile';
 import type { Issue } from '../engine/validation/issues';
 import type { Devices } from '../engine/schema/applications';
@@ -228,10 +229,37 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
       );
     };
     const customRid = uid('wr');
+    // Schema 15: the system drive label, first in the Windows settings (the same setting as Advanced > Setup).
+    const labelSel = uid('wdl');
+    const labelTxt = uid('wdt');
+    const curLabel = p.system.systemDriveLabel;
+    const preset = curLabel === '' ? 'unchanged' : DRIVE_LABEL_SUGGESTIONS.includes(curLabel) ? curLabel : 'custom';
+    const driveField = h(
+      'div',
+      { class: 'f-field', 'data-testid': 'wiz-drive-label' },
+      h('label', { for: labelSel, class: 'f-label' }, 'Windows drive name'),
+      h(
+        'select',
+        {
+          id: labelSel,
+          'data-testid': 'wiz-drive-label-choice',
+          onchange: (e: Event) => {
+            const v = (e.target as HTMLSelectElement).value;
+            mutate((q) => (q.system.systemDriveLabel = v === 'unchanged' ? '' : v === 'custom' ? (DRIVE_LABEL_SUGGESTIONS.includes(q.system.systemDriveLabel) || !q.system.systemDriveLabel ? 'Windows' : q.system.systemDriveLabel) : v));
+          },
+        },
+        [...DRIVE_LABEL_SUGGESTIONS.map((v) => [v, v]), ['custom', 'Another name…'], ['unchanged', 'Leave unchanged']].map(([v, l]) => h('option', { value: v, selected: preset === v }, l!)),
+      ),
+      preset === 'custom'
+        ? h('input', { type: 'text', id: labelTxt, class: 'big-input', maxlength: 32, spellcheck: 'false', 'aria-label': 'Drive name', 'data-testid': 'wiz-drive-label-text', value: curLabel, oninput: (e: Event) => mutate((q) => (q.system.systemDriveLabel = (e.target as HTMLInputElement).value), false), onchange: (e: Event) => mutate((q) => (q.system.systemDriveLabel = (e.target as HTMLInputElement).value)) })
+        : null,
+      h('p', { class: 'desc' }, 'The name File Explorer shows for the drive Windows is installed on. Only the name changes: nothing is formatted, no drive letter or partition changes, and no other drive is touched.'),
+    );
     winBox.append(
       h(
         'div',
         { class: 'win-grid' },
+        driveField,
         h(
           'div',
           { class: 'f-field' },
@@ -243,7 +271,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
           targetsWindows11(p)
             ? h(
                 'fieldset',
-                { class: 'wiz-bypass', 'data-testid': 'wiz-bypass' },
+                { class: 'wiz-bypass', 'data-testid': 'wiz-bypass', id: 'wiz-bypass' },
                 h('legend', { class: 'f-label' }, 'Windows 11 hardware checks'),
                 BYPASSES.map(([path, label]) => {
                   const key = path.slice('setup.'.length) as 'bypassTpmCheck' | 'bypassCpuCheck' | 'bypassSecureBootCheck';
@@ -254,7 +282,14 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
                     h('span', {}, label),
                   );
                 }),
-                h('p', { class: 'desc' }, 'Off by default. Only for VMs or unsupported hardware: Microsoft does not support Windows 11 on devices that fail these checks, and they may not receive updates.'),
+                h('p', { class: 'desc' }, 'Off by default. Only for VMs or unsupported hardware: bypassing these checks does not make the computer supported by Microsoft; it may not receive updates.'),
+                h(
+                  'p',
+                  { class: 'desc' },
+                  'The local account, the Microsoft account bypass and the OOBE network bypass are under ',
+                  h('a', { href: '#wiz-oobe', 'data-testid': 'wiz-compat-account-link', onclick: (e: Event) => { e.preventDefault(); document.querySelector<HTMLElement>('[data-testid="wiz-oobe"]')?.scrollIntoView({ block: 'center' }); } }, 'Windows Setup account'),
+                  '.',
+                ),
               )
             : null,
         ),
@@ -302,7 +337,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
       ),
     );
     const s = reviewSummary(p);
-    winSummary.textContent = `${s.computer.edition} · ${s.computer.architecture} · ${p.setup.languageMode === 'unattended' ? (s.computer.locale.split(' · ')[0] ?? '') : 'region chosen in Setup'} · updates: ${choice === 'notify' ? 'download, ask to install' : choice === 'recommended' ? 'Windows defaults' : 'custom'}`;
+    winSummary.textContent = `${s.computer.edition} · ${s.computer.architecture} · ${p.setup.languageMode === 'unattended' ? (s.computer.locale.split(' · ')[0] ?? '') : 'region chosen in Setup'} · updates: ${choice === 'notify' ? 'download, ask to install' : choice === 'recommended' ? 'Windows defaults' : 'custom'}${p.system.systemDriveLabel ? ` · drive "${p.system.systemDriveLabel}"` : ''}`;
   }
 
   function renderDeviceStep(p: Profile): void {
@@ -705,6 +740,26 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
     netChoices,
     wifiForm,
     netWarning,
+    h(
+      'p',
+      { class: 'compat-link' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'link-button',
+          'data-testid': 'wiz-compat-link',
+          onclick: () => {
+            const d = identityPanel.querySelector<HTMLDetailsElement>('[data-testid="wiz-windows"]');
+            if (d) d.open = true;
+            const target = identityPanel.querySelector<HTMLElement>('[data-testid="wiz-bypass"]') ?? identityPanel.querySelector<HTMLElement>('[data-testid="wiz-oobe"]');
+            target?.scrollIntoView({ block: 'center' });
+            target?.querySelector<HTMLElement>('input')?.focus({ preventScroll: true });
+          },
+        },
+        'Installing Windows 11 on an older PC? Compatibility & local-account options',
+      ),
+    ),
     h('details', { class: 'win-defaults', 'data-testid': 'wiz-windows' }, h('summary', {}, icon('windows'), h('span', {}, h('strong', {}, 'Windows settings'), ' ', winSummary)), winBox),
   );
 
@@ -969,6 +1024,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['To install automatically', `${a.toInstall}`],
             ['Profiles', a.profiles.join(', ') || 'None'],
             ['Manual follow-up', a.manual.length ? a.manual.join(', ') : 'None'],
+            ['Security software', a.enabled ? s.software.securityLast : null],
             ['Microsoft Store', a.store.length ? a.store.join(', ') : null],
             ['Added by dependency', a.dependencies.length ? a.dependencies.join(', ') : null],
             ['Additional Software', a.additional.length ? a.additional.join(', ') : null],
@@ -982,7 +1038,9 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['All apps view', s.personalization.allAppsView],
             ['Taskbar pins', s.personalization.taskbarPins],
             ['Recent activity', s.personalization.recentActivity],
-            ['Virtual printers', s.personalization.printers],
+            ['Printers & peripherals', s.personalization.printers],
+            ['Windows optional features', s.personalization.optionalFeatures],
+            ['Windows drive name', s.personalization.driveLabel],
             ['Bloatware cleanup', s.personalization.bloatware],
             ['Display scaling', s.personalization.displayScaling],
           ], [], 'review-personalization'),

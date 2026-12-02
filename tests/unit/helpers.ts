@@ -42,6 +42,16 @@ export function preSchema12Defaults(p: Profile): void {
   Object.assign(p.privacy, { disableSearchHistory: false, disableActivityHistory: false });
   Object.assign(p.system, { removePrintToPdf: false, removeOneNotePrinter: false });
   p.wifi.mode = 'interactive';
+  // Schema 15 defaults (XPS writer, printing components, optional features, drive label, OneNote excluded).
+  const u = 'unchanged' as const;
+  Object.assign(p.system, {
+    removeXpsWriter: false,
+    printFeatures: { internetPrinting: u, lpdService: u, lprPortMonitor: u, faxAndScan: u },
+    optionalFeatures: { virtualMachinePlatform: u, windowsSubsystemForLinux: u, remoteDifferentialCompression: u, smbDirect: u, workFoldersClient: u },
+    systemDriveLabel: '',
+  });
+  p.office.excludeOneNote = false;
+  p.setup.showSetupStatus = false;
   Object.assign(p.bloatware, {
     BingSearch: 'untouched', Camera: 'keep', Clock: 'keep', Copilot: 'untouched', Cortana: 'untouched', GetHelp: 'keep', MailCalendar: 'keep', Office365: 'untouched',
     Outlook: 'untouched', RdpClient: 'untouched', Recall: 'untouched', Solitaire: 'keep', StickyNotes: 'keep', ToDo: 'keep', WindowsMediaPlayer: 'untouched', ZuneMusic: 'keep',

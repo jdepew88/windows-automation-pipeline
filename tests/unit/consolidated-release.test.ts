@@ -35,8 +35,8 @@ function schema12(p: Profile = named()): Loose {
 describe('schema 13 and the factory defaults', () => {
   it('new profiles: display scaling on (recommended rule), custom taskbar XML empty', () => {
     const p = ownerDefaults();
-    expect(SCHEMA_VERSION).toBe(14);
-    expect(p.schemaVersion).toBe(14);
+    expect(SCHEMA_VERSION).toBe(15);
+    expect(p.schemaVersion).toBe(15);
     expect(p.display).toEqual({ optimizeScaling: true, rule: 'recommended', fixedPercent: 125 });
     expect(p.taskbar.customLayoutXml).toBe('');
   });
@@ -44,7 +44,7 @@ describe('schema 13 and the factory defaults', () => {
   it('the requested factory defaults stay in place', () => {
     const p = ownerDefaults();
     expect([p.accounts.accountMode, p.accounts.hideOnlineAccountScreens, p.setup.bypassNetworkCheck]).toEqual(['unattendedLocal', true, true]);
-    expect([p.start.pinsMode, p.taskbar.icons, p.explorer.hiddenFiles, p.explorer.showFileExtensions, p.explorer.showEndTask]).toEqual(['minimal', 'empty', 'showHidden', true, true]);
+    expect([p.start.pinsMode, p.taskbar.icons, p.explorer.hiddenFiles, p.explorer.showFileExtensions, p.explorer.showEndTask]).toEqual(['essentials', 'empty', 'showHidden', true, true]);
     expect([p.system.deleteWindowsOld, p.setup.keepSensitiveFiles, p.system.preventSleepDuringDeployment, p.windowsUpdate.previewUpdates]).toEqual([true, true, true, true]);
   });
 
@@ -60,7 +60,7 @@ describe('schema 13 and the factory defaults', () => {
     expect(back.errors).toEqual([]);
     expect(back.profile!.display.optimizeScaling).toBe(false);
     // Everything else is what the schema 12 profile said.
-    const expected = { ...named(), schemaVersion: 14 } as Profile;
+    const expected = { ...named(), schemaVersion: 15 } as Profile;
     expected.display = { ...expected.display, optimizeScaling: false };
     expect(back.profile).toEqual(expected);
   });
@@ -216,7 +216,7 @@ describe('Get Help and Get Started reach the existing cleanup engine', () => {
 
 describe('progress reporting and the profile round trip', () => {
   it('application engine 1.7.0 ships the breakdown and the heartbeat', () => {
-    expect(APP_ENGINE_VERSION).toBe('1.9.0');
+    expect(APP_ENGINE_VERSION).toBe('1.10.0');
     const engine = packageFiles(named()).find((f) => f.path.endsWith('ApplicationEngine.ps1'))!.content;
     expect(engine).toMatch(/function Get-WdaBreakdown/);
     expect(engine).toMatch(/function Update-WdaHeartbeat/);

@@ -21,6 +21,7 @@ $serverScript = Join-Path $pkgScripts 'monitor\DeploymentStatusServer.ps1'
 . (Join-Path $pkgScripts 'bootstrap\Initialize-Deployment.ps1')
 . (Join-Path $pkgScripts 'finalization\Complete-Deployment.ps1')
 . (Join-Path $pkgScripts 'orchestrator\DeploymentOrchestrator.ps1')
+. (Join-Path $pkgScripts 'orchestrator\Show-DeploymentStatus.ps1')
 . $serverScript -Mode Library
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Off
@@ -78,7 +79,7 @@ Test-Scenario 'authorized: a whitelisted, sanitized model; no credentials, keys 
     foreach ($secret in 'Hunter2', 'SuperSecretKey', 'VK7JG-NPHTM', 'WifiPassw0rd', $script:Token, 'keyMaterial', 'HomeWiFi') { Assert-True ($r.Body -notmatch [regex]::Escape($secret)) "never in the answer: $secret" }
     Assert-True ($r.Body -match '\[hidden\]' -and $r.Body -match '\[product key hidden\]') 'masked'
     $m = $r.Body | ConvertFrom-Json
-    Assert-Equal (($m.PSObject.Properties.Name | Sort-Object) -join ',') 'activity,applications,attention,completedUtc,computerName,deploymentId,deviceType,drivers,final,format,lastActivityUtc,now,overall,power,refreshSeconds,restartPending,serverTimeUtc,startedUtc,status,statusText,version,windowsUpdate' 'top-level fields are the whitelist'
+    Assert-Equal (($m.PSObject.Properties.Name | Sort-Object) -join ',') 'activity,applications,attention,completedUtc,computerName,currentActivity,deploymentId,deviceType,drivers,final,format,lastActivityUtc,now,overall,power,refreshSeconds,restartPending,serverTimeUtc,startedUtc,status,statusText,version,windowsUpdate' 'top-level fields are the whitelist'
     # Schema 12: the temporary power mode, as state and one sentence only (no plan GUID, no record).
     Assert-Equal (($m.power.PSObject.Properties.Name | Sort-Object) -join ',') 'active,status,text' 'power fields are the whitelist'
     Assert-True ($m.power.active -and $m.power.text -match '^Deployment power mode active .* automatic sleep temporarily disabled\.$') "power: $($m.power.text)"
@@ -273,6 +274,117 @@ Test-Scenario 'engine 1.9.0: application details and the installation report: to
     Assert-True ($x.Status -eq 200 -and $x.Headers['Content-Disposition'] -match '\.json"$' -and $x.Body -notmatch 'MUST-NOT-APPEAR') 'JSON offered as a download, allowlisted'
     Assert-True ((Invoke-WddMonitorRequest 'GET' '/app.js' @{} (Get-Context)).Body -match "/api/applications") 'the page loads the details on request'
     Assert-True ((Invoke-WddMonitorRequest 'GET' '/' @{} (Get-Context)).Body -match 'Save detailed log \(TXT\)') 'the page offers the report'
+}
+
+Test-Scenario 'spec 24: the current activity in words, downloads apart from the installation, the prefetch gain; the same words in the progress window' {
+    Reset-MonitorSim
+    Initialize-Embedded | Out-Null
+    Set-EngineStatus 'applications' 'Installing' 'Mozilla Firefox' 3 10
+    New-Item -ItemType Directory -Path (Split-Path -Parent $script:Paths.AppAudit) -Force | Out-Null
+    $pkg = { param($n, $id, $phase, $dl) @{ key = "winget:$($id.ToLower())"; name = $n; packageIdentifier = $id; source = 'winget'; phase = $phase; status = 'Pending'; planned = @{ version = 'latest' }; download = @{ status = $dl; recorded = $false; startedUtc = '2026-12-02T10:00:00Z' }; install = @{}; events = @() } }
+    $audit = [ordered]@{ format = 'windows-deployment-builder/application-audit'; schemaVersion = 1; generatedUtc = '2026-12-02T10:01:00Z'; engine = @{ version = '1.9.0' }
+        summary = @{ total = 4; current = 'Mozilla Firefox' }
+        packages = @((& $pkg 'Mozilla Firefox' 'Mozilla.Firefox' 'Installing' 'Verified'), (& $pkg '7-Zip' '7zip.7zip' 'Downloading' 'Downloading'), (& $pkg 'VLC media player' 'VideoLAN.VLC' 'Downloading' 'Downloading'), (& $pkg 'Notepad++' 'Notepad++.Notepad++' 'Hash verified, waiting for installation' 'Verified')) }
+    [IO.File]::WriteAllText($script:Paths.AppAudit, ($audit | ConvertTo-Json -Depth 10))
+    $m = (Get-Api).Body | ConvertFrom-Json
+    Assert-Equal "$($m.applications.currentActivity.code)|$($m.applications.currentActivity.text)" 'installing|Installing Mozilla Firefox' 'what the stage does now'
+    Assert-Equal ((@($m.applications.activeDownloads) | ForEach-Object { $_.name }) -join ',') '7-Zip,VLC media player' 'downloads apart from the installing package'
+    Assert-Equal $m.applications.downloadedAhead 1 'verified downloads ready for the next installations'
+    Assert-True ($m.currentActivity.text -and $m.currentActivity.kind -in 'working', 'waiting') "deployment-level activity: $($m.currentActivity.text)"
+    $view = (Format-WddStatus $script:Manifest $script:Paths (Read-WddJson $script:Paths.State)).Text
+    Assert-True ($view -match '  now: Installing Mozilla Firefox') 'progress window: what it does now'
+    Assert-True ($view -match 'downloading now \(apart from the installation\): 7-Zip, VLC media player') 'progress window: downloads apart'
+    Assert-True ($view -match 'ready: 1 verified download') 'progress window: prefetched'
+    # Every engine phase in words; the server and the progress window (its copy of the mapping) agree.
+    $st = { param($phase, $state = 'Running', $extra = @{}) $o = [ordered]@{ id = 'applications'; state = $state; status = $phase; current = ''; counts = [ordered]@{}; result = $null; activity = ''; waitingReason = '' }; foreach ($k in $extra.Keys) { $o[$k] = $extra[$k] }; $o }
+    $dlAudit = @{ packages = @(@{ name = 'A'; phase = 'Downloading'; download = @{ status = 'Downloading' } }) }
+    $verAudit = @{ packages = @(@{ name = 'B'; phase = 'Verification pending'; download = @{ status = 'Removed' } }) }
+    $cases = @(
+        @((& $st 'WaitingForUpdates'), $null, 'waitingForWindowsUpdate', 'Waiting for Windows Update to finish'),
+        @((& $st 'Preparing'), $null, 'preparingWinGet', 'Preparing WinGet'),
+        @((& $st 'WaitingForLock'), $null, 'waitingForInstallLock', 'Waiting for the installation lock'),
+        @((& $st 'WaitingForRetry'), $null, 'retrying', 'retrying a temporary failure'),
+        @((& $st 'RebootDeferred'), $null, 'waitingForRestart', 'required restart'),
+        @((& $st 'WaitingForNetwork'), $null, 'waitingForNetwork', 'network connection'),
+        @((& $st 'Installing'), $dlAudit, 'downloading', 'Downloading installers \(1 running'),
+        @((& $st 'Installing'), $verAudit, 'verifyingInstalled', 'Verifying installed applications'),
+        @((& $st '' 'Pending' @{ waitingReason = 'Installs after the main deployment has finished.' }), $null, 'notStarted', 'after the main deployment'),
+        @((& $st 'Succeeded' 'Final' @{ result = @{ counts = @{ requiresInteraction = 2 } } }), $null, 'waitingForPerson', '2 application\(s\) need a person'),
+        @((& $st 'Succeeded' 'Final' @{ result = @{ counts = @{ requiresInteraction = 0 } } }), $null, 'finished', '^Finished$')
+    )
+    foreach ($c in $cases) {
+        $a = Get-WddApplicationActivity $c[0] $c[1]
+        Assert-Equal $a.code $c[2] "code for $($c[0].status)/$($c[0].state)"
+        Assert-True ($a.text -match $c[3]) "text for $($c[0].status): $($a.text)"
+        Assert-Equal (Get-WddShowAppActivity $c[0] $c[1]) $a.text "the progress window says the same for $($c[0].status)/$($c[0].state)"
+    }
+}
+
+Test-Scenario 'spec 23/24: the Office stage progress is shown as observed; missing sizes stay "not available", never a percentage' {
+    Assert-True ($null -eq (ConvertTo-WddOfficeObserved @{ phase = 'Installing' })) 'nothing observed: nothing shown'
+    $o = ConvertTo-WddOfficeObserved @{ phase = 'Downloading'; progress = @{ stage = 'Downloading'; downloadedBytes = 734003200; expectedBytes = $null; lastActivityUtc = '2026-12-02T10:00:00Z'; lastLogLine = 'GET https://officecdn.example.invalid/x.cab?sig=SECRET1 password=hunter2'; waitingReason = ''; verification = 'Pending'; percent = 55 } }
+    Assert-Equal "$($o.stage) $($o.downloadedBytes)" 'Downloading 734003200' 'stage and bytes as reported'
+    Assert-True ($null -eq $o.expectedBytes) 'unknown size stays unknown'
+    Assert-True ($o.lastLogLine -notmatch 'SECRET1|hunter2') "log line cleaned: $($o.lastLogLine)"
+    Assert-True (-not $o.Contains('percent')) 'no percentage passed through'
+    $js = (Invoke-WddMonitorRequest 'GET' '/app.js' @{} (Get-Context)).Body
+    Assert-True ($js -match "'not available'" -and $js -match 'Last observed activity') 'the page shows "not available" for missing sizes'
+}
+
+Test-Scenario 'spec 25: the real report files are listed with full paths and offered as downloads (allow-list, token, masked); the desktop item is explained as a shortcut' {
+    Reset-MonitorSim
+    Initialize-Embedded | Out-Null
+    Set-EngineResult 'windowsUpdate' 'Succeeded'
+    Set-EngineResult 'applications' 'Succeeded' @{ packages = @(@{ name = 'Git'; packageIdentifier = 'Git.Git'; source = 'winget'; status = 'Succeeded'; detection = 'Installed'; attempts = 1; exitCode = '0x00000000'; message = 'Installed.' }) }
+    Invoke-WddMonitor $script:Paths | Out-Null
+    [IO.File]::WriteAllText($script:Paths.AppAuditText, "Application report`r`nURL https://x.example.invalid/a.exe?token=abc123`r`n")
+    New-Item -ItemType Directory -Path (Join-Path $script:Paths.Root 'Updates') -Force | Out-Null
+    $h = @{ Authorization = "Bearer $($script:Token)" }
+    $m = (Get-Api).Body | ConvertFrom-Json
+    $ids = @($m.final.files | ForEach-Object { $_.id })
+    foreach ($want in 'deployment-report.txt', 'deployment-report.json', 'applications-audit.txt', 'windows-update-result.json') { Assert-True ($ids -contains $want) "listed: $want ($($ids -join ', '))" }
+    $rp = [string] @($m.final.files | Where-Object { $_.id -eq 'deployment-report.txt' })[0].path
+    Assert-True ($rp -like '*\reports\deployment-report.txt') "full path shown: $rp"
+    Assert-True ($m.final.shortcutNote -match 'shortcut \(\.lnk\)') 'the desktop item is explained'
+    foreach ($p in '/api/files', '/api/file?id=deployment-report.txt') { Assert-Equal (Invoke-WddMonitorRequest 'GET' $p @{} (Get-Context)).Status 401 "$p needs the token" }
+    $r = Invoke-WddMonitorRequest 'GET' '/api/file?id=deployment-report.txt' $h (Get-Context)
+    Assert-True ($r.Status -eq 200 -and $r.Headers['Content-Disposition'] -match '^attachment; filename="deployment-report-\d{8}-\d{6}\.txt"$' -and $r.Body -match 'Windows Deployment Builder') "the real report as a download: $($r.Headers['Content-Disposition'])"
+    $r = Invoke-WddMonitorRequest 'GET' '/api/file?id=applications-audit.txt' $h (Get-Context)
+    Assert-True ($r.Status -eq 200 -and $r.Body -match 'token=\[hidden\]' -and $r.Body -notmatch 'abc123') 'lines masked again'
+    $j = Invoke-WddMonitorRequest 'GET' '/api/file?id=deployment-report.json' $h (Get-Context)
+    Assert-True ($j.Status -eq 200 -and $j.ContentType -like 'application/json*' -and ($j.Body | ConvertFrom-Json)) 'the JSON report stays valid JSON'
+    foreach ($bad in '..%5C..%5Cstate%5Cmonitor.json', 'C:%5CWindows%5Cwin.ini', 'state/monitor.json', 'reports/../state/monitor.json', '%5C%5Cserver%5Cshare%5Cx.txt', 'monitor.json') {
+        Assert-Equal (Invoke-WddMonitorRequest 'GET' "/api/file?id=$bad" $h (Get-Context)).Status 404 "not on the allow-list: $bad"
+    }
+    $list = (Invoke-WddMonitorRequest 'GET' '/api/files' $h (Get-Context)).Body | ConvertFrom-Json
+    Assert-True (@($list).Count -ge 3 -and -not (@($list | Where-Object { $_.path -match 'monitor\.json|\\state\\' }).Count)) 'the list never offers state or token files'
+    $view = (Format-WddStatus $script:Manifest $script:Paths (Read-WddJson $script:Paths.State)).Text
+    Assert-True ($view -match 'REPORT FILES \(the "Deployment report" item on the desktop is only a shortcut' -and $view -match 'Deployment report \(text\): .*deployment-report\.txt') 'progress window lists the files'
+    $page = (Invoke-WddMonitorRequest 'GET' '/' @{} (Get-Context)).Body
+    $css = (Invoke-WddMonitorRequest 'GET' '/app.css' @{} (Get-Context)).Body
+    Assert-True ($page -match 'id="summaryCard"' -and $page.IndexOf('summaryCard') -lt $page.IndexOf('appDetailsCard')) 'concise summary before the technician details'
+    Assert-True ($css -match '@media print' -and $css -match 'table-layout: fixed' -and $css -match 'display: table-header-group' -and $css -match 'overflow-wrap: anywhere') 'print layout: fixed tables, repeated headers, long IDs wrap'
+}
+
+Test-Scenario 'schema 15: the security software stage (installed last) is shown like the applications, with its own details and audit' {
+    Reset-MonitorSim
+    Initialize-Embedded | Out-Null
+    $sec = [ordered]@{ id = 'security'; name = 'Security software (installed last)'; state = 'Pending'; status = ''; current = ''; counts = [ordered]@{}; result = $null; activity = ''; waitingReason = 'Installs after the main deployment has finished.'; condition = 'waiting'; lastActivityUtc = $null; lastError = ''; lastErrorUtc = $null; reboots = 0; stale = $false; total = $null; done = $null }
+    $a = ConvertTo-WddApplicationsModel $sec (Join-Path $script:Paths.Root 'Security\Applications\audit.json')
+    Assert-Equal "$($a.currentActivity.code)|$($a.currentActivity.text)" 'notStarted|Installs after the main deployment has finished.' 'waiting text of the security stage'
+    $h = @{ Authorization = "Bearer $($script:Token)" }
+    Assert-Equal (Invoke-WddMonitorRequest 'GET' '/api/applications?stage=security' $h (Get-Context)).Status 404 'no security audit yet'
+    $dir = Join-Path $script:Paths.Root 'Security\Applications'
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $audit = [ordered]@{ format = 'windows-deployment-builder/application-audit'; schemaVersion = 1; generatedUtc = '2026-12-02T12:00:00Z'; engine = @{ version = '1.9.0' }; summary = @{ total = 1 }
+                         packages = @(@{ key = 'winget:malwarebytes.malwarebytes'; name = 'Malwarebytes'; packageIdentifier = 'Malwarebytes.Malwarebytes'; source = 'winget'; phase = 'Installed and verified'; status = 'Succeeded'; planned = @{ version = 'latest' }; download = @{}; install = @{}; events = @() }) }
+    [IO.File]::WriteAllText((Join-Path $dir 'audit.json'), ($audit | ConvertTo-Json -Depth 10))
+    $r = Invoke-WddMonitorRequest 'GET' '/api/applications?stage=security' $h (Get-Context)
+    Assert-True ($r.Status -eq 200 -and ($r.Body | ConvertFrom-Json).packages[0].name -eq 'Malwarebytes') 'security details from its own audit'
+    Assert-True ((Invoke-WddMonitorRequest 'GET' '/api/applications' $h (Get-Context)).Body -notmatch 'Malwarebytes') 'kept apart from the main applications'
+    Assert-True ((Invoke-WddMonitorRequest 'GET' '/api/applications?stage=..%5C..%5Cstate' $h (Get-Context)).Body -notmatch 'Malwarebytes') 'any other stage value means the main applications'
+    $js = (Invoke-WddMonitorRequest 'GET' '/app.js' @{} (Get-Context)).Body
+    Assert-True ($js -match "renderApps\(sc, s\.security\)" -and $js -match 'stage=security') 'the page renders the security stage and its details'
 }
 
 Test-Scenario 'real HTTP on 127.0.0.1: serves the page, refuses without the token, answers with it, read-only, then stops' {

@@ -39,8 +39,8 @@ describe('settings registry', () => {
     const p = ownerDefaults() as unknown as Record<string, Record<string, unknown>>;
     for (const s of ALL_SETTINGS) {
       if (s.control !== 'radio' && s.control !== 'select') continue;
-      const [a, b] = s.path.split('.') as [string, string];
-      const value = p[a]![b];
+      // Schema 15: paths can be three levels deep (system.optionalFeatures.windowsSubsystemForLinux).
+      const value = s.path.split('.').reduce<unknown>((o, k) => (o as Record<string, unknown>)[k], p);
       const choices = typeof s.choices === 'function' ? s.choices() : s.choices!;
       expect(choices.map((c) => c.value), s.path).toContain(value);
     }

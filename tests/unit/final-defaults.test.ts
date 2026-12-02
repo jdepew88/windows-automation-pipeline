@@ -38,9 +38,9 @@ const oobe = (p: Profile, name: string) => {
 describe('schema 14 factory defaults', () => {
   it('new profiles: the requested Start, recent-activity, printer, update and driver defaults', () => {
     const p = ownerDefaults();
-    expect(SCHEMA_VERSION).toBe(14);
-    expect(p.schemaVersion).toBe(14);
-    expect(p.start).toMatchObject({ pinsMode: 'minimal', allAppsView: 'list', hideRecentFiles: true, hideRecentlyAddedApps: true, hideRecommendations: true, hideMostUsedApps: true, hideRecommendedSection: false });
+    expect(SCHEMA_VERSION).toBe(15);
+    expect(p.schemaVersion).toBe(15);
+    expect(p.start).toMatchObject({ pinsMode: 'essentials', allAppsView: 'list', hideRecentFiles: true, hideRecentlyAddedApps: true, hideRecommendations: true, hideMostUsedApps: true, hideRecommendedSection: false });
     expect(p.explorer).toMatchObject({ hideRecentInHome: true, hideFrequentFolders: true });
     expect(p.privacy).toMatchObject({ disableSearchHistory: true, disableActivityHistory: true });
     expect(p.system).toMatchObject({ removePrintToPdf: true, removeOneNotePrinter: true });
@@ -66,6 +66,10 @@ describe('schema 14 factory defaults', () => {
     for (const k of ['hideMostUsedApps', 'hideRecommendedSection', 'allAppsView']) delete raw.start[k];
     for (const k of ['disableSearchHistory', 'disableActivityHistory']) delete raw.privacy[k];
     for (const k of ['removePrintToPdf', 'removeOneNotePrinter']) delete raw.system[k];
+    // Nor the schema 15 fields (a schema 13 export never had them).
+    for (const k of ['removeXpsWriter', 'printFeatures', 'optionalFeatures', 'systemDriveLabel']) delete raw.system[k];
+    delete (raw as unknown as { office: Record<string, unknown> }).office.excludeOneNote;
+    delete (raw as unknown as { setup: Record<string, unknown> }).setup.showSetupStatus;
     const m = migrate(raw);
     expect(m.ok).toBe(true);
     if (!m.ok) return;
@@ -87,8 +91,8 @@ describe('schema 14 factory defaults', () => {
 });
 
 describe('Start menu: Pinned, Recent and All', () => {
-  it('Pinned: Microsoft Edge and Settings only, applied once (applyOnce), the documented Microsoft Learn entries', () => {
-    const json = JSON.parse(startPinsJson(ownerDefaults().start)!) as { applyOnce: boolean; pinnedList: unknown[] };
+  it('Pinned (minimal layout, schema 14): Microsoft Edge and Settings only, applied once (applyOnce), the documented Microsoft Learn entries', () => {
+    const json = JSON.parse(startPinsJson({ ...ownerDefaults().start, pinsMode: 'minimal' })!) as { applyOnce: boolean; pinnedList: unknown[] };
     expect(json.applyOnce).toBe(true);
     expect(json.pinnedList).toEqual(MINIMAL_PINS);
     expect(JSON.stringify(json)).not.toMatch(/Store|Xbox|TikTok|Instagram|Solitaire|Spotify/i);
@@ -322,7 +326,8 @@ describe('Install All and Clear All', () => {
     expect(back.profile!.applications.selection).toEqual(p.applications.selection);
     const review = reviewInstall(p);
     expect(review.rows.length).toBe(plan.eligible.length);
-    expect(applicationsConfig(p).packages.length).toBe(plan.eligible.length);
+    // Schema 15: the security software (Malwarebytes) is in the security stage's queue, installed last.
+    expect(applicationsConfig(p).packages.length + applicationsConfig(p, undefined, 'security').packages.length).toBe(plan.eligible.length);
     const g = generate(p);
     expect(g.ok).toBe(true);
     const pkg = buildDeploymentPackage(p, g);

@@ -187,6 +187,194 @@ function ConvertTo-WddStageModel {
 }
 
 <#
+    Spec 24: what an application-engine stage is doing now, in words, from evidence only: the engine's
+    phase (status.json), its installation audit (which package installs, which downloads run, which
+    installations wait for verification) and the stage snapshot. Returns @{ code; text; kind } with
+    kind working | waiting | attention | done. Nothing is inferred from a process merely existing.
+    Show-DeploymentStatus.ps1 keeps a copy of this mapping (the monitor is not always in the package).
+#>
+$script:WddAppPhaseActivity = @{
+    Starting               = @('preparingWinGet', 'Preparing WinGet (App Installer, sources and package information)', 'working')
+    Preparing              = @('preparingWinGet', 'Preparing WinGet (App Installer, sources and package information)', 'working')
+    WaitingForUpdates      = @('waitingForWindowsUpdate', 'Waiting for Windows Update to finish', 'waiting')
+    WaitingForDrivers      = @('waitingForDrivers', 'Waiting for the driver stage to finish', 'waiting')
+    WaitingForApplications = @('waitingForMainDeployment', 'Waiting for the main deployment to finish', 'waiting')
+    WaitingForNetwork      = @('waitingForNetwork', 'Waiting for a network connection', 'waiting')
+    WaitingForLock         = @('waitingForInstallLock', 'Waiting for the installation lock (another installation is running)', 'waiting')
+    WaitingForRetry        = @('retrying', 'Waiting before retrying a temporary failure', 'waiting')
+    RebootDeferred         = @('waitingForRestart', 'Waiting for a required restart (after the current installation)', 'waiting')
+    WaitingForRestart      = @('waitingForRestart', 'Waiting for a required restart', 'waiting')
+    WaitingForReboot       = @('waitingForRestart', 'Waiting for a required restart', 'waiting')
+    Rebooting              = @('waitingForRestart', 'Restarting Windows; the deployment continues after the restart', 'waiting')
+    RestoringSettings      = @('restoringSettings', 'Restoring application settings', 'working')
+    Error                  = @('error', 'The engine hit an unexpected error and tries again at its next run', 'attention')
+}
+
+function Get-WddApplicationActivity {
+    param($Stage, $Audit)
+    $act = { param([string] $Code, [string] $Text, [string] $Kind) [ordered]@{ code = $Code; text = (Protect-WddText $Text 200); kind = $Kind } }
+    if (-not $Stage) { return (& $act 'notPartOfDeployment' 'Not part of this deployment' 'done') }
+    $phase = [string] $Stage.status
+    $counts = $(if ($Stage.counts -is [System.Collections.IDictionary]) { $Stage.counts } else { @{} })
+    if ([string] $Stage.state -eq 'Final') {
+        $np = $(if ($Stage.result -is [System.Collections.IDictionary] -and $Stage.result['counts'] -is [System.Collections.IDictionary]) { [int] $Stage.result['counts']['requiresInteraction'] } else { 0 })
+        if ($np -gt 0) { return (& $act 'waitingForPerson' "Finished; $np application(s) need a person (see the follow-up list)" 'attention') }
+        return (& $act 'finished' 'Finished' 'done')
+    }
+    $pk = @(if ($Audit) { @($Audit.packages) })
+    $installing = @($pk | Where-Object { [string] $_.phase -eq 'Installing' } | Select-Object -First 1)
+    $downloading = @($pk | Where-Object { [string] $_.download.status -eq 'Downloading' }).Count
+    $verifying = @($pk | Where-Object { [string] $_.phase -eq 'Verification pending' }).Count
+    $current = $(if ($installing.Count) { [string] $installing[0].name } elseif ($Stage.current) { [string] $Stage.current } else { '' })
+    if ($phase -eq 'Installing') {
+        if ($current) { return (& $act 'installing' "Installing $current" 'working') }
+        if ($verifying) { return (& $act 'verifyingInstalled' "Verifying installed applications ($verifying waiting for evidence)" 'working') }
+        if ($downloading) { return (& $act 'downloading' "Downloading installers ($downloading running; each SHA-256 is checked when its download completes)" 'working') }
+        return (& $act 'installing' 'Installing applications' 'working')
+    }
+    if ($script:WddAppPhaseActivity.ContainsKey($phase)) { $e = $script:WddAppPhaseActivity[$phase]; return (& $act $e[0] $e[1] $e[2]) }
+    if ([int] $counts['needsPerson'] -gt 0 -and -not $current) { return (& $act 'waitingForPerson' "$([int] $counts['needsPerson']) application(s) need a person" 'attention') }
+    if (-not $phase) {
+        $why = $(if ($Stage.waitingReason) { [string] $Stage.waitingReason } elseif ($Stage.activity) { [string] $Stage.activity } else { 'Not started yet' })
+        return (& $act 'notStarted' $why 'waiting')
+    }
+    if ($downloading) { return (& $act 'downloading' "Downloading installers ($downloading running)" 'working') }
+    return (& $act 'working' $(if ($Stage.activity) { [string] $Stage.activity } else { $phase }) 'working')
+}
+
+<#
+    Spec 25: the real report files of this deployment, by a fixed id (the allow-list: the server never
+    opens a path taken from a request). Only files that exist are listed.
+#>
+function Get-WddReportFileList {
+    param([hashtable] $Paths)
+    $root = [string] $Paths.Root
+    $fixed = @(
+        @('deployment-report.txt', $Paths.ReportText, 'Deployment report (text)'),
+        @('deployment-report.json', $Paths.ReportJson, 'Deployment report (JSON)'),
+        @('applications-audit.txt', $Paths.AppAuditText, 'Application installation audit (text, audit.txt)'),
+        @('applications-audit.json', $Paths.AppAudit, 'Application installation audit (JSON, audit.json)'),
+        @('security-audit.txt', (Join-Path $root 'Security\Applications\audit.txt'), 'Security software installation audit (text)'),
+        @('security-audit.json', (Join-Path $root 'Security\Applications\audit.json'), 'Security software installation audit (JSON)'),
+        @('windows-update-result.json', (Join-Path $root 'Updates\result.json'), 'Windows Update results (JSON)'),
+        @('health.json', (Join-Path $root 'reports\health\deployment-health.json'), 'Health verification, latest (JSON)')
+    )
+    $out = @()
+    $seen = @{}
+    foreach ($x in $fixed) {
+        if (-not $x[1]) { continue }
+        $seen[([string] $x[1]).ToLowerInvariant()] = $true
+        if (-not (Test-Path -LiteralPath $x[1] -PathType Leaf)) { continue }
+        $out += , [ordered]@{ id = $x[0]; label = $x[2]; path = [string] $x[1]; bytes = [int64] (Get-Item -LiteralPath $x[1]).Length }
+    }
+    $rep = $Paths['Reports']
+    if ($rep -and (Test-Path -LiteralPath $rep -PathType Container)) {
+        foreach ($fi in @(Get-ChildItem -LiteralPath $rep -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^[A-Za-z0-9._-]{1,80}\.(json|txt)$' } | Sort-Object Name | Select-Object -First 30)) {
+            if ($seen.ContainsKey($fi.FullName.ToLowerInvariant())) { continue }
+            $out += , [ordered]@{ id = "reports/$($fi.Name)"; label = "Report $($fi.Name)"; path = $fi.FullName; bytes = [int64] $fi.Length }
+        }
+    }
+    return $out
+}
+
+<#
+    Spec 25: one report file by its id from Get-WddReportFileList (never a path from the request),
+    at most 10 MB, every line cleaned again (Protect-WddAuditText: credentials in URLs and key=value
+    text, user names in paths). Returns @{ Name; Type; Body } or $null.
+#>
+function Get-WddReportFile {
+    param([hashtable] $Paths, [string] $Id)
+    if ($Id -notmatch '^[A-Za-z0-9._/-]{1,90}$') { return $null }
+    $hit = @(@(Get-WddReportFileList $Paths) | Where-Object { $_.id -ceq $Id } | Select-Object -First 1)
+    if (-not $hit.Count -or $hit[0].bytes -gt 10MB) { return $null }
+    try { $lines = [System.IO.File]::ReadAllLines($hit[0].path, [System.Text.Encoding]::UTF8) } catch { return $null }
+    $name = ($Id -replace '^reports/', '' -replace '[^A-Za-z0-9._-]', '_')
+    @{ Name = $name; Type = $(if ($name -like '*.json') { 'application/json; charset=utf-8' } else { 'text/plain; charset=utf-8' }); Body = ((@($lines | ForEach-Object { Protect-WddAuditText $_ 20000 }) -join "`r`n") + "`r`n") }
+}
+
+<#
+    The model of an application-engine stage (the WinGet applications, and since schema 15 the
+    security software installed last by a second run of the same engine). Whitelisted fields only.
+#>
+function ConvertTo-WddApplicationsModel {
+    param($S, [string] $AuditPath)
+    $a = ConvertTo-WddStageModel $s
+    $selected = Get-WddNumber $s.counts 'selected'
+    $installed = Get-WddNumber $s.counts 'installed'
+    $failed = Get-WddNumber $s.counts 'failed'
+    if ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['breakdown'] -is [hashtable]) {
+        # Engine 1.7.0 result: the same groups as during the run.
+        $src = $s.result['breakdown']
+        $bd = [ordered]@{}
+        foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'downloading', 'downloaded') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
+    } elseif ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['counts'] -is [hashtable]) {
+        # Older engines: derived from the result counts.
+        $c = $s.result['counts']
+        $selected = [int] $c['total'] - [int] $c['skippedByUser']; $installed = [int] $c['succeeded'] + [int] $c['alreadyInstalled']; $failed = [int] $c['failed'] + [int] $c['unavailable']
+        $a.needsPerson = [int] $c['requiresInteraction']
+    } else { $a.needsPerson = Get-WddNumber $s.counts 'needsPerson' }
+    $a.selected = $selected; $a.installed = $installed; $a.failed = $failed
+    $a.remaining = $(if ($null -ne $s.total -and $null -ne $s.done -and $s.state -ne 'Final') { [Math]::Max(0, [int] $s.total - [int] $s.done) } elseif ($s.state -eq 'Final') { 0 } else { $null })
+    $a.current = Protect-WddText $(if ([string] $s.status -eq 'Installing') { $s.current } else { '' })
+    # Application engine 1.7.0: every application in one group (the groups add up to the total),
+    # when the running installer started, and the engine's last heartbeat. Numbers and times only.
+    $bd = $null
+    if ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['counts'] -is [hashtable]) {
+        $c = $s.result['counts']
+        $n = { param($k) [int] $(if ($c.ContainsKey($k) -and $null -ne $c[$k]) { $c[$k] } else { 0 }) }
+        $bd = [ordered]@{ total = (& $n 'total'); installed = (& $n 'succeeded') + (& $n 'alreadyInstalled'); installing = 0; pending = (& $n 'pending'); waitingDependency = 0
+                          pendingRestart = (& $n 'requiresRestart'); unverified = (& $n 'verificationPending') + (& $n 'verificationFailed'); skipped = (& $n 'skipped') + (& $n 'skippedByUser')
+                          failed = (& $n 'failed') + (& $n 'unavailable'); needsPerson = (& $n 'requiresInteraction'); notAttempted = (& $n 'notAttempted'); downloading = 0; downloaded = 0 }
+    } elseif ($s.counts.Contains('breakdown') -and $s.counts['breakdown'] -is [hashtable]) {
+        $src = $s.counts['breakdown']
+        $bd = [ordered]@{}
+        foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'downloading', 'downloaded') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
+    }
+    $a.breakdown = $bd
+    $a.currentStartedUtc = $(if ($a.current -and $s.counts.Contains('currentStartedUtc')) { [string] $s.counts['currentStartedUtc'] } else { $null })
+    $a.currentTimeoutUtc = $(if ($a.current -and $s.counts.Contains('currentTimeoutUtc')) { [string] $s.counts['currentTimeoutUtc'] } else { $null })
+    $a.heartbeatUtc = $(if ($s.counts.Contains('heartbeatUtc')) { [string] $s.counts['heartbeatUtc'] } else { $null })
+    # WinGet does not report download progress to a redirected process: shown as unavailable.
+    $a.progress = 'unavailable'; $a.percent = $null; $a.bytesPerSecond = $null
+    # Application engine 1.8.0: download and installation progress counted separately, and the
+    # runtime budget (active work only). Numbers only; the pause reason is fixed engine text.
+    $pl = $(if ($s.counts.Contains('pipeline') -and $s.counts['pipeline'] -is [hashtable]) { $s.counts['pipeline'] } else { $null })
+    $a.pipeline = $null
+    if ($pl) {
+        $a.pipeline = [ordered]@{}
+        foreach ($k in 'selected', 'alreadyInstalled', 'downloaded', 'downloading', 'installing', 'verified', 'pendingRestart', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'interrupted', 'fromCache', 'online') { $a.pipeline[$k] = [int] $(if ($pl.ContainsKey($k) -and $null -ne $pl[$k]) { $pl[$k] } else { 0 }) }
+        $a.pipeline.downloadedBytes = [int64] $(if ($pl['downloadedBytes']) { $pl['downloadedBytes'] } else { 0 })
+        $a.pipeline.remainingDownloadBytes = $(if ($null -ne $pl['remainingDownloadBytes']) { [int64] $pl['remainingDownloadBytes'] } else { $null })
+        $a.pipeline.downloadBlocked = Protect-WddText ([string] $pl['downloadBlocked'])
+    }
+    $rt = $(if ($s.counts.Contains('runtime') -and $s.counts['runtime'] -is [hashtable]) { $s.counts['runtime'] } else { $null })
+    $a.runtime = $null
+    if ($rt) {
+        $num = { param($k) $(if ($null -ne $rt[$k]) { [double] $rt[$k] } else { $null }) }
+        $a.runtime = [ordered]@{ usedMinutes = (& $num 'usedMinutes'); limitMinutes = (& $num 'limitMinutes'); remainingMinutes = (& $num 'remainingMinutes'); phase = [string] $rt['phase']; deadlineReached = [bool] $rt['deadlineReachedUtc'] }
+    }
+    $a.notAttempted = $(if ($s.counts.Contains('notAttempted')) { [int] $s.counts['notAttempted'] } else { 0 })
+    # Spec 24: what the stage is doing now, the downloads running apart from the installation, and what prefetching gained.
+    $audit = $null
+    if ($s.state -ne 'Final' -and $AuditPath) { try { $audit = Get-WddApplicationAudit @{ AppAudit = $AuditPath } } catch { $audit = $null } }
+    $a.currentActivity = Get-WddApplicationActivity $s $audit
+    $a.activeDownloads = @(if ($audit) { @($audit.packages) | Where-Object { [string] $_.download.status -eq 'Downloading' } | Select-Object -First 10 | ForEach-Object { [ordered]@{ name = [string] $_.name; packageIdentifier = [string] $_.packageIdentifier; startedUtc = [string] $_.download.startedUtc } } })
+    $a.downloadedAhead = $(if ($audit) { @(@($audit.packages) | Where-Object { [string] $_.phase -eq 'Hash verified, waiting for installation' }).Count } else { $null })
+    $a.prefetch = $(if ($a.pipeline) { [ordered]@{ fromCache = [int] $a.pipeline.fromCache; online = [int] $a.pipeline.online; downloadedAhead = $a.downloadedAhead
+        text = "$([int] $a.pipeline.fromCache) installed from a verified download prepared in advance; $([int] $a.pipeline.online) downloaded by WinGet during the installation" } } else { $null })
+    return $a
+}
+
+<# Spec 23/24: the progress block of the Office stage's status.json (as observed; never a computed percentage). #>
+function ConvertTo-WddOfficeObserved {
+    param($Status)
+    $op = $(if ($Status -is [System.Collections.IDictionary] -and $Status['progress'] -is [System.Collections.IDictionary]) { $Status['progress'] } else { $null })
+    $bytes = { param($v) if ($null -ne $v -and "$v" -match '^\d+$') { [int64] $v } else { $null } }
+    return $(if ($op) { [ordered]@{ stage = Protect-WddText $op['stage'] 80; downloadedBytes = (& $bytes $op['downloadedBytes']); expectedBytes = (& $bytes $op['expectedBytes'])
+                     lastActivityUtc = [string] $op['lastActivityUtc']; lastLogLine = Protect-WddAuditText $op['lastLogLine'] 200; waitingReason = Protect-WddText $op['waitingReason'] 200; verification = Protect-WddText $op['verification'] 120 } } else { $null })
+}
+
+<#
     The model behind /api/status. Built only from the fields named here; the snapshot, the engines'
     result files and the final report are read, never returned as they are.
 #>
@@ -246,66 +434,9 @@ function Get-WddMonitorStatus {
         $w.progress = 'unavailable'
         $m.windowsUpdate = $w
     }
-    if ($stage.ContainsKey('applications')) {
-        $s = $stage['applications']
-        $a = ConvertTo-WddStageModel $s
-        $selected = Get-WddNumber $s.counts 'selected'
-        $installed = Get-WddNumber $s.counts 'installed'
-        $failed = Get-WddNumber $s.counts 'failed'
-        if ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['breakdown'] -is [hashtable]) {
-            # Engine 1.7.0 result: the same groups as during the run.
-            $src = $s.result['breakdown']
-            $bd = [ordered]@{}
-            foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'downloading', 'downloaded') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
-        } elseif ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['counts'] -is [hashtable]) {
-            # Older engines: derived from the result counts.
-            $c = $s.result['counts']
-            $selected = [int] $c['total'] - [int] $c['skippedByUser']; $installed = [int] $c['succeeded'] + [int] $c['alreadyInstalled']; $failed = [int] $c['failed'] + [int] $c['unavailable']
-            $a.needsPerson = [int] $c['requiresInteraction']
-        } else { $a.needsPerson = Get-WddNumber $s.counts 'needsPerson' }
-        $a.selected = $selected; $a.installed = $installed; $a.failed = $failed
-        $a.remaining = $(if ($null -ne $s.total -and $null -ne $s.done -and $s.state -ne 'Final') { [Math]::Max(0, [int] $s.total - [int] $s.done) } elseif ($s.state -eq 'Final') { 0 } else { $null })
-        $a.current = Protect-WddText $(if ([string] $s.status -eq 'Installing') { $s.current } else { '' })
-        # Application engine 1.7.0: every application in one group (the groups add up to the total),
-        # when the running installer started, and the engine's last heartbeat. Numbers and times only.
-        $bd = $null
-        if ($s.state -eq 'Final' -and $s.result -is [hashtable] -and $s.result['counts'] -is [hashtable]) {
-            $c = $s.result['counts']
-            $n = { param($k) [int] $(if ($c.ContainsKey($k) -and $null -ne $c[$k]) { $c[$k] } else { 0 }) }
-            $bd = [ordered]@{ total = (& $n 'total'); installed = (& $n 'succeeded') + (& $n 'alreadyInstalled'); installing = 0; pending = (& $n 'pending'); waitingDependency = 0
-                              pendingRestart = (& $n 'requiresRestart'); unverified = (& $n 'verificationPending') + (& $n 'verificationFailed'); skipped = (& $n 'skipped') + (& $n 'skippedByUser')
-                              failed = (& $n 'failed') + (& $n 'unavailable'); needsPerson = (& $n 'requiresInteraction'); notAttempted = (& $n 'notAttempted'); downloading = 0; downloaded = 0 }
-        } elseif ($s.counts.Contains('breakdown') -and $s.counts['breakdown'] -is [hashtable]) {
-            $src = $s.counts['breakdown']
-            $bd = [ordered]@{}
-            foreach ($k in 'total', 'installed', 'installing', 'pending', 'waitingDependency', 'pendingRestart', 'unverified', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'downloading', 'downloaded') { $bd[$k] = [int] $(if ($src.ContainsKey($k) -and $null -ne $src[$k]) { $src[$k] } else { 0 }) }
-        }
-        $a.breakdown = $bd
-        $a.currentStartedUtc = $(if ($a.current -and $s.counts.Contains('currentStartedUtc')) { [string] $s.counts['currentStartedUtc'] } else { $null })
-        $a.currentTimeoutUtc = $(if ($a.current -and $s.counts.Contains('currentTimeoutUtc')) { [string] $s.counts['currentTimeoutUtc'] } else { $null })
-        $a.heartbeatUtc = $(if ($s.counts.Contains('heartbeatUtc')) { [string] $s.counts['heartbeatUtc'] } else { $null })
-        # WinGet does not report download progress to a redirected process: shown as unavailable.
-        $a.progress = 'unavailable'; $a.percent = $null; $a.bytesPerSecond = $null
-        # Application engine 1.8.0: download and installation progress counted separately, and the
-        # runtime budget (active work only). Numbers only; the pause reason is fixed engine text.
-        $pl = $(if ($s.counts.Contains('pipeline') -and $s.counts['pipeline'] -is [hashtable]) { $s.counts['pipeline'] } else { $null })
-        $a.pipeline = $null
-        if ($pl) {
-            $a.pipeline = [ordered]@{}
-            foreach ($k in 'selected', 'alreadyInstalled', 'downloaded', 'downloading', 'installing', 'verified', 'pendingRestart', 'skipped', 'failed', 'needsPerson', 'notAttempted', 'interrupted', 'fromCache', 'online') { $a.pipeline[$k] = [int] $(if ($pl.ContainsKey($k) -and $null -ne $pl[$k]) { $pl[$k] } else { 0 }) }
-            $a.pipeline.downloadedBytes = [int64] $(if ($pl['downloadedBytes']) { $pl['downloadedBytes'] } else { 0 })
-            $a.pipeline.remainingDownloadBytes = $(if ($null -ne $pl['remainingDownloadBytes']) { [int64] $pl['remainingDownloadBytes'] } else { $null })
-            $a.pipeline.downloadBlocked = Protect-WddText ([string] $pl['downloadBlocked'])
-        }
-        $rt = $(if ($s.counts.Contains('runtime') -and $s.counts['runtime'] -is [hashtable]) { $s.counts['runtime'] } else { $null })
-        $a.runtime = $null
-        if ($rt) {
-            $num = { param($k) $(if ($null -ne $rt[$k]) { [double] $rt[$k] } else { $null }) }
-            $a.runtime = [ordered]@{ usedMinutes = (& $num 'usedMinutes'); limitMinutes = (& $num 'limitMinutes'); remainingMinutes = (& $num 'remainingMinutes'); phase = [string] $rt['phase']; deadlineReached = [bool] $rt['deadlineReachedUtc'] }
-        }
-        $a.notAttempted = $(if ($s.counts.Contains('notAttempted')) { [int] $s.counts['notAttempted'] } else { 0 })
-        $m.applications = $a
-    }
+    if ($stage.ContainsKey('applications')) { $m.applications = ConvertTo-WddApplicationsModel $stage['applications'] $Paths.AppAudit }
+    # Schema 15: third-party security software, installed last by its own run of the application engine.
+    if ($stage.ContainsKey('security')) { $m.security = ConvertTo-WddApplicationsModel $stage['security'] (Join-Path $Paths.Root 'SecurityApplicationsaudit.json') }
     $drvReport = Read-WddJson (Join-Path $Paths.Root 'reports\drivers.json')
     if ($stage.ContainsKey('drivers')) {
         $s = $stage['drivers']
@@ -327,6 +458,8 @@ function Get-WddMonitorStatus {
         $o.detail = Protect-WddText $s.detail
         # The Office Deployment Tool does not report bytes: the phase is shown, never a percentage.
         $o.progress = 'unavailable'
+        # Spec 23/24: what the Office stage observed (the progress block of its status.json), shown as reported.
+        $o.observed = ConvertTo-WddOfficeObserved $s.engine
         $m.office = $o
     }
     if ($snap.Contains('activation') -and $snap.activation) {
@@ -347,6 +480,18 @@ function Get-WddMonitorStatus {
     [array]::Reverse($events)
     $m.activity = @($events | ForEach-Object { [ordered]@{ utc = [string] $_['utc']; level = $(if ([string] $_['level'] -in 'info', 'warning', 'error') { [string] $_['level'] } else { 'info' }); source = Protect-WddText $_['source'] 32; message = Protect-WddText $_['message'] } })
 
+    # Spec 24: one line for the whole deployment: what it is doing right now.
+    $m.currentActivity = $(
+        if ([string] $state.status -eq 'Completed') { [ordered]@{ code = 'finished'; text = 'The deployment has finished'; kind = 'done' } }
+        elseif ($snap.Contains('finalizing') -and $snap.finalizing) { [ordered]@{ code = 'finishing'; text = 'Finishing the deployment (final checks, report and cleanup)'; kind = 'working' } }
+        elseif ($snap.Contains('restart') -and $snap.restart -and [string] $snap.restart.status -in 'Announced', 'Blocked', 'Restarting') { [ordered]@{ code = 'waitingForRestart'; text = 'Waiting for a required restart'; kind = 'waiting' } }
+        else {
+            $cur = [string] $snap.currentStage
+            $model = $(if ($cur -eq 'applications') { $m.applications } elseif ($cur -eq 'security' -and $m.Contains('security')) { $m['security'] } else { $null })
+            if ($model -and $model.currentActivity) { $model.currentActivity }
+            elseif ($cur -and $stage.ContainsKey($cur)) { [ordered]@{ code = $cur; text = Protect-WddText $(if ($stage[$cur].activity) { $stage[$cur].activity } else { "$($stage[$cur].name): $($stage[$cur].status)" }) 200; kind = $(if ([string] $stage[$cur].condition -eq 'waiting') { 'waiting' } else { 'working' }) } }
+            else { [ordered]@{ code = 'waiting'; text = 'Waiting for the next step'; kind = 'waiting' } }
+        })
     if ([string] $state.status -eq 'Completed') { $m.final = Get-WddMonitorFinal $Paths $m }
     return $m
 }
@@ -355,7 +500,10 @@ function Get-WddMonitorStatus {
 function Get-WddMonitorFinal {
     param([hashtable] $Paths, $Model)
     $r = Read-WddJson $Paths.ReportJson
-    $f = [ordered]@{ overall = [string] $Model.overall; completed = @(); failed = @(); unresolvedDevices = @($Model.drivers.unresolvedDevices); followUp = @(); health = $null }
+    $f = [ordered]@{ overall = [string] $Model.overall; completed = @(); failed = @(); unresolvedDevices = @($Model.drivers.unresolvedDevices); followUp = @(); health = $null; files = @(); shortcutNote = '' }
+    # Spec 25: the actual report files (full paths, downloadable from the page), not the desktop shortcut.
+    $f.files = @(@(Get-WddReportFileList $Paths) | ForEach-Object { [ordered]@{ id = $_.id; label = $_.label; path = Protect-WddText $_.path 300; bytes = $_.bytes } })
+    $f.shortcutNote = 'The "Deployment report" item on the desktop is a Windows shortcut (.lnk): it only opens the report on this computer and does not contain it. To keep or share a report, download the files below or copy them from the folders shown.'
     # Engine 2.1.0: the latest read-only health audit (current state), kept apart from the deployment's
     # own result, which is history and is never rewritten.
     $h = Read-WddJson (Join-Path $Paths.Root 'reports\health\deployment-health.json')
@@ -413,6 +561,9 @@ function Invoke-WddMonitorRequest {
     param([string] $Method, [string] $Path, [hashtable] $Headers, [hashtable] $Context)
     if ($Method -notin 'GET', 'HEAD') { return New-WddResponse 405 'text/plain; charset=utf-8' 'Method not allowed. This monitor is read-only.' @{ Allow = 'GET, HEAD' } }
     $p = ([string] $Path).Split('?')[0]
+    # Query parameters are read from a fixed set only: stage (applications | security) and id (a report file id).
+    $query = @{}
+    foreach ($kv in @(if (([string] $Path).Contains('?')) { ([string] $Path).Split('?', 2)[1].Split('&') })) { $pair = $kv.Split('=', 2); if ($pair.Count -eq 2 -and $pair[0] -in 'stage', 'id') { $query[$pair[0]] = [Uri]::UnescapeDataString($pair[1]) } }
     switch ($p) {
         { $_ -in '/', '/index.html' } { return New-WddResponse 200 'text/html; charset=utf-8' $script:DashboardHtml }
         '/app.js' { return New-WddResponse 200 'application/javascript; charset=utf-8' $script:DashboardJs }
@@ -441,18 +592,35 @@ function Invoke-WddMonitorRequest {
             if (-not (Test-WddMonitorToken $given ([string] $Context.Token))) {
                 return New-WddResponse 401 'application/json; charset=utf-8' '{"error":"unauthorized"}' @{ 'WWW-Authenticate' = 'Bearer realm="deployment-monitor"' }
             }
-            $audit = Get-WddApplicationAudit $Context.Paths
+            # Schema 15: the security software stage (second run of the engine) has its own audit.
+            $auditPaths = $Context.Paths
+            if ([string] $query['stage'] -eq 'security') { $sr = Join-Path $Context.Paths.Root 'Security\Applications'; $auditPaths = @{ AppAudit = (Join-Path $sr 'audit.json'); AppAuditText = (Join-Path $sr 'audit.txt') } }
+            $audit = Get-WddApplicationAudit $auditPaths
             if (-not $audit) { return New-WddResponse 404 'application/json; charset=utf-8' '{"error":"none","message":"The application engine has not written its installation report yet."}' }
             $stamp = (Get-WddNow).ToString('yyyyMMdd-HHmmss')
             switch ($p) {
                 '/api/applications' { return New-WddResponse 200 'application/json; charset=utf-8' ($audit | ConvertTo-Json -Depth 10 -Compress) }
                 '/api/audit.json' { return New-WddResponse 200 'application/json; charset=utf-8' ($audit | ConvertTo-Json -Depth 10) @{ 'Content-Disposition' = "attachment; filename=`"installation-report-$stamp.json`"" } }
                 '/api/audit.txt' {
-                    $t = Get-WddApplicationAuditText $Context.Paths
+                    $t = Get-WddApplicationAuditText $auditPaths
                     if (-not $t) { return New-WddResponse 404 'text/plain; charset=utf-8' 'The installation report has not been written yet.' }
                     return New-WddResponse 200 'text/plain; charset=utf-8' $t @{ 'Content-Disposition' = "attachment; filename=`"installation-report-$stamp.txt`"" }
                 }
             }
+        }
+        # Spec 25: the deployment's report files, by id from the allow-list (Get-WddReportFileList); same token.
+        { $_ -in '/api/files', '/api/file' } {
+            $auth = $(if ($Headers -and $Headers.ContainsKey('Authorization')) { [string] $Headers['Authorization'] } else { '' })
+            $given = $(if ($auth -match '^Bearer\s+(\S+)$') { $Matches[1] } else { '' })
+            if (-not (Test-WddMonitorToken $given ([string] $Context.Token))) {
+                return New-WddResponse 401 'application/json; charset=utf-8' '{"error":"unauthorized"}' @{ 'WWW-Authenticate' = 'Bearer realm="deployment-monitor"' }
+            }
+            if ($p -eq '/api/files') { return New-WddResponse 200 'application/json; charset=utf-8' (ConvertTo-Json -InputObject @(@(Get-WddReportFileList $Context.Paths) | ForEach-Object { [ordered]@{ id = $_.id; label = $_.label; path = Protect-WddText $_.path 300; bytes = $_.bytes } }) -Depth 4 -Compress) }
+            $file = Get-WddReportFile $Context.Paths ([string] $query['id'])
+            if (-not $file) { return New-WddResponse 404 'application/json; charset=utf-8' '{"error":"none","message":"No such report file."}' }
+            $stamp = (Get-WddNow).ToString('yyyyMMdd-HHmmss')
+            $base = [IO.Path]::GetFileNameWithoutExtension($file.Name); $ext = [IO.Path]::GetExtension($file.Name)
+            return New-WddResponse 200 $file.Type $file.Body @{ 'Content-Disposition' = "attachment; filename=`"$base-$stamp$ext`"" }
         }
     }
     return New-WddResponse 404 'text/plain; charset=utf-8' 'Not found.'
@@ -562,6 +730,7 @@ $script:DashboardHtml = @'
 <main>
   <section id="overall" class="card wide" aria-live="polite">
     <div class="row"><span id="badge" class="badge">Connecting</span><span id="statusText">Connecting to the deployment monitor...</span></div>
+    <p id="currentActivity" class="headline" hidden></p>
     <dl class="facts">
       <dt>Computer</dt><dd id="computer">-</dd>
       <dt>Device type</dt><dd id="deviceType">-</dd>
@@ -573,9 +742,12 @@ $script:DashboardHtml = @'
     <ul id="attention" class="attention"></ul>
     <ul id="now" class="now"></ul>
   </section>
+  <section id="summaryCard" class="card wide" aria-labelledby="sum-h"><h2 id="sum-h">Summary</h2><ul id="summary" class="plain summary"></ul></section>
   <section class="card" aria-labelledby="wu-h"><h2 id="wu-h">Windows Update</h2><div id="wu"></div></section>
   <section class="card" aria-labelledby="apps-h"><h2 id="apps-h">Applications</h2><div id="apps"></div></section>
-  <section id="appDetailsCard" class="card wide" aria-labelledby="appd-h"><h2 id="appd-h">Application details</h2>
+  <section id="securityCard" class="card" hidden aria-labelledby="sec-h"><h2 id="sec-h">Security software (installed last)</h2><div id="sec"></div></section>
+  <section id="appDetailsCard" class="card wide" aria-labelledby="appd-h"><h2 id="appd-h">Application details (technician)</h2>
+    <p class="print-only muted">Open "Show details" before printing to include the per-application table.</p>
     <div class="row"><button type="button" id="detailsBtn" aria-expanded="false" aria-controls="appDetails">Show details</button><button type="button" id="saveTxt">Save detailed log (TXT)</button><button type="button" id="saveJson">Save detailed log (JSON)</button><span id="detailsNote" class="muted"></span></div>
     <div id="appDetails" hidden></div>
   </section>
@@ -632,6 +804,38 @@ details.pkg .kv { font-size: .92rem; }
 ol.timeline { list-style: none; margin: 8px 0 0; padding: 0; font-size: .9rem; }
 ol.timeline li { display: grid; grid-template-columns: max-content 1fr; gap: 10px; padding: 2px 0; }
 ol.timeline time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.num, .kv span:nth-child(even) { font-variant-numeric: tabular-nums; }
+.nowrap { white-space: nowrap; }
+.print-only { display: none; }
+.tablewrap { overflow-x: auto; margin-top: 8px; }
+table.pkgs { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .85rem; }
+table.pkgs th, table.pkgs td { border-top: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
+table.pkgs th { color: var(--muted); font-weight: 600; }
+table.pkgs td.num, table.pkgs th.num { white-space: nowrap; text-align: right; }
+table.pkgs col.c-name { width: 17%; } table.pkgs col.c-id { width: 20%; } table.pkgs col.c-ver { width: 12%; } table.pkgs col.c-size { width: 8%; }
+table.pkgs col.c-hash { width: 9%; } table.pkgs col.c-state { width: 14%; } table.pkgs col.c-time { width: 8%; } table.pkgs col.c-try { width: 5%; } table.pkgs col.c-wait { width: 7%; }
+ul.files li { margin: 4px 0; } ul.files .mono { display: block; }
+.downloads { margin: 6px 0 0; padding-left: 18px; }
+@media print {
+  @page { margin: 12mm; }
+  :root { --bg: #fff; --card: #fff; --text: #000; --muted: #444; --line: #bbb; }
+  body { font-size: 10pt; background: #fff; color: #000; }
+  header, footer { padding: 0 0 6px; max-width: none; }
+  main { display: block; padding: 0; max-width: none; }
+  .card { border: 0; border-top: 1px solid #999; border-radius: 0; padding: 6px 0; margin: 0 0 6px; page-break-inside: auto; break-inside: auto; }
+  #overall, #summaryCard, #wu, #apps { break-inside: avoid; }
+  h2 { break-after: avoid; page-break-after: avoid; font-size: 11pt; }
+  button, #detailsNote, .now .done { display: none !important; }
+  .print-only { display: block; }
+  details.pkg { display: none; }
+  .tablewrap { overflow: visible; }
+  table.pkgs { font-size: 7.5pt; }
+  table.pkgs thead { display: table-header-group; }
+  table.pkgs tr { break-inside: avoid; page-break-inside: avoid; }
+  .activity li { break-inside: avoid; }
+  .badge { color: #000; background: none !important; border: 1px solid #000; }
+  a[href]::after { content: ""; }
+}
 '@
 
 $script:DashboardJs = @'
@@ -658,6 +862,62 @@ $script:DashboardJs = @'
 
   function badge(status, extra) { var b = $('badge'); b.className = 'badge ' + status; b.textContent = LABEL[status] || status; if (extra) { $('statusText').textContent = extra; } }
 
+  // Applications and (schema 15) the security software installed last: the same engine, the same view.
+  function renderApps(ap, a) {
+    // Engine 1.9.0: the plain summary first ("Installing applications - 80 of 160").
+    var hb = a.breakdown;
+    if (hb && hb.total) {
+      var open = (hb.pending || 0) + (hb.installing || 0) + (hb.waitingDependency || 0);
+      var pos = Math.min(hb.total, hb.total - open + (hb.installing ? 1 : 0));
+      ap.appendChild(el('p', 'headline', (a.current ? 'Installing applications - ' : 'Applications - ') + pos + ' of ' + hb.total));
+      kv(ap, [['Current application', a.current || ''], ['Status', a.current ? 'Installing' : ''], ['Verified', hb.installed], ['Failed', hb.failed], ['Waiting', (hb.pending || 0) + (hb.waitingDependency || 0)]]);
+    }
+    if (a.current) { text(ap, 'Installing ' + a.current + (a.currentStartedUtc ? ' since ' + when(a.currentStartedUtc) : '') + ' - progress unavailable'); }
+    text(ap, a.activity);
+    var b = a.breakdown;
+    if (b) {
+      kv(ap, [['Selected', a.selected], ['Installed (verified)', b.installed], ['Installing', b.installing], ['Pending', b.pending], ['Waiting for another stage', b.waitingDependency],
+              ['After a restart', b.pendingRestart], ['Installed, not verified yet', b.unverified], ['Skipped', b.skipped], ['Failed', b.failed], ['Need a person', b.needsPerson],
+              ['Not attempted (runtime limit)', b.notAttempted ? b.notAttempted : ''],
+              ['Engine last checked in', a.heartbeatUtc ? when(a.heartbeatUtc) : '']]);
+    } else {
+      kv(ap, [['Selected', a.selected], ['Installed', a.installed], ['Remaining', a.remaining], ['Failed', a.failed], ['Need a person', a.needsPerson]]);
+    }
+    var pl = a.pipeline;
+    if (pl && (pl.downloaded || pl.downloading || pl.fromCache || pl.online)) {
+      kv(ap, [['Downloads', pl.downloading + ' running, ' + pl.downloaded + ' verified and waiting' + (pl.downloadedBytes ? ' (' + (pl.downloadedBytes / 1048576).toFixed(0) + ' MB)' : '')],
+              ['Remaining download size', pl.remainingDownloadBytes === null ? 'unknown (WinGet reports sizes only while downloading)' : (pl.remainingDownloadBytes / 1048576).toFixed(0) + ' MB'],
+              ['Installed with the verified download / downloaded by WinGet', pl.fromCache + ' / ' + pl.online],
+              ['Downloads paused', pl.downloadBlocked || '']]);
+    }
+    var rt = a.runtime;
+    if (rt && rt.limitMinutes) {
+      kv(ap, [['Runtime used', Math.round(rt.usedMinutes) + ' of ' + Math.round(rt.limitMinutes) + ' min of active work' + (rt.deadlineReached ? ' - limit reached' : '')]]);
+    }
+    if (a.currentActivity) { text(ap, 'Now: ' + a.currentActivity.text, 'headline ' + a.currentActivity.kind); }
+    if (a.activeDownloads && a.activeDownloads.length) {
+      ap.appendChild(el('p', 'activityText', 'Downloading now (apart from the installation):'));
+      var dl = el('ul', 'downloads'); a.activeDownloads.forEach(function (x) { dl.appendChild(el('li', null, x.name + ' (' + x.packageIdentifier + ')' + (x.startedUtc ? ' since ' + when(x.startedUtc) : ''))); }); ap.appendChild(dl);
+    }
+    if (a.prefetch) { kv(ap, [['Prefetching', a.prefetch.text + (a.prefetch.downloadedAhead !== null && a.prefetch.downloadedAhead !== undefined ? '; ' + a.prefetch.downloadedAhead + ' verified download(s) ready for the next installations' : '')]]); }
+    if (a.lastError) { text(ap, a.lastError, 'error'); }
+  }
+
+  function n0(v) { return (v === null || v === undefined) ? 0 : v; }
+  // Spec 25: the important results first, in a few lines (also the first thing on a printout).
+  function renderSummary(s) {
+    var ul = $('summary'); clear(ul);
+    var add = function (t) { if (t) { ul.appendChild(el('li', null, t)); } };
+    add('Deployment: ' + (s.overall || s.status) + (s.currentActivity ? ' - ' + s.currentActivity.text : ''));
+    if (s.windowsUpdate) { var w = s.windowsUpdate; add('Windows Update: ' + n0(w.installed) + ' installed (drivers ' + n0(w.installedDrivers) + ', optional ' + n0(w.installedOptional) + ', previews ' + n0(w.installedPreviews) + '), ' + n0(w.failed) + ' failed'); }
+    [['Applications', s.applications], ['Security software', s.security]].forEach(function (p) {
+      var a = p[1]; if (!a) { return; } var b = a.breakdown || {};
+      add(p[0] + ': ' + n0(b.installed) + ' of ' + n0(b.total || a.selected) + ' verified, ' + n0(b.failed) + ' failed, ' + n0(b.needsPerson) + ' need a person, ' + n0(b.notAttempted) + ' not attempted' + (a.runtime && a.runtime.limitMinutes ? '; ' + Math.round(a.runtime.usedMinutes) + ' of ' + Math.round(a.runtime.limitMinutes) + ' min active runtime' : ''));
+    });
+    if (s.office) { add('Microsoft Office: ' + (s.office.state === 'Final' ? (s.office.verified ? 'installed and verified' : 'not verified') : (s.office.phase || s.office.state))); }
+    if (s.final && s.final.health) { add('Current health: ' + s.final.health.status); }
+  }
+
   function render(s) {
     refresh = s.refreshSeconds || 7; $('refresh').textContent = refresh;
     $('title').textContent = 'Deployment Monitor - ' + (s.computerName || '');
@@ -676,6 +936,8 @@ $script:DashboardJs = @'
       nw.appendChild(el('li', n.kind, (t && !isNaN(t.getTime()) ? t.toLocaleTimeString() + '  ' : '') + mark + n.text + (mins !== null && n.kind !== 'done' ? '  (for ' + mins + ' min)' : '')));
     });
     var pw = $('power'); pw.hidden = !s.power; pw.textContent = s.power ? s.power.text : '';
+    var ca = $('currentActivity'); ca.hidden = !s.currentActivity; ca.className = 'headline ' + (s.currentActivity ? s.currentActivity.kind : ''); ca.textContent = s.currentActivity ? 'Now: ' + s.currentActivity.text : '';
+    renderSummary(s);
 
     var wu = $('wu'); clear(wu);
     if (s.windowsUpdate) {
@@ -694,46 +956,22 @@ $script:DashboardJs = @'
     } else { text(wu, 'Not part of this deployment.'); }
 
     var ap = $('apps'); clear(ap);
-    if (s.applications) {
-      var a = s.applications;
-      // Engine 1.9.0: the plain summary first ("Installing applications - 80 of 160").
-      var hb = a.breakdown;
-      if (hb && hb.total) {
-        var open = (hb.pending || 0) + (hb.installing || 0) + (hb.waitingDependency || 0);
-        var pos = Math.min(hb.total, hb.total - open + (hb.installing ? 1 : 0));
-        ap.appendChild(el('p', 'headline', (a.current ? 'Installing applications - ' : 'Applications - ') + pos + ' of ' + hb.total));
-        kv(ap, [['Current application', a.current || ''], ['Status', a.current ? 'Installing' : ''], ['Verified', hb.installed], ['Failed', hb.failed], ['Waiting', (hb.pending || 0) + (hb.waitingDependency || 0)]]);
-      }
-      if (a.current) { text(ap, 'Installing ' + a.current + (a.currentStartedUtc ? ' since ' + when(a.currentStartedUtc) : '') + ' - progress unavailable'); }
-      text(ap, a.activity);
-      var b = a.breakdown;
-      if (b) {
-        kv(ap, [['Selected', a.selected], ['Installed (verified)', b.installed], ['Installing', b.installing], ['Pending', b.pending], ['Waiting for another stage', b.waitingDependency],
-                ['After a restart', b.pendingRestart], ['Installed, not verified yet', b.unverified], ['Skipped', b.skipped], ['Failed', b.failed], ['Need a person', b.needsPerson],
-                ['Not attempted (runtime limit)', b.notAttempted ? b.notAttempted : ''],
-                ['Engine last checked in', a.heartbeatUtc ? when(a.heartbeatUtc) : '']]);
-      } else {
-        kv(ap, [['Selected', a.selected], ['Installed', a.installed], ['Remaining', a.remaining], ['Failed', a.failed], ['Need a person', a.needsPerson]]);
-      }
-      var pl = a.pipeline;
-      if (pl && (pl.downloaded || pl.downloading || pl.fromCache || pl.online)) {
-        kv(ap, [['Downloads', pl.downloading + ' running, ' + pl.downloaded + ' verified and waiting' + (pl.downloadedBytes ? ' (' + (pl.downloadedBytes / 1048576).toFixed(0) + ' MB)' : '')],
-                ['Remaining download size', pl.remainingDownloadBytes === null ? 'unknown (WinGet reports sizes only while downloading)' : (pl.remainingDownloadBytes / 1048576).toFixed(0) + ' MB'],
-                ['Installed with the verified download / downloaded by WinGet', pl.fromCache + ' / ' + pl.online],
-                ['Downloads paused', pl.downloadBlocked || '']]);
-      }
-      var rt = a.runtime;
-      if (rt && rt.limitMinutes) {
-        kv(ap, [['Runtime used', Math.round(rt.usedMinutes) + ' of ' + Math.round(rt.limitMinutes) + ' min of active work' + (rt.deadlineReached ? ' - limit reached' : '')]]);
-      }
-      if (a.lastError) { text(ap, a.lastError, 'error'); }
-    } else { text(ap, 'Not part of this deployment.'); }
+    if (s.applications) { renderApps(ap, s.applications); } else { text(ap, 'Not part of this deployment.'); }
+    var sc = $('sec'); clear(sc); $('securityCard').hidden = !s.security;
+    if (s.security) { renderApps(sc, s.security); }
 
     var off = $('off'); clear(off); $('officeCard').hidden = !s.office;
     if (s.office) {
       var o = s.office;
       text(off, o.activity);
-      kv(off, [['Edition', o.product], ['Phase', o.phase], ['Verified', o.state === 'Final' ? (o.verified ? 'Yes' : 'No') : ''], ['Download progress', o.phase === 'Downloading' ? 'progress unavailable' : '']]);
+      kv(off, [['Edition', o.product], ['Phase', o.phase], ['Verified', o.state === 'Final' ? (o.verified ? 'Yes' : 'No') : ''], ['Download progress', o.phase === 'Downloading' && !o.observed ? 'progress unavailable' : '']]);
+      var ob = o.observed;
+      if (ob) {
+        kv(off, [['Office stage', ob.stage], ['Downloaded', ob.downloadedBytes === null ? 'not available' : mb(ob.downloadedBytes)],
+                 ['Expected download size', ob.expectedBytes === null ? 'not available' : mb(ob.expectedBytes)],
+                 ['Remaining', ob.downloadedBytes !== null && ob.expectedBytes !== null ? mb(Math.max(0, ob.expectedBytes - ob.downloadedBytes)) : 'not available'],
+                 ['Last observed activity', ob.lastActivityUtc ? when(ob.lastActivityUtc) : ''], ['Last log line', ob.lastLogLine], ['Waiting for', ob.waitingReason], ['Verification', ob.verification]]);
+      }
       if (o.state === 'Final' && o.detail) { text(off, o.detail); }
       if (o.lastError) { text(off, 'Most recent error: ' + o.lastError, 'error'); }
     }
@@ -765,6 +1003,17 @@ $script:DashboardJs = @'
         text(f, 'Current health (latest read-only audit, ' + when(s.final.health.generatedUtc) + '): ' + s.final.health.status + '. ' + s.final.health.summary);
       } else {
         text(f, 'Current health: no audit yet. On the computer: Deployment recovery > 9, or DeploymentHealth.ps1 -Mode Verify.');
+      }
+      if (s.final.files && s.final.files.length) {
+        f.appendChild(el('h3', null, 'Report files on this computer'));
+        text(f, s.final.shortcutNote, 'muted');
+        var fl = el('ul', 'plain files');
+        s.final.files.forEach(function (x) {
+          var li = el('li'); li.appendChild(el('span', null, x.label + ' (' + mb(x.bytes) + ') '));
+          var b = el('button', null, 'Download'); b.type = 'button'; b.addEventListener('click', function () { save('/api/file?id=' + encodeURIComponent(x.id), x.id.replace(/^reports\//, '')); }); li.appendChild(b);
+          li.appendChild(el('span', 'mono', x.path)); fl.appendChild(li);
+        });
+        f.appendChild(fl);
       }
       [['Completed', s.final.completed], ['Failed', s.final.failed], ['Technician follow-up', s.final.followUp]].forEach(function (g) {
         if (!g[1] || !g[1].length) { return; }
@@ -799,6 +1048,7 @@ $script:DashboardJs = @'
     clear(box);
     var v = a.engine && a.engine.verification;
     text(box, 'Application engine ' + (a.engine ? a.engine.version : '?') + (v ? ' - ' + v.message : ' - release verification not recorded'), 'muted');
+    box.appendChild(pkgTable(a.packages || []));
     (a.packages || []).forEach(function (p, i) {
       var d = el('details', 'pkg'); d.setAttribute('data-key', p.key); if (keep[p.key]) { d.open = true; }
       d.appendChild(el('summary', null, (i + 1) + '. ' + p.name + ' - ' + p.phase));
@@ -819,7 +1069,39 @@ $script:DashboardJs = @'
       box.appendChild(d);
     });
   }
-  function loadDetails() { authGet('/api/applications', function (x) { try { renderDetails(JSON.parse(x.responseText)); $('detailsNote').textContent = ''; } catch (e) { $('detailsNote').textContent = 'The details could not be read.'; } }, function (m) { $('detailsNote').textContent = m; }); }
+  // Spec 24/25: one row per application (prints within the page width; long IDs wrap).
+  function elapsed(p) {
+    if (p.install && p.install.seconds !== null && p.install.seconds !== undefined) { return secs(p.install.seconds); }
+    if (p.phase === 'Installing' && p.install && p.install.startedUtc) { var t = new Date(p.install.startedUtc); if (!isNaN(t.getTime())) { return Math.max(0, Math.round((Date.now() - t.getTime()) / 1000)) + ' s'; } }
+    return '';
+  }
+  function pkgTable(list) {
+    var wrap = el('div', 'tablewrap'); var t = el('table', 'pkgs');
+    var cg = el('colgroup'); ['c-name', 'c-id', 'c-ver', 'c-size', 'c-hash', 'c-state', 'c-time', 'c-try', 'c-wait'].forEach(function (c) { var col = el('col', c); cg.appendChild(col); }); t.appendChild(cg);
+    var th = el('thead'); var hr = el('tr');
+    [['Application', ''], ['WinGet ID / source', ''], ['Requested / resolved', ''], ['Size', 'num'], ['Hash', ''], ['State / outcome', ''], ['Time', 'num'], ['Tries', 'num'], ['Waiting for', '']].forEach(function (h) { hr.appendChild(el('th', h[1], h[0])); });
+    th.appendChild(hr); t.appendChild(th);
+    var tb = el('tbody');
+    list.forEach(function (p) {
+      var dl = p.download || {}; var tr = el('tr');
+      [[p.name, ''], [p.packageIdentifier + ' (' + p.source + ')' + (dl.fileName ? ' - ' + dl.fileName : ''), 'mono'],
+       [(p.planned ? p.planned.version : '') + ' / ' + (p.resolvedVersion || '-'), ''], [mb(dl.bytes), 'num'], [dl.hashStatus || (dl.recorded ? '' : 'by WinGet'), ''],
+       [p.phase + (p.exitCode ? ' (code ' + p.exitCode + ')' : ''), ''], [elapsed(p), 'num'], [p.attempts ? String(p.attempts) : '', 'num'], [p.waitingReason || '', '']].forEach(function (c) { tr.appendChild(el('td', c[1], c[0])); });
+      tb.appendChild(tr);
+    });
+    t.appendChild(tb); wrap.appendChild(t); return wrap;
+  }
+  var lastStatus = null;
+  function loadDetails() {
+    authGet('/api/applications', function (x) {
+      try { renderDetails(JSON.parse(x.responseText)); $('detailsNote').textContent = ''; } catch (e) { $('detailsNote').textContent = 'The details could not be read.'; return; }
+      if (lastStatus && lastStatus.security) {
+        authGet('/api/applications?stage=security', function (y) {
+          try { var a = JSON.parse(y.responseText); var box = $('appDetails'); box.appendChild(el('h3', null, 'Security software (installed last)')); box.appendChild(pkgTable(a.packages || [])); } catch (e) { }
+        }, function () { });
+      }
+    }, function (m) { $('detailsNote').textContent = m; });
+  }
   function save(path, fallback) {
     authGet(path, function (x) {
       var m = /filename="([^"]+)"/.exec(x.getResponseHeader('Content-Disposition') || '');
@@ -850,7 +1132,7 @@ $script:DashboardJs = @'
     xhr.timeout = 10000;
     xhr.onload = function () {
       if (xhr.status === 200) {
-        try { lastOk = new Date(); $('lastContact').textContent = lastOk.toLocaleTimeString(); render(JSON.parse(xhr.responseText)); } catch (e) { badge('offline', 'The answer could not be read; trying again.'); }
+        try { lastOk = new Date(); $('lastContact').textContent = lastOk.toLocaleTimeString(); lastStatus = JSON.parse(xhr.responseText); render(lastStatus); } catch (e) { badge('offline', 'The answer could not be read; trying again.'); }
         if (detailsOpen) { loadDetails(); }
       } else if (xhr.status === 401) {
         try { sessionStorage.removeItem(KEY); } catch (e) { }

@@ -275,6 +275,19 @@ export const settings: SettingDef[] = [
     verification: 'upstream-tested',
   },
   {
+    path: 'setup.showSetupStatus',
+    section: 'setup',
+    label: 'Show what WDB is doing in the setup windows',
+    control: 'checkbox',
+    description:
+      'On (default): the script windows of Windows Setup are titled "Windows Deployment Builder" and show the current activity (for example "Applying system settings"), the step number and the elapsed time, and say that no action is required, instead of a progress bar calculated from the number of commands. The OOBE pages themselves belong to Windows and cannot show WDB status.',
+    applicability: 'All (visible only while the windows are not hidden)',
+    stages: ['specialize', 'firstLogon'],
+    mapping: 'Specialize.ps1, DefaultUser.ps1, FirstLogon.ps1, UserOnce.ps1: window title and Write-Progress -Status (no -PercentComplete)',
+    advanced: true,
+    verification: 'unverified',
+  },
+  {
     path: 'setup.keepSensitiveFiles',
     section: 'setup',
     label: 'Keep sensitive files after setup',

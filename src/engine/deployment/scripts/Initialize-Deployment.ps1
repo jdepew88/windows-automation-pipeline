@@ -60,9 +60,9 @@ $script:StatusServerScript = 'scripts\monitor\DeploymentStatusServer.ps1'
 # Runs an engine installer in its own Windows PowerShell process; returns the exit code. Its
 # output goes to the log, and its last line is kept as the reason when no task is registered.
 function Invoke-WddInstaller {
-    param([string] $Path)
+    param([string] $Path, [string[]] $Arguments = @())
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $out = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Path 2>&1
+    $out = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Path @Arguments 2>&1
     foreach ($line in @($out)) { Write-WddLog "    | $line" }
     $script:WddInstallerOutput = @(@($out) | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
     return $LASTEXITCODE
@@ -237,10 +237,12 @@ function Invoke-WddLaunchStage {
     $installer = Join-Path $Paths.Package ($Stage.launcher -replace '/', '\')
     # Application engine 1.9.0: the engine starts only as the signed release this package pins.
     # A failure is final for this launch path (no retry, no fallback); the reason is recorded.
-    if ($Stage.id -eq 'applications') {
+    if ($Stage.id -in 'applications', 'security') {
         $v = Test-WddEngineRelease $Paths.Package
         # The installer that starts is one of the files just verified (the launcher path comes from the package manifest).
-        if ($v.Ok -and $v.Status -eq 'Verified' -and (([string] $Stage.launcher) -replace '\\', '/') -cnotin @($v.Files)) {
+        # Schema 15: the security stage runs the same verified files, copied next to its configuration.
+        $signedLauncher = $(if ($Stage.id -eq 'security') { "$([string] $Stage['engineFrom'])/Install-ApplicationEngine.ps1" } else { ([string] $Stage.launcher) -replace '\\', '/' })
+        if ($v.Ok -and $v.Status -eq 'Verified' -and $signedLauncher -cnotin @($v.Files)) {
             $v.Ok = $false; $v.Status = 'Failed'; $v.Reason = 'LauncherNotSigned'
             $v.Message = "The stage would start $($Stage.launcher), which is not a file of the signed release. $script:WddReleaseHelp"
         }
@@ -249,7 +251,7 @@ function Invoke-WddLaunchStage {
             $rec.launchResult = 'LaunchFailed'
             $rec.attempts = [Math]::Max([int] $rec.attempts, $MaxAttempts)
             $rec.message = "The application engine was not started: $($v.Message)"
-            Add-WddActivity $Paths "Applications: engine verification failed ($($v.Reason)); the engine was not run." 'error'
+            Add-WddActivity $Paths "$(if ($Stage.id -eq 'security') { 'Security software' } else { 'Applications' }): engine verification failed ($($v.Reason)); the engine was not run." 'error'
             Write-WddLog "Stage $($Stage.id): $($rec.message)" 'ERROR'
             Save-WddState $Paths $State
             return $rec
@@ -265,8 +267,20 @@ function Invoke-WddLaunchStage {
     $script:WddInstallerOutput = @()
     # The reason of THIS attempt (an earlier message, such as "Restarted manually.", is not one).
     $failure = $null
-    if (-not (Test-Path -LiteralPath $installer)) { $failure = "The installer is missing from the staged package: $installer" }
-    else { try { $code = Invoke-WddInstaller $installer } catch { $failure = $_.Exception.Message; Write-WddLog "  installer error: $failure" 'ERROR' } }
+    $installArgs = @()
+    if ($Stage.id -eq 'security') {
+        # Schema 15: the verified engine files next to the security configuration; registered without
+        # starting (-NoStart) and disabled at once: the monitor enables it after the main deployment.
+        try { Copy-WddSecurityEngine $Paths.Package $Stage } catch { $failure = "The verified engine files could not be prepared for the security software: $($_.Exception.Message)" }
+        $installArgs = @('-NoStart')
+    }
+    if ($failure) { }
+    elseif (-not (Test-Path -LiteralPath $installer)) { $failure = "The installer is missing from the staged package: $installer" }
+    else { try { $code = Invoke-WddInstaller $installer $installArgs } catch { $failure = $_.Exception.Message; Write-WddLog "  installer error: $failure" 'ERROR' } }
+    if ($Stage.id -eq 'security' -and -not $failure -and (Get-WddTask $Stage.task.path $Stage.task.name)) {
+        try { Set-WddTaskEnabled $Stage.task.path $Stage.task.name $false; $rec.heldUtc = (Get-WddNow).ToString('o') }
+        catch { $failure = "The security-software task could not be held until the end of the deployment: $($_.Exception.Message)"; try { Unregister-WddTask $Stage.task.path $Stage.task.name } catch { } }
+    }
     $rec.exitCode = $code
     if (Get-WddTask $Stage.task.path $Stage.task.name) {
         $rec.launchResult = 'Launched'
@@ -282,6 +296,45 @@ function Invoke-WddLaunchStage {
     }
     Save-WddState $Paths $State
     return $rec
+}
+
+<#
+    Schema 15: copies ApplicationEngine.ps1, WinGetBootstrap.ps1 and Install-ApplicationEngine.ps1 from
+    the verified scripts/applications folder next to the security configuration and checks that each
+    copy is byte-identical (SHA-256) to the file the release verification just accepted.
+#>
+function Copy-WddSecurityEngine {
+    param([string] $Package, [hashtable] $Stage)
+    $from = Join-Path $Package (([string] $Stage['engineFrom']) -replace '/', '\')
+    $to = Split-Path -Parent (Join-Path $Package (([string] $Stage.launcher) -replace '/', '\'))
+    if (-not (Test-Path -LiteralPath $to)) { throw "The security configuration folder is missing: $to" }
+    foreach ($f in 'ApplicationEngine.ps1', 'WinGetBootstrap.ps1', 'Install-ApplicationEngine.ps1') {
+        $src = Join-Path $from $f; $dst = Join-Path $to $f
+        Copy-Item -LiteralPath $src -Destination $dst -Force
+        if ((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash) { throw "The copy of $f differs from the verified file." }
+    }
+}
+
+<#
+    Schema 15: optional Windows features at the first sign-in, before the stages start, so Windows
+    Update's restarts finish them (WindowsExperience.ps1; verified again at the end). Never stops the
+    deployment; the result is kept in the state and reports\optional-features.json.
+#>
+function Invoke-WddEarlyFeatures {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State)
+    if (-not ($Manifest.ContainsKey('experience') -and $Manifest.experience -is [hashtable] -and $Manifest.experience.ContainsKey('features'))) { return }
+    if ($State['earlyFeatures']) { return }
+    $lib = Join-Path $Paths.Package 'scripts\common\WindowsExperience.ps1'
+    if (-not (Get-Command Invoke-WddOptionalFeatures -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $lib)) { . $lib }
+    if (-not (Get-Command Invoke-WddOptionalFeatures -ErrorAction SilentlyContinue)) { return }
+    Write-WddLog 'Configuring Windows optional features (Windows servicing) before the stages start.'
+    $res = $null
+    try { $res = Invoke-WddOptionalFeatures $Manifest 'optional' } catch { Write-WddLog "Optional features: $($_.Exception.Message)" 'WARN'; return }
+    $State.earlyFeatures = [ordered]@{ atUtc = (Get-WddNow).ToString('o'); items = $res }
+    foreach ($k in $res.Keys) { Write-WddLog "  ${k}: $($res[$k].status). $($res[$k].message)" }
+    try { Write-WddJson (Join-Path $Paths.Root 'reports\optional-features.json') $State.earlyFeatures } catch { }
+    $pending = @($res.Keys | Where-Object { $res[$_].Contains('restartNeeded') -and $res[$_]['restartNeeded'] })
+    Add-WddActivity $Paths "Windows optional features configured ($(@($res.Keys).Count))$(if ($pending.Count) { '; Windows finishes them at the next restart' })."
 }
 
 function Invoke-WddInitialize {
@@ -356,6 +409,9 @@ function Invoke-WddInitialize {
         # second run changes nothing); a failure is reported and never stops the deployment.
         if (Get-Command Enable-WddTemporaryOverrides -ErrorAction SilentlyContinue) { [void] (Enable-WddTemporaryOverrides $Manifest $Paths 'deployment started') }
 
+        # Schema 15: optional Windows features first (idempotent; recorded once in the state).
+        Invoke-WddEarlyFeatures $Manifest $Paths $state
+        Save-WddState $Paths $state
         # Launch each enabled engine stage once.
         $max = [int] $Manifest.failureHandling.orchestrator.launchAttempts
         foreach ($stage in Get-WddEngineStages $Manifest) {

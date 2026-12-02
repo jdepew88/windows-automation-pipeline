@@ -80,6 +80,22 @@ $dataRoot = $config.dataRoot
 $installDir = Join-Path $dataRoot 'Applications'
 $taskName = $config.taskName
 $taskPath = $config.taskPath
+# Engine 1.9.0: the folder that receives the elevated engine copy and the task that runs it are data,
+# so they are validated: a plain local folder (never a share), the deployment's own data folder.
+if ([string] $dataRoot -cnotmatch '^[A-Za-z]:\\[A-Za-z0-9 ._()+-]{1,100}(\\[A-Za-z0-9 ._()+-]{1,100}){0,12}$' -or [string] $dataRoot -match '(^|\\)\.\.?(\\|$)') {
+    throw 'The configured data folder is not a plain local folder; nothing was installed.'
+}
+$deploymentManifest = Join-Path $PSScriptRoot '..\..\deployment-manifest.json'
+if (Test-Path -LiteralPath $deploymentManifest) {
+    $dm = Get-Content -LiteralPath $deploymentManifest -Raw | ConvertFrom-Json
+    # Engine 1.10.0: the deployment's own data folder, or a folder inside it (the security software that
+    # installs last runs the same engine with its own state in <dataRoot>\Security).
+    $own = ([string] $dm.dataRoot).TrimEnd('\')
+    if ([string] $dataRoot -ne $own -and -not ([string] $dataRoot).StartsWith("$own\", [StringComparison]::OrdinalIgnoreCase)) { throw 'The configured data folder is not the deployment''s own data folder; nothing was installed.' }
+}
+if ([string] $taskPath -cnotmatch '^\\[A-Za-z][A-Za-z0-9]{0,40}\\$' -or [string] $taskName -cnotmatch '^[A-Za-z][A-Za-z0-9]{0,40}$') {
+    throw 'The configured task name is not a plain name; nothing was installed.'
+}
 
 if ($Uninstall) {
     Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false

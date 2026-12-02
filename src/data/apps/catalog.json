@@ -442,7 +442,10 @@
       "removal": "normal",
       "upgrade": "explicit",
       "verify": {
-        "perUser": true
+        "perUser": true,
+        "files": [
+          "%LocalAppData%\\Discord\\Update.exe"
+        ]
       },
       "validation": {
         "status": "verified",
@@ -5312,7 +5315,10 @@
       "removal": "normal",
       "upgrade": "winget",
       "verify": {
-        "perUser": true
+        "perUser": true,
+        "files": [
+          "%LocalAppData%\\Programs\\balena-etcher\\balenaEtcher.exe"
+        ]
       },
       "validation": {
         "status": "verified",
@@ -5374,6 +5380,14 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget-pkgs a549889c manifests/w/Win32diskimager/win32diskimager/1.0.0 (installer + Win32diskimager.win32diskimager.locale.en-US.yaml): Win32DiskImager 1.0.0, publisher ImageWriter Developers; inno; InstallModes lists silent; scope machine"
+      },
+      "verify": {
+        "uninstall": [
+          "Win32DiskImager"
+        ],
+        "files": [
+          "%ProgramFiles(x86)%\\ImageWriter\\Win32DiskImager.exe"
+        ]
       }
     },
     {

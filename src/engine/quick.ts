@@ -1,4 +1,6 @@
 import type { Profile } from './schema/profile';
+import { featureChanges } from '../features/windows-features';
+import { securityPackages } from './applications';
 import type { Issue } from './validation/issues';
 import { lookup } from '../data';
 import { resolveIdentity } from './naming';
@@ -439,12 +441,18 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
       password: p.wifi.mode === 'parameters' && p.wifi.authentication !== 'open' ? (p.wifi.password ? 'Password entered (not shown)' : 'Password missing') : null,
     },
     software: {
-      office: officeActive(p) ? (((SETTINGS_BY_PATH.get('office.product')?.choices as { value: string; label: string }[] | undefined) ?? []).find((c) => c.value === p.office.product)?.label ?? p.office.product) : 'None',
+      office: officeActive(p) ? `${((SETTINGS_BY_PATH.get('office.product')?.choices as { value: string; label: string }[] | undefined) ?? []).find((c) => c.value === p.office.product)?.label ?? p.office.product}${p.office.excludeOneNote ? ' (without OneNote)' : ''}` : 'None',
+      securityLast: (() => {
+        const last = securityPackages(resolveSelection(p.applications.selection));
+        return p.applications.enabled && last.length ? `${last.map((x) => x.displayName).join(', ')}: installed last, after everything else` : 'None selected';
+      })(),
     },
     personalization: {
-      startPins: p.start.pinsMode === 'minimal' ? 'Microsoft Edge and Settings (initial layout; the user can change it)' : p.start.pinsMode === 'empty' ? 'Empty (no standard or promotional pins)' : p.start.pinsMode === 'custom' ? 'Custom layout' : 'Windows default',
+      startPins: p.start.pinsMode === 'essentials' ? 'Edge, Settings, Control Panel, Microsoft Store, File Explorer (initial layout; the user can change it)' : p.start.pinsMode === 'minimal' ? 'Microsoft Edge and Settings (initial layout; the user can change it)' : p.start.pinsMode === 'empty' ? 'Empty (no standard or promotional pins)' : p.start.pinsMode === 'custom' ? 'Custom layout' : 'Windows default',
       allAppsView: p.start.allAppsView === 'windowsDefault' ? 'Windows default' : `${{ list: 'List (alphabetical)', grid: 'Grid', category: 'Category' }[p.start.allAppsView]} on the redesigned Start menu; earlier builds are already alphabetical`,
-      printers: [p.system.removePrintToPdf ? 'Microsoft Print to PDF removed' : '', p.system.removeOneNotePrinter ? 'OneNote printer removed' : ''].filter(Boolean).join(', ') || 'Unchanged',
+      printers: [p.system.removePrintToPdf ? 'Microsoft Print to PDF removed' : '', p.system.removeXpsWriter ? 'XPS Document Writer removed' : '', p.system.removeOneNotePrinter ? 'OneNote printer removed' : '', ...featureChanges(p).filter((c) => c.group === 'printing').map((c) => `${c.label} ${c.action === 'enable' ? 'on' : 'off'}`)].filter(Boolean).join(', ') || 'Unchanged',
+      optionalFeatures: featureChanges(p).filter((c) => c.group === 'optional').map((c) => `${c.label} ${c.action === 'enable' ? 'on' : 'off'}`).join(', ') || 'Unchanged',
+      driveLabel: p.system.systemDriveLabel.trim() ? `"${p.system.systemDriveLabel.trim()}"` : 'Unchanged',
       taskbarPins: p.taskbar.icons === 'empty' ? 'Empty' : p.taskbar.icons === 'custom' ? 'Custom layout' : 'Windows default',
       recentActivity: recentActivityText(p),
       displayScaling: !p.display.optimizeScaling

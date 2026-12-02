@@ -52,8 +52,7 @@
         "CompletedWithFailures"
       ],
       "waitsFor": [
-        "windowsUpdate",
-        "drivers"
+        "windowsUpdate"
       ],
       "includes": [
         "winget packages",
@@ -63,7 +62,7 @@
     {
       "id": "drivers",
       "order": 3,
-      "enabled": true,
+      "enabled": false,
       "implemented": true,
       "phase": 8,
       "runsAs": "SYSTEM",
@@ -90,7 +89,7 @@
       "waitsFor": [
         "windowsUpdate"
       ],
-      "note": "Inspection before Windows Update (and network bootstrap from verified offline packages), resolution only after the Windows Update stage is final and restarted. Installing a driver and scheduling a restart both require the install lock."
+      "note": "Off for this deployment: no driver is installed or changed."
     }
   ]
 }

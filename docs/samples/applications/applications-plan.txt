@@ -10,6 +10,7 @@ Attempts:      up to 3 per package for temporary failures (waits 60 s, then doub
 Failures:      permanent ones (hash, policy, not found, cancelled) are never retried automatically; other applications continue after a failure
 Runtime:       4 h of active work (downloading, installing, verifying, retry pauses), counted from the first package; waiting for Windows Update, the network or the install lock and restarts do not count. Recommended for 13 package(s): 2 h.
 Downloads:     download-first: up to 3 WinGet download(s) at once (already while Windows Update runs), cache at most 20 GB keeping 15 GB free; each verified download is handed to "winget install", which installs it exactly as it installs anything (WinGet checks the hash again), one installation at a time. Microsoft Store packages and packages that need a person are not downloaded ahead.
+Evidence:      the installer URL, file name and SHA-256 are resolved by WinGet on the target computer (never by the website) and recorded with a timeline per package in C:\ProgramData\WindowsDeploymentBuilder\Applications\audit.txt and audit.json. Engine 1.10.0 starts only after its signed release has been verified.
 
 For every package: already installed = left unchanged (one "winget export" for the whole queue, plus the package's own evidence), then:
 
@@ -17,34 +18,34 @@ For every package: already installed = left unchanged (one "winget export" for t
      winget install --id Google.Chrome --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
   2. 7-Zip  [winget: 7zip.7zip]
      winget install --id 7zip.7zip --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
-  3. VLC media player  [winget: VideoLAN.VLC]
-     winget install --id VideoLAN.VLC --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
-  4. Notepad++  [winget: Notepad++.Notepad++]
+  3. Notepad++  [winget: Notepad++.Notepad++]
      winget install --id Notepad++.Notepad++ --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
-  5. Bitwarden  [winget: Bitwarden.Bitwarden]
-     needs an account sign-in after installation
-     winget install --id Bitwarden.Bitwarden --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
-  6. SumatraPDF  [winget: SumatraPDF.SumatraPDF]
-     winget install --id SumatraPDF.SumatraPDF --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
-  7. ImageGlass  [winget: DuongDieuPhap.ImageGlass]
-     winget install --id DuongDieuPhap.ImageGlass --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
-  8. Visual C++ Redistributable 2015-2026 (x64)  [winget: Microsoft.VCRedist.2015+.x64]
+  4. Visual C++ Redistributable 2015-2026 (x64)  [winget: Microsoft.VCRedist.2015+.x64]
      may need a restart
      winget install --id Microsoft.VCRedist.2015+.x64 --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
-  9. Visual C++ Redistributable 2015-2026 (x86)  [winget: Microsoft.VCRedist.2015+.x86]
+  5. Visual C++ Redistributable 2015-2026 (x86)  [winget: Microsoft.VCRedist.2015+.x86]
      may need a restart
      winget install --id Microsoft.VCRedist.2015+.x86 --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
- 10. Git  [winget: Git.Git]
-     winget install --id Git.Git --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
- 11. Windows Subsystem for Linux  [winget: Microsoft.WSL]
-     may need a restart
-     winget install --id Microsoft.WSL --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
- 12. Docker Desktop  [winget: Docker.DockerDesktop]
-     needs an account sign-in after installation; may need a restart; after winget:microsoft.wsl
-     winget install --id Docker.DockerDesktop --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
- 13. WhatsApp  [msstore: 9NKSQGP7F2NH]
+  6. SumatraPDF  [winget: SumatraPDF.SumatraPDF]
+     winget install --id SumatraPDF.SumatraPDF --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
+  7. WhatsApp  [msstore: 9NKSQGP7F2NH]
      needs an account sign-in after installation; Microsoft Store package
      winget install --id 9NKSQGP7F2NH --exact --source msstore --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
+  8. Bitwarden  [winget: Bitwarden.Bitwarden]
+     needs an account sign-in after installation
+     winget install --id Bitwarden.Bitwarden --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
+  9. Git  [winget: Git.Git]
+     winget install --id Git.Git --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
+ 10. Windows Subsystem for Linux  [winget: Microsoft.WSL]
+     may need a restart
+     winget install --id Microsoft.WSL --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
+ 11. Docker Desktop  [winget: Docker.DockerDesktop]
+     needs an account sign-in after installation; may need a restart; after winget:microsoft.wsl
+     winget install --id Docker.DockerDesktop --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
+ 12. VLC media player  [winget: VideoLAN.VLC]
+     winget install --id VideoLAN.VLC --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
+ 13. ImageGlass  [winget: DuongDieuPhap.ImageGlass]
+     winget install --id DuongDieuPhap.ImageGlass --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
 
 Additional Software (after WinGet):
   (none)

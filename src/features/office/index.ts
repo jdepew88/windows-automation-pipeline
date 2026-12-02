@@ -50,6 +50,20 @@ export const settings: SettingDef[] = [
     verification: 'documented',
   },
   {
+    path: 'office.excludeOneNote',
+    section: 'office',
+    label: 'Leave OneNote out of Office',
+    control: 'checkbox',
+    description:
+      'On (default): Office is installed without OneNote, so no OneNote app and no "Send to OneNote" printer come with it. This only affects what this Office installation adds: an OneNote that is already installed, or one selected separately in the application catalog, is never uninstalled. Turn it off to install OneNote with Office; to add it later, change the Office installation (Microsoft recommends an online repair with a configuration without the exclusion).',
+    applicability: 'Office LTSC 2021 / 2024 deployment (Standard and Professional Plus include OneNote)',
+    stages: ['firstLogon'],
+    mapping: '<ExcludeApp ID="OneNote" /> added to every <Product> of the Office Deployment Tool configuration (learn.microsoft.com/deployoffice/office-deployment-tool-configuration-options#excludeapp-element)',
+    advanced: false,
+    visibleWhen: officeOn,
+    verification: 'documented',
+  },
+  {
     path: 'activation.windows',
     section: 'office',
     label: 'Windows activation',

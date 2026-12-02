@@ -209,6 +209,21 @@ needs a person ends up in the follow-up list and in `restoration.json`. Details:
 
 ## Owner defaults (highlights)
 
+**Since schema 15 (final deployment refinements,
+[docs/final-deployment-refinements/README.md](docs/final-deployment-refinements/README.md)):**
+
+- **Start pins:** Edge, Settings, Control Panel, Microsoft Store and File Explorer, applied once.
+- **Printers & peripherals:** the XPS Document Writer is removed, OneNote is left out of Office, and LPD, LPR and Fax and Scan are turned off. The Print Spooler and the core printing feature are never touched.
+- **Windows optional features:** Virtual Machine Platform and WSL are turned on (no Linux distribution is installed).
+- **Windows drive:** labelled "Windows SSD".
+- **Quick Deployment:** a link for older PCs (hardware checks and local account).
+- **Applications:** installed in priority order. Third-party real-time security software installs last in its own stage, after everything else.
+- **Inventories:** read-only Start menu and startup inventories are collected for the future organizer.
+- **Reports:** copies of the real report files are saved in Public Documents\WDB Reports.
+
+The fourth physical test follows
+[docs/final-deployment-refinements/full-catalog-test.md](docs/final-deployment-refinements/full-catalog-test.md).
+
 **Since schema 14 (final deployment defaults,
 [docs/final-deployment-defaults/README.md](docs/final-deployment-defaults/README.md)):**
 
@@ -357,6 +372,7 @@ from code).
 - [docs/phase-6-application-backup-restore/inventory-and-matching.md](docs/phase-6-application-backup-restore/inventory-and-matching.md), [backup-format.md](docs/phase-6-application-backup-restore/backup-format.md), [adapters.md](docs/phase-6-application-backup-restore/adapters.md), [security.md](docs/phase-6-application-backup-restore/security.md)
 - [docs/phase-6-application-backup-restore/testing.md](docs/phase-6-application-backup-restore/testing.md), [bare-metal-checklist.md](docs/phase-6-application-backup-restore/bare-metal-checklist.md) and [implementation-report.md](docs/phase-6-application-backup-restore/implementation-report.md)
 - [docs/phase-7-usb-media-preparation/README.md](docs/phase-7-usb-media-preparation/README.md): the USB Preparation Assistant (retired 2026-11-30) and what remains of its contract
+- [docs/final-deployment-refinements/README.md](docs/final-deployment-refinements/README.md): schema 15 factory defaults, five Start pins, printers & peripherals, optional features, drive label, OOBE status feasibility, priorities, security software last, inventories, reporting; [fourth physical test checklist](docs/final-deployment-refinements/full-catalog-test.md)
 - [docs/final-deployment-defaults/README.md](docs/final-deployment-defaults/README.md): schema 14 factory defaults, Start menu compatibility findings, the OOBE network fix, driver policy, Install All / Clear All, catalog counts and known conflicts; [full-catalog test checklist](docs/final-deployment-defaults/full-catalog-test.md)
 - [docs/deployment-transparency/README.md](docs/deployment-transparency/README.md): Review Install, the signed application engine (verification, release signing, rotation), the installation report and the threat model
 - [docs/defaults-and-usb-cleanup/README.md](docs/defaults-and-usb-cleanup/README.md): 2026-11-30 defaults (Everyday / Home with TeraCopy and HWMonitor, recent items hidden, Insider not configured) and the Media Creation Tool USB workflow

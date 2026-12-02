@@ -1,4 +1,5 @@
 import type { AppProfile, ApplicationsSelection, Devices, PackageRef } from '../schema/applications';
+import { installPriority } from './priority';
 import { builtinProfile, builtinProfiles, deviceProfiles, isBuiltinProfile, revisionOf, type ProfileRevision } from './builtin';
 import { CONFLICT_GROUPS, OVERLAP_GROUPS, catalogEntryForKey, catalogRef, entryForFormerKey, entryKey, exclusionFor, isManual, methodOf, removalForCatalogId, type CatalogEntry, type ConflictGroup, type ExcludedApp, type InstallMethod } from './catalog';
 import { CATALOG_SOURCE, packageKey, unresolvedReason } from './ids';
@@ -376,12 +377,13 @@ export function resolveSelection(input: ApplicationsSelection): SelectionResult 
 }
 
 /**
- * Stable topological order over `after`, installable first; packages that need interaction are
+ * Stable topological order over `after`, installable first, by installation priority (priority.ts); packages that need interaction are
  * placed after unattended ones, manual follow-ups and unresolved packages last. Dependency cycles
  * keep their input order.
  */
 function order(items: PlannedPackage[]): PlannedPackage[] {
-  const rank = (p: PlannedPackage) => (p.resolution === 'unresolved' ? 3 : p.resolution === 'manual' ? 2 : p.interaction === 'required' ? 1 : 0);
+  // Schema 15: within each class, the installation priority (essentials first, security software last).
+  const rank = (p: PlannedPackage) => (p.resolution === 'unresolved' ? 30 : p.resolution === 'manual' ? 20 : p.interaction === 'required' ? 10 : 0) + installPriority(p.catalog);
   const sorted = [...items].sort((a, b) => rank(a) - rank(b));
   const out: PlannedPackage[] = [];
   const done = new Set<string>();

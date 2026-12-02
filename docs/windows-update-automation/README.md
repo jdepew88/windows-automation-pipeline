@@ -1,4 +1,4 @@
-# Windows Update automation 2.1.0, drivers and the health audit
+# Windows Update automation 2.3.0, drivers and the health audit
 
 Engine 2.1.0 (`src/engine/windows-update/scripts/WindowsUpdateEngine.ps1`) keeps the 2.0.0 engine that was proven on hardware. That includes:
 
@@ -123,6 +123,20 @@ Earlier than 24H2 the refresh is "not available". The Windows Update Agent verif
 - not attempted.
 
 It also records whether a restart is still awaited (`awaitingRestart`, true or false). The deployment report, the monitor and the health audit show the state.
+
+## Servicing coordination (engine 2.3.0)
+
+The physical test of December 2026 showed temporary `0x80240016 WU_E_INSTALL_NOT_ALLOWED` errors: Windows refused an installation while another installation was running or a restart was pending. Those updates installed later. Engine 2.3.0 avoids the refusal instead of spending attempts on it:
+
+- **Before every installation call** the engine checks, with supported interfaces only:
+  - `IUpdateInstaller.RebootRequiredBeforeInstallation`: Windows must restart first. The engine takes its ordinary restart path (install lock, restart limit, restart marker) and installs after the restart.
+  - `IUpdateInstaller.IsBusy`: another Windows Update installation is running (for example Windows' own automatic updates).
+  - A Windows Installer (MSI) installation in progress: the documented `Global\_MSIExecute` mutex exists.
+- **While servicing is busy** it waits, polling every 30 seconds, for at most `servicingWaitMinutes` (30 by default). The status phase is `WaitingForInstaller` with the reason. Updates that were not tried keep their attempt. If servicing is still busy after the wait, the run ends without a final result (`WaitingForInstaller`, like `WaitingForLock`) and continues at the next start or hourly trigger.
+- **A refusal that still happens** (category `ServicingBusy`) uses at most one attempt of the update in total. Up to `servicingBusyRetries` (3) further refusals are retried after the wait without counting; after that the update is counted normally, so a permanently refused update still ends as failed and never loops.
+- `result.json` › `servicingWaits` records how often and how long the engine waited, and the last reason.
+
+Unchanged: the per-update retry limits, the one extra attempt after a restart, the component reset rules, the separate driver, optional and preview counters, the final applicability search and the "installed by Windows" reconciliation. None of this blocks Windows' own servicing: the engine only waits for it.
 
 ## Drivers
 

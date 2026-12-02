@@ -387,7 +387,7 @@ describe('deployment generation with a restoration plan', () => {
     const p = migrated();
     expect(settingsRestoreActive(p)).toBe(true);
     const c = applicationsConfig(p);
-    expect(c.engineVersion).toBe('1.9.0');
+    expect(c.engineVersion).toBe('1.10.0');
     expect(c.settingsRestore).toEqual({
       backupId: 'a1b2c3d4e5f60718',
       manifestSha256: p.migration.backup!.manifestSha256,

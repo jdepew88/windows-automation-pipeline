@@ -192,7 +192,8 @@ describe('built-in profiles, revision 1 (frozen for older deployments)', () => {
 
   it('Core Essentials is in every new deployment, and each of its apps can be unticked and stays unticked', () => {
     const s = fresh();
-    expect(selected(s)).toEqual(['chrome', 'vlc', '7zip', 'teracopy', 'bitwarden', 'vcredist-x64', 'vcredist-x86']);
+    // Schema 15: the queue follows the installation priority (priority.ts); this checks the set.
+    expect([...selected(s)].sort()).toEqual(['chrome', 'vlc', '7zip', 'teracopy', 'bitwarden', 'vcredist-x64', 'vcredist-x86'].sort());
     // Remote support and power-user tools are recommended, never universal.
     expect(resolveSelection(s).recommended.map((p) => p.catalog!.id)).toEqual(['rustdesk', 'notepadpp', 'everything', 'powertoys']);
     expect(new Set(selected(s))).toEqual(new Set(CORE));
@@ -593,7 +594,7 @@ describe('engine plan and USB package', () => {
     expect(c.packages.map((x) => x.key)).toEqual(installable(r).map((x) => x.key));
     expect(c.packages.find((x) => x.packageIdentifier === 'Rufus.Rufus')).toMatchObject({ method: 'portable', scope: 'machine', portable: { executable: 'rufus*.exe', shortcut: 'Rufus' } });
     expect(c.packages.find((x) => x.packageIdentifier === '9NP83LWLPZ9K')).toMatchObject({ method: 'msstore', source: 'msstore' });
-    expect(c.manual.map((x) => x.key)).toEqual(['catalog:battlenet', 'catalog:rustdesk']);
+    expect(c.manual.map((x) => x.key).sort()).toEqual(['catalog:battlenet', 'catalog:rustdesk']);
     expect(c.deselected.map((x) => x.key)).toEqual([id('epic')]);
   });
 
@@ -659,7 +660,7 @@ describe('legacy profiles (Phase 4 / schema v3 exports)', () => {
     expect(sel.profiles.map((x) => [x.id, x.name, x.builtin])).toEqual([['gaming-saved', 'Gaming (from an older profile)', false]]);
     expect(sel.selectedProfiles).toEqual(['gaming-saved']);
     // Phase 4 resolved this file to Steam (filled Gaming) + Git (added); the empty Everyday tick is dropped.
-    expect(resolveSelection(sel).packages.map((x) => x.ref.packageIdentifier)).toEqual(['Valve.Steam', 'Git.Git']);
+    expect(resolveSelection(sel).packages.map((x) => x.ref.packageIdentifier).sort()).toEqual(['Git.Git', 'Valve.Steam']);
     expect(r.warnings.join(' ')).toMatch(/your filled-in "Gaming" became custom profile/);
   });
 

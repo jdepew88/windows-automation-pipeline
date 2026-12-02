@@ -101,7 +101,8 @@ describe('profiles, revision 3 (revision 2 plus TeraCopy and HWMonitor in Everyd
   it('Core Essentials: Chrome, 7-Zip, VLC, Notepad++, Bitwarden, a lightweight PDF reader, a photo viewer and the runtimes; utilities optional', () => {
     expect(defaultsOf('core')).toEqual(['chrome', '7zip', 'vlc', 'notepadpp', 'bitwarden', 'sumatrapdf', 'imageglass', 'vcredist-x64', 'vcredist-x86']);
     expect(optionalOf('core')).toEqual(expect.arrayContaining(['teracopy', 'everything', 'powertoys']));
-    expect(ids(fresh())).toEqual(defaultsOf('core'));
+    // Schema 15: the queue follows the installation priority (priority.ts); this checks the set.
+    expect([...ids(fresh())].sort()).toEqual([...defaultsOf('core')].sort());
   });
 
   it('the specified defaults of Everyday, Gamer, Music Lover, Student / Office, Content Creator, Developer, IT and Remote Support', () => {
@@ -242,7 +243,7 @@ describe('older configurations are never changed silently', () => {
   };
 
   it('a schema 9 deployment profile keeps revision 1 and exactly its earlier applications, with a note; adopting is explicit', () => {
-    expect(SCHEMA_VERSION).toBe(14);
+    expect(SCHEMA_VERSION).toBe(15);
     const r = importProfile(v9(['core', 'gaming', 'developer']));
     expect(r.errors).toEqual([]);
     const sel = r.profile!.applications.selection;

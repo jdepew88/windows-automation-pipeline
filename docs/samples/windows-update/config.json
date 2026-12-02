@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "engineVersion": "2.2.0",
+  "engineVersion": "2.3.0",
   "dataRoot": "C:\\ProgramData\\WindowsDeploymentBuilder",
   "taskPath": "\\WindowsDeploymentBuilder\\",
   "taskName": "WindowsUpdate",
-  "drivers": "include",
+  "drivers": "exclude",
   "featureUpdates": "skip",
   "optionalUpdates": "install",
   "previewUpdates": true,

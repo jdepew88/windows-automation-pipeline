@@ -67,6 +67,95 @@ if (Test-Path -LiteralPath $script:DisplayScript) { . $script:DisplayScript }
 # Schema 14: present when the deployment finishes the Start menu or removes virtual printers (functions only).
 $script:ExperienceScript = Join-Path $PSScriptRoot '..\common\WindowsExperience.ps1'
 if (Test-Path -LiteralPath $script:ExperienceScript) { . $script:ExperienceScript }
+# Schema 15: read-only Start menu and startup inventories (functions only).
+$script:InventoryScript = Join-Path $PSScriptRoot '..\common\DeploymentInventory.ps1'
+if (Test-Path -LiteralPath $script:InventoryScript) { . $script:InventoryScript -OutputDirectory '__dot_source__' }
+
+<#
+    Schema 15: performance of the application stage, derived from the engine's own timestamps in its
+    state.json (read-only). Only what the engine recorded is reported; the rest is listed as not
+    measured, never estimated.
+#>
+function Get-WddAppPerformance {
+    param([string] $StateFile)
+    $st = Read-WddJson $StateFile
+    if (-not $st -or $st['packages'] -isnot [System.Collections.IDictionary]) { return $null }
+    $e = @($st.packages.Values | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['installStartedUtc'] })
+    $rows = @($e | ForEach-Object {
+        $dl = $(if ($_['download'] -is [System.Collections.IDictionary]) { $_['download'] } else { @{} })
+        [pscustomobject]@{ name = [string] $_['name']; start = (ConvertTo-WddDate ([string] $_['installStartedUtc'])); end = (ConvertTo-WddDate ([string] $_['installEndedUtc'])); dlEnd = (ConvertTo-WddDate ([string] $dl['endUtc'])); method = [string] $_['installMethod']; attempts = [int] $_['attempts'] }
+    } | Where-Object { $_.start } | Sort-Object start)
+    $gapAll = 0.0; $prefetchWait = 0.0; $waits = @()
+    for ($i = 1; $i -lt $rows.Count; $i++) {
+        $prev = $rows[$i - 1]; $cur = $rows[$i]
+        if (-not $prev.end) { continue }
+        $gap = ($cur.start - $prev.end).TotalSeconds
+        if ($gap -le 0) { continue }
+        $gapAll += $gap
+        # The next installer was still downloading when the previous installation ended: time spent waiting for the prefetch.
+        if ($cur.dlEnd -and $cur.dlEnd -gt $prev.end) { $w = [Math]::Min($gap, ($cur.dlEnd - $prev.end).TotalSeconds); $prefetchWait += $w; if ($w -ge 30) { $waits += "$($cur.name) ($([Math]::Round($w)) s)" } }
+    }
+    return [ordered]@{
+        source = 'Application engine state.json timestamps (derived after the stage; not a live measurement)'
+        installations = $rows.Count
+        gapsBetweenInstallationsMinutes = [Math]::Round($gapAll / 60, 1)
+        waitingForPrefetchMinutes = [Math]::Round($prefetchWait / 60, 1)
+        longestPrefetchWaits = @($waits | Select-Object -First 10)
+        installedFromVerifiedDownload = @($rows | Where-Object { $_.method -eq 'cache' }).Count
+        installedOnline = @($rows | Where-Object { $_.method -eq 'online' }).Count
+        retries = [int] (@($rows | ForEach-Object { [Math]::Max(0, $_.attempts - 1) }) | Measure-Object -Sum).Sum
+        notMeasured = @('package resolution time', 'installer-lock wait', 'network wait', 'retry delay', 'verification time (part of the gaps between installations)')
+    }
+}
+
+<#
+    Schema 15: antivirus products registered with Windows Security (root\SecurityCenter2), for the
+    security-software stage: name, enabled and up to date (decoded from productState). Read-only.
+#>
+function Get-WddAntivirusProducts {
+    $list = @()
+    foreach ($a in @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop)) {
+        $state = [int] $a.productState
+        $list += , [ordered]@{ name = [string] $a.displayName; enabled = ((($state -shr 12) -band 0xF) -in 1, 3); upToDate = ((($state -shr 4) -band 0xF) -eq 0); productState = $state }
+    }
+    return , $list
+}
+
+<# Schema 15: where the report copies go (Public Documents\WDB Reports; an adapter so the tests never write there). #>
+function Get-WddReportExportRoot { Join-Path ([Environment]::GetFolderPath('CommonDocuments')) 'WDB Reports' }
+
+<#
+    Schema 15: copies of the real report files (not shortcuts) in one folder that is easy to find and
+    to copy to a USB drive: Public Documents\WDB Reports\<package id>. No passwords, keys or tokens are
+    in these files. Returns the folder, or '' when nothing could be copied.
+#>
+function Export-WddReportFiles {
+    param([hashtable] $Manifest, [hashtable] $Paths, [string] $HealthJson = '')
+    $dest = Join-Path (Get-WddReportExportRoot) $Manifest.packageId
+    $null = New-Item -ItemType Directory -Path $dest -Force -ErrorAction Stop
+    $files = [ordered]@{
+        'deployment-report.txt' = $Paths.ReportText; 'deployment-report.json' = $Paths.ReportJson
+        'applications-audit.json' = (Join-Path $Paths.Root 'Applications\audit.json'); 'applications-audit.txt' = (Join-Path $Paths.Root 'Applications\audit.txt')
+        'applications-result.json' = (Join-Path $Paths.Root 'Applications\result.json')
+        'security-software-audit.txt' = (Join-Path $Paths.Root 'Security\Applications\audit.txt'); 'security-software-result.json' = (Join-Path $Paths.Root 'Security\Applications\result.json')
+        'windows-update-result.json' = (Join-Path $Paths.Root 'Updates\result.json')
+        'office-result.json' = (Join-Path $Paths.Root 'Office\result.json')
+        'windows-experience.json' = (Join-Path $Paths.Root 'reports\windows-experience.json')
+        'main-deployment.json' = (Join-Path $Paths.Root 'reports\main-deployment.json')
+        'start-menu-inventory.json' = (Join-Path $Paths.Root 'reports\start-menu-inventory.json'); 'start-menu-inventory.txt' = (Join-Path $Paths.Root 'reports\start-menu-inventory.txt')
+        'startup-inventory.json' = (Join-Path $Paths.Root 'reports\startup-inventory.json'); 'startup-inventory.txt' = (Join-Path $Paths.Root 'reports\startup-inventory.txt')
+        'health-report.json' = $HealthJson
+    }
+    $copied = @()
+    foreach ($k in $files.Keys) {
+        $src = [string] $files[$k]
+        if (-not $src -or -not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
+        try { Copy-Item -LiteralPath $src -Destination (Join-Path $dest $k) -Force -ErrorAction Stop; $copied += $k } catch { }
+    }
+    $readme = "Windows Deployment Builder - deployment $($Manifest.packageId)`r`n`r`nThese are copies of the actual report files (not shortcuts). Copy this whole folder to keep or share the results.`r`nThe desktop item 'Deployment report' is only a shortcut (.lnk) that opens deployment-report.txt; a shortcut copied to another computer does not contain the report.`r`nNo passwords, product keys or access tokens are written to these files.`r`n`r`nFiles: $($copied -join ', ')`r`nOriginals: $($Paths.Root)`r`n"
+    [IO.File]::WriteAllText((Join-Path $dest 'README.txt'), $readme, (New-Object System.Text.UTF8Encoding($true)))
+    return $dest
+}
 $script:HealthShortcut = "Windows Deployment $([char] 0x2014) Health Report"
 
 function Get-WddSystemInfo {
@@ -196,6 +285,7 @@ function New-WddReport {
     $wu = @($Snapshot.stages | Where-Object { $_.id -eq 'windowsUpdate' }) | Select-Object -First 1
     $apps = @($Snapshot.stages | Where-Object { $_.id -eq 'applications' }) | Select-Object -First 1
     $drv = @($Snapshot.stages | Where-Object { $_.id -eq 'drivers' }) | Select-Object -First 1
+    $sec = @($Snapshot.stages | Where-Object { $_.id -eq 'security' }) | Select-Object -First 1
     $remaining = @(); $errors = @(); $incomplete = @()
     $wuReport = $null
     if ($wu) {
@@ -262,7 +352,10 @@ function New-WddReport {
             activeMinutes = $(if ($tmA -is [System.Collections.IDictionary]) { $tmA['activeMinutes'] } else { $null })
             stageMinutes = $(if ($tmA -is [System.Collections.IDictionary]) { $tmA['totalMinutes'] } else { $null })
             reboots = $apps.reboots
+            # Schema 15: what the numbers count (the monitor, the report and the health check use the same words).
+            denominator = 'Unique packages of the main application stage (each package once, dependencies included as packages). Office and the security software installed last are reported separately; the health report re-checks every package independently later.'
         }
+        $appsReport.performance = $(try { Get-WddAppPerformance (Join-Path $Paths.Root 'Applications\state.json') } catch { $null })
         foreach ($p in @($pk | Where-Object { $_.verification -eq 'NotVerified' })) { $remaining += "Application $($p.name): reported installed, but WinGet does not find $($p.packageIdentifier); check it by hand." }
         foreach ($p in $pk) { if ($p.status -in 'RequiresInteraction', 'RequiresRestart', 'Failed', 'Unavailable', 'Pending', 'NotAttempted') { $remaining += "Application $($p.name) ($($p.source):$($p.packageIdentifier)): $($p.status). $($p.message)" } }
         # Application engine 1.8.0: not attempted because of the runtime limit: one line that says how to finish them.
@@ -400,6 +493,21 @@ function New-WddReport {
     $display = $(if ($Snapshot -and $Snapshot.Contains('display') -and $Snapshot.display) { $Snapshot.display } else { $null })
     if ($display -and [string] $display.status -in 'ManualFollowUp', 'Failed', 'Skipped') { $remaining += "Display scaling: $($display.message) $($display.followUp)".Trim() }
     # Schema 14: Start menu and virtual printers (only when the deployment changed them).
+    # Schema 15: the security software installed last, reported on its own (the main results are kept in reports\main-deployment.json).
+    $secReport = $null
+    if ($sec) {
+        $r = $sec.result
+        $spk = @(if ($r) { @($r.packages) | Where-Object { $_ } | ForEach-Object { $x = [ordered]@{ name = $_.name; packageIdentifier = $_.packageIdentifier; source = $_.source; status = $_.status; attempts = $_.attempts; exitCode = $_.exitCode; message = $_.message }; $x.verification = Get-WddAppVerification $x; $x } })
+        $av = $null; $avError = ''
+        try { $av = Get-WddAntivirusProducts } catch { $avError = $_.Exception.Message }
+        $secReport = [ordered]@{ state = $sec.state; status = $sec.status; reason = $sec.detail; reboots = $sec.reboots; packages = $spk
+                                 releasedUtc = $(if ($State.stages.ContainsKey('security')) { $State.stages['security']['releasedUtc'] } else { $null })
+                                 registeredAntivirus = @($av); registrationError = $avError
+                                 note = 'Installed after the rest of the deployment. Microsoft Defender was not turned off and no exclusions were added; Windows Security switches providers when the product registers.' }
+        foreach ($p in @($spk | Where-Object { $_.status -in 'RequiresInteraction', 'RequiresRestart', 'Failed', 'Unavailable', 'Pending', 'NotAttempted' })) { $remaining += "Security software $($p.name) ($($p.source):$($p.packageIdentifier)): $($p.status). $($p.message)" }
+        if ($sec.state -ne 'Final') { $incomplete += "Security software ($($sec.state))" }
+        elseif ($sec.status -eq 'Failed') { $errors += "Security software setup failed: $($sec.detail)" }
+    }
     $experience = $(if ($Snapshot -and $Snapshot.Contains('experience') -and $Snapshot.experience) { $Snapshot.experience } else { $null })
     if ($experience) { foreach ($k in @($experience.items.Keys)) { $it = $experience.items[$k]; if ([string] $it.status -in 'Failed', 'Skipped', 'Unverifiable') { $remaining += "Windows settings ($k): $($it.message) $($it.followUp)".Trim() } } }
     $outcome = Get-WddDeploymentOutcome @{ status = 'Completed'; overall = $Overall; message = $Reason } $null
@@ -447,6 +555,8 @@ function New-WddReport {
     if ($overrides.autoLogon) { $report.autoLogon = $overrides.autoLogon }
     if ($display) { $report.display = $display }
     if ($experience) { $report.experience = $experience }
+    if ($secReport) { $report.securitySoftware = $secReport }
+    if ($Snapshot -and $Snapshot.Contains('inventory') -and $Snapshot.inventory) { $report.inventory = $Snapshot.inventory }
     return $report
 }
 
@@ -518,6 +628,13 @@ function Format-WddReport {
             $l.Add("  Selected $($sm.selected), attempted $($sm.attempted), installed and verified $($sm.installedVerified) (engine reported $($sm.installedReported), already installed $($sm.alreadyInstalled)), failed $($sm.failed)")
             $l.Add("  Need a person $($sm.requiresInteraction), need a restart $($sm.requiresRestart), unavailable $($sm.unavailable), not attempted $($sm.notAttempted), skipped by policy $($sm.skippedByPolicy)")
             $l.Add("  Active installation time $(if ($null -ne $sm.activeMinutes) { "$($sm.activeMinutes) min" } else { '-' }); application stage $(if ($null -ne $sm.stageMinutes) { "$($sm.stageMinutes) min" } else { '-' }); whole deployment (wall clock) $wall; application restarts $($sm.reboots)")
+            if ($sm.Contains('denominator')) { $l.Add("  Counted: $($sm.denominator)") }
+            $pf = $(if ($Report.applications.Contains('performance')) { $Report.applications.performance } else { $null })
+            if ($pf) {
+                $l.Add("  Prefetch: $($pf.installedFromVerifiedDownload) installed from a verified download, $($pf.installedOnline) online; $($pf.waitingForPrefetchMinutes) min waiting for a download between installations (of $($pf.gapsBetweenInstallationsMinutes) min between installations); $($pf.retries) retries")
+                if (@($pf.longestPrefetchWaits).Count) { $l.Add("  Longest waits for a download: $(@($pf.longestPrefetchWaits) -join ', ')") }
+                $l.Add("  Not measured by this engine version: $(@($pf.notMeasured) -join ', ')")
+            }
             $l.Add('')
         }
         $l.Add('Performance (measured on this computer; times in UTC)')
@@ -654,9 +771,26 @@ function Format-WddReport {
     # Schema 14: Start menu and virtual printers.
     if ($Report.Contains('experience') -and $Report.experience) {
         $ex = $Report.experience
-        $l.Add("Start menu and printers (Windows build $($ex.windowsBuild))")
-        $names = @{ startPins = 'Start pins'; allAppsView = 'All apps view'; printToPdf = 'Microsoft Print to PDF'; oneNotePrinter = 'OneNote printer' }
+        $l.Add("Start menu, printers and Windows features (Windows build $($ex.windowsBuild))")
+        $names = @{ startPins = 'Start pins'; pinTargets = 'Pinned items'; allAppsView = 'All apps view'; recentActivity = 'Recent activity'; printToPdf = 'Microsoft Print to PDF'; xpsWriter = 'Microsoft XPS Document Writer'; oneNotePrinter = 'OneNote printer'; driveLabel = 'System drive label' }
         foreach ($k in @($ex.items.Keys)) { $it = $ex.items[$k]; $l.Add("  $(if ($names.ContainsKey($k)) { $names[$k] } else { $k }): $($it.status). $($it.message)$(if ($it.followUp) { " $($it.followUp)" })") }
+        $l.Add('')
+    }
+    if ($Report.Contains('securitySoftware') -and $Report.securitySoftware) {
+        $ss = $Report.securitySoftware
+        $l.Add('Security software (installed last)')
+        $l.Add("  $($ss.status) $(if ($ss.releasedUtc) { "(started $($ss.releasedUtc), after the main deployment)" })")
+        foreach ($p in @($ss.packages)) { $l.Add("  $($p.name): $($p.status), $($p.verification). $($p.message)".TrimEnd()) }
+        if (@($ss.registeredAntivirus).Count) { $l.Add("  Registered with Windows Security: $((@($ss.registeredAntivirus) | ForEach-Object { "$($_.name) ($(if ($_.enabled) { 'on' } else { 'off' })$(if (-not $_.upToDate) { ', definitions out of date' }))" }) -join '; ')") }
+        elseif ($ss.registrationError) { $l.Add("  Windows Security registration not read: $($ss.registrationError)") }
+        $l.Add('')
+    }
+    if ($Report.Contains('inventory') -and $Report.inventory) {
+        $iv = $Report.inventory
+        $l.Add('Inventories for the Start Menu Organizer (read-only, nothing changed)')
+        if ($iv['startMenu']) { $l.Add("  Start menu: $($iv.startMenu['shortcuts']) shortcuts, $($iv.startMenu['uninstallShortcuts']) uninstall shortcuts, $($iv.startMenu['singleAppFolders']) single-app folders, $($iv.startMenu['packagedApps']) packaged apps (reports\start-menu-inventory.txt)") }
+        if ($iv['startup']) { $l.Add("  Startup: $($iv.startup['entries']) entries, $($iv.startup['enabled']) enabled, $($iv.startup['proposedDisable']) proposed to disable (reports\startup-inventory.txt)") }
+        foreach ($x in @($iv['errors'])) { if ($x) { $l.Add("  Not collected: $x") } }
         $l.Add('')
     }
     $l.Add('Incomplete stages')
@@ -739,8 +873,17 @@ function Complete-WddDeployment {
     }
     # Schema 14: one-time Start pins, the All apps view and the virtual printers, after the applications
     # and Office (never fails the deployment).
-    if ($Manifest.ContainsKey('experience') -and $Manifest.experience -and (Get-Command Invoke-WddWindowsExperience -ErrorAction SilentlyContinue)) {
+    # Schema 15: already done before the security software was released: its saved result is used (not run twice).
+    $exFile = Join-Path $Paths.Root 'reports\windows-experience.json'
+    if ($Manifest.ContainsKey('experience') -and $Manifest.experience -and $State['experience'] -is [System.Collections.IDictionary] -and $State.experience['beforeSecurity'] -and (Test-Path -LiteralPath $exFile)) {
+        $Snapshot.experience = Read-WddJson $exFile
+    } elseif ($Manifest.ContainsKey('experience') -and $Manifest.experience -and (Get-Command Invoke-WddWindowsExperience -ErrorAction SilentlyContinue)) {
         try { $Snapshot.experience = Invoke-WddWindowsExperience $Manifest $Paths $State } catch { Write-WddLog "Start menu and printer settings could not run: $($_.Exception.Message)" 'WARN' }
+    }
+    # Schema 15: read-only inventories of the finished computer (after the security software).
+    if (Get-Command Invoke-WdiInventory -ErrorAction SilentlyContinue) {
+        $sid = $(if (Get-Command Get-WdxUserSid -ErrorAction SilentlyContinue) { Get-WdxUserSid $State } elseif ($State['initializedBy']) { try { ([Security.Principal.NTAccount] [string] $State['initializedBy']).Translate([Security.Principal.SecurityIdentifier]).Value } catch { '' } } else { '' })
+        try { $Snapshot.inventory = Invoke-WdiInventory (Join-Path $Paths.Root 'reports') $sid } catch { Write-WddLog "Inventories could not be collected: $($_.Exception.Message)" 'WARN' }
     }
     $report = New-WddReport $Manifest $Paths $State $Snapshot $overall $reason
     Write-WddReport $report $Paths
@@ -766,6 +909,9 @@ function Complete-WddDeployment {
             Write-WddReport $report $Paths
         }
     }
+    # Schema 15: copies of the real report files in one folder (not shortcuts).
+    try { $exported = Export-WddReportFiles $Manifest $Paths $(if ($health) { [string] $health.Path } else { '' }); $report.exportedReports = $exported; Write-WddReport $report $Paths; Copy-Item -LiteralPath $Paths.ReportText -Destination (Join-Path $exported 'deployment-report.txt') -Force -ErrorAction SilentlyContinue; Copy-Item -LiteralPath $Paths.ReportJson -Destination (Join-Path $exported 'deployment-report.json') -Force -ErrorAction SilentlyContinue }
+    catch { Write-WddLog "Could not copy the report files: $($_.Exception.Message)" 'WARN' }
     try {
         Remove-WddShortcut 'Deployment progress'
         New-WddShortcut 'Deployment report' (Join-Path $env:SystemRoot 'System32\notepad.exe') "`"$($Paths.ReportText)`"" 'Windows Deployment Builder: deployment report'

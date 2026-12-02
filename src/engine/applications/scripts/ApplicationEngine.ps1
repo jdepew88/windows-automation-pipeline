@@ -117,7 +117,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.9.0'
+$script:EngineVersion = '1.10.0'
 # Engine 1.8.0: runtime accounting phases; only the counted ones consume the application runtime limit.
 $script:RuntimePhases = @('waiting', 'downloading', 'installing', 'verifying', 'retryWait', 'restarting')
 $script:CountedPhases = @('downloading', 'installing', 'verifying', 'retryWait')

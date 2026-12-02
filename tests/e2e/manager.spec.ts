@@ -237,7 +237,7 @@ test('install: the queue is validated in the source first, licences are never ac
   await expect(page.getByTestId('mgr-batch-summary')).toHaveText('2 done, 1 failed, 0 need attention.');
   const op = m.operations[0]!;
   expect(op.action).toBe('install');
-  expect(op.items.map((i) => i.id)).toEqual(['Git.Git', 'Discord.Discord', 'Spotify.Spotify']);
+  expect(op.items.map((i) => i.id).sort()).toEqual(['Git.Git', 'Discord.Discord', 'Spotify.Spotify'].sort());
   expect(op.items.find((i) => i.id === 'Spotify.Spotify')!.acceptPackageAgreements).toBe(true);
   expect(op.items.find((i) => i.id === 'Git.Git')!.acceptPackageAgreements).toBe(false);
   // Only identifiers go to the agent, never a command line.

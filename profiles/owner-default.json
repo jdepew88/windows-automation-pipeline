@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 14,
+  "schemaVersion": 15,
   "profileName": "Owner default",
   "setup": {
     "languageMode": "unattended",
@@ -23,7 +23,8 @@
     "useConfigurationSet": false,
     "useNarrator": false,
     "hidePowerShellWindows": false,
-    "keepSensitiveFiles": true
+    "keepSensitiveFiles": true,
+    "showSetupStatus": true
   },
   "accounts": {
     "accountMode": "unattendedLocal",
@@ -185,7 +186,8 @@
   },
   "office": {
     "product": "none",
-    "removeMsiOffice": false
+    "removeMsiOffice": false,
+    "excludeOneNote": true
   },
   "activation": {
     "windows": "none",
@@ -214,7 +216,22 @@
     "makeEdgeUninstallable": false,
     "preventSleepDuringDeployment": true,
     "removePrintToPdf": true,
-    "removeOneNotePrinter": true
+    "removeOneNotePrinter": true,
+    "removeXpsWriter": true,
+    "printFeatures": {
+      "internetPrinting": "unchanged",
+      "lpdService": "disable",
+      "lprPortMonitor": "disable",
+      "faxAndScan": "disable"
+    },
+    "optionalFeatures": {
+      "virtualMachinePlatform": "enable",
+      "windowsSubsystemForLinux": "enable",
+      "remoteDifferentialCompression": "unchanged",
+      "smbDirect": "unchanged",
+      "workFoldersClient": "unchanged"
+    },
+    "systemDriveLabel": "Windows SSD"
   },
   "explorer": {
     "showFileExtensions": true,
@@ -256,7 +273,7 @@
     }
   },
   "start": {
-    "pinsMode": "minimal",
+    "pinsMode": "essentials",
     "pinsJson": "",
     "foldersMode": "custom",
     "folders": {

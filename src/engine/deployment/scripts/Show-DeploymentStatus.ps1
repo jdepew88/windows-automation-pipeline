@@ -69,6 +69,70 @@ function Format-WddMonitorLines {
     return $l
 }
 
+<#
+    Spec 24: what an application-engine stage (applications, or the security software installed last)
+    is doing now, from evidence only: the engine phase and its installation audit. Same mapping as
+    Get-WddApplicationActivity in DeploymentStatusServer.ps1 (the monitor is not in every package);
+    Monitor.Tests.ps1 checks that both agree.
+#>
+$script:WddShowPhaseActivity = @{
+    Starting = 'Preparing WinGet (App Installer, sources and package information)'; Preparing = 'Preparing WinGet (App Installer, sources and package information)'
+    WaitingForUpdates = 'Waiting for Windows Update to finish'; WaitingForDrivers = 'Waiting for the driver stage to finish'; WaitingForApplications = 'Waiting for the main deployment to finish'
+    WaitingForNetwork = 'Waiting for a network connection'; WaitingForLock = 'Waiting for the installation lock (another installation is running)'
+    WaitingForRetry = 'Waiting before retrying a temporary failure'; RebootDeferred = 'Waiting for a required restart (after the current installation)'
+    WaitingForRestart = 'Waiting for a required restart'; WaitingForReboot = 'Waiting for a required restart'; Rebooting = 'Restarting Windows; the deployment continues after the restart'
+    RestoringSettings = 'Restoring application settings'; Error = 'The engine hit an unexpected error and tries again at its next run'
+}
+function Get-WddShowAppActivity {
+    param($Stage, $Audit)
+    if (-not $Stage) { return 'Not part of this deployment' }
+    $phase = [string] $Stage.status
+    if ([string] $Stage.state -eq 'Final') {
+        $np = $(if ($Stage.result -is [System.Collections.IDictionary] -and $Stage.result['counts'] -is [System.Collections.IDictionary]) { [int] $Stage.result['counts']['requiresInteraction'] } else { 0 })
+        if ($np -gt 0) { return "Finished; $np application(s) need a person (see the follow-up list)" }
+        return 'Finished'
+    }
+    $pk = @(if ($Audit) { @($Audit.packages) })
+    $installing = @($pk | Where-Object { [string] $_.phase -eq 'Installing' } | Select-Object -First 1)
+    $downloading = @($pk | Where-Object { [string] $_.download.status -eq 'Downloading' }).Count
+    $verifying = @($pk | Where-Object { [string] $_.phase -eq 'Verification pending' }).Count
+    $current = $(if ($installing.Count) { [string] $installing[0].name } elseif ($Stage.current) { [string] $Stage.current } else { '' })
+    if ($phase -eq 'Installing') {
+        if ($current) { return "Installing $current" }
+        if ($verifying) { return "Verifying installed applications ($verifying waiting for evidence)" }
+        if ($downloading) { return "Downloading installers ($downloading running; each SHA-256 is checked when its download completes)" }
+        return 'Installing applications'
+    }
+    if ($script:WddShowPhaseActivity.ContainsKey($phase)) { return $script:WddShowPhaseActivity[$phase] }
+    $counts = $(if ($Stage.counts -is [System.Collections.IDictionary]) { $Stage.counts } else { @{} })
+    if ([int] $counts['needsPerson'] -gt 0 -and -not $current) { return "$([int] $counts['needsPerson']) application(s) need a person" }
+    if (-not $phase) { if ($Stage.waitingReason) { return [string] $Stage.waitingReason } elseif ($Stage.activity) { return [string] $Stage.activity } else { return 'Not started yet' } }
+    if ($downloading) { return "Downloading installers ($downloading running)" }
+    if ($Stage.activity) { return [string] $Stage.activity }
+    return $phase
+}
+
+<# Spec 25: the real report files (same list and ids as the LAN monitor's Get-WddReportFileList). #>
+function Get-WddShowReportFiles {
+    param([hashtable] $Paths)
+    $root = [string] $Paths.Root
+    $fixed = @(
+        @('Deployment report (text)', $Paths.ReportText), @('Deployment report (JSON)', $Paths.ReportJson),
+        @('Application installation audit (text)', $Paths.AppAuditText), @('Application installation audit (JSON)', $Paths.AppAudit),
+        @('Security software audit (text)', (Join-Path $root 'Security\Applications\audit.txt')), @('Security software audit (JSON)', (Join-Path $root 'Security\Applications\audit.json')),
+        @('Windows Update results (JSON)', (Join-Path $root 'Updates\result.json')), @('Health verification (JSON)', (Join-Path $root 'reports\health\deployment-health.json'))
+    )
+    $out = @()
+    $seen = @{}
+    foreach ($x in $fixed) { if (-not $x[1]) { continue }; $seen[([string] $x[1]).ToLowerInvariant()] = $true; if (Test-Path -LiteralPath $x[1] -PathType Leaf) { $out += , @{ label = $x[0]; path = [string] $x[1] } } }
+    if ($Paths['Reports'] -and (Test-Path -LiteralPath $Paths.Reports -PathType Container)) {
+        foreach ($fi in @(Get-ChildItem -LiteralPath $Paths.Reports -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^[A-Za-z0-9._-]{1,80}\.(json|txt)$' } | Sort-Object Name | Select-Object -First 30)) {
+            if (-not $seen.ContainsKey($fi.FullName.ToLowerInvariant())) { $out += , @{ label = "Report $($fi.Name)"; path = $fi.FullName } }
+        }
+    }
+    return $out
+}
+
 function Format-WddStatus {
     param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State)
     $s = Get-WddSnapshot $Manifest $Paths $State
@@ -120,7 +184,16 @@ function Format-WddStatus {
         $c = $(if ($st.Contains('condition') -and $script:ConditionText.ContainsKey([string] $st.condition)) { $script:ConditionText[[string] $st.condition] } else { $st.state })
         $what = $(if ($st.Contains('activity') -and $st.activity) { $st.activity } else { "$($st.status) $($st.detail)".Trim() })
         $l.Add(('{0,-22} {1,-16} {2}' -f $st.name, $c, $what))
-        if ($st.id -eq 'applications') {
+        if ($st.id -in 'applications', 'security') {
+            # Spec 24: what the stage does now, the downloads running apart from the installation, and what prefetching gained.
+            $auditFile = $(if ($st.id -eq 'security') { Join-Path $Paths.Root 'Security\Applications\audit.json' } else { $Paths.AppAudit })
+            $audit = $null
+            if ($st.state -ne 'Final') { try { $audit = Get-WddApplicationAudit @{ AppAudit = $auditFile } } catch { $audit = $null } }
+            $l.Add("  now: $(Get-WddShowAppActivity $st $audit)")
+            $dls = @(if ($audit) { @($audit.packages) | Where-Object { [string] $_.download.status -eq 'Downloading' } | Select-Object -First 5 })
+            if ($dls.Count) { $l.Add("  downloading now (apart from the installation): $((@($dls | ForEach-Object { $_.name })) -join ', ')") }
+            $ahead = @(if ($audit) { @($audit.packages) | Where-Object { [string] $_.phase -eq 'Hash verified, waiting for installation' } }).Count
+            if ($ahead) { $l.Add("  ready: $ahead verified download(s) waiting for their installation (prefetched)") }
             # Application engine 1.9.0: the plain summary first ("Installing applications - 80 of 160").
             if ($st.Contains('counts') -and $st.counts.Contains('breakdown') -and $st.counts['breakdown'] -is [System.Collections.IDictionary] -and [int] $st.counts['breakdown']['total']) {
                 $hb = $st.counts['breakdown']
@@ -174,6 +247,15 @@ function Format-WddStatus {
     }
     if ($State -and $State.status -in 'StagingFailed', 'IntegrityFailed') { $l.Add("FAILED: $($State.message)"); $l.Add('') }
     if (Test-Path -LiteralPath $Paths.ReportText) { $l.Add("Report: $($Paths.ReportText)") }
+    # Spec 25: the actual files (not the desktop shortcut) once the deployment has finished.
+    if ($State -and $State.status -eq 'Completed') {
+        $files = @(Get-WddShowReportFiles $Paths)
+        if ($files.Count) {
+            $l.Add('')
+            $l.Add('REPORT FILES (the "Deployment report" item on the desktop is only a shortcut (.lnk) to the first file; copy these files to keep or share a report)')
+            foreach ($x in $files) { $l.Add("  $($x.label): $($x.path)") }
+        }
+    }
     $l.Add("Logs  : $($Paths.Log)")
     # Application engine 1.9.0: per-application details on request (D), the installation report path.
     if ($script:WddShowDetails) { foreach ($x in @(Format-WddApplicationDetails $Paths)) { $l.Add($x) } }

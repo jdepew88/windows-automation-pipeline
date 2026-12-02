@@ -15,6 +15,7 @@ import * as drivers from './drivers';
 import * as display from './display';
 import * as health from './health';
 import * as system from './system';
+import * as windowsFeatures from './windows-features';
 import * as explorer from './explorer';
 import * as taskbar from './taskbar';
 import * as desktop from './desktop';
@@ -101,6 +102,7 @@ export const ALL_SETTINGS: SettingDef[] = [
   ...display.settings,
   ...health.settings,
   ...system.settings,
+  ...windowsFeatures.settings,
   ...explorer.settings,
   ...taskbar.settings,
   ...desktop.settings,
@@ -129,6 +131,7 @@ export const VALIDATORS: ((p: Profile, issues: Issue[]) => void)[] = [
   migration.validate,
   drivers.validate,
   display.validate,
+  windowsFeatures.validate,
   health.validate,
   desktop.validate,
   taskbar.validate,
@@ -139,4 +142,4 @@ export const VALIDATORS: ((p: Profile, issues: Issue[]) => void)[] = [
   advancedXml.validate,
 ];
 
-export { setup, accounts, security, privacy, updates, windowsUpdate, applications, office, additionalSoftware, migration, drivers, display, health, system, explorer, taskbar, desktop, start, personalization, bloatware, virtualization, wifi, scripts, advancedXml, output };
+export { setup, accounts, security, privacy, updates, windowsUpdate, applications, office, additionalSoftware, migration, drivers, display, health, system, windowsFeatures, explorer, taskbar, desktop, start, personalization, bloatware, virtualization, wifi, scripts, advancedXml, output };

@@ -88,7 +88,7 @@ describe('Office LTSC: pinned sources', () => {
 describe('Office LTSC: profile and validation', () => {
   it('defaults: no Office and no activation; nothing is added to the package', () => {
     const p = ownerDefaults();
-    expect(p.office).toEqual({ product: 'none', removeMsiOffice: false });
+    expect(p.office).toEqual({ product: 'none', removeMsiOffice: false, excludeOneNote: true });
     expect(p.activation.windows).toBe('none');
     expect(p.activation.office).toBe('none');
     expect(activationActive(p)).toBe(false);
@@ -106,7 +106,7 @@ describe('Office LTSC: profile and validation', () => {
     const r = migrate(old);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.value.office).toEqual({ product: 'none', removeMsiOffice: false });
+    expect(r.value.office).toEqual({ product: 'none', removeMsiOffice: false, excludeOneNote: false });
     expect(r.value.activation).toMatchObject({ windows: 'none', office: 'none' });
     const imported = importProfile(JSON.stringify(old));
     expect(imported.errors).toEqual([]);
@@ -260,5 +260,78 @@ describe('Office and activation: shipped scripts', () => {
     }
     // eslint-disable-next-line no-control-regex
     expect(/^[\x00-\x7f]*$/.test(activationSource)).toBe(true);
+  });
+});
+
+describe('Office LTSC: OneNote left out (schema 15)', () => {
+  const xmlOf = (p: Profile) => officeAssets(p).find((a) => a.name.endsWith('.xml'))!.content;
+  for (const id of PRODUCTS) {
+    it(`${id}: the owner default adds ExcludeApp OneNote to every product, keeps the upstream exclusions, and hashes the adapted file`, () => {
+      const p = withOffice(id);
+      expect(p.office.excludeOneNote).toBe(true);
+      const xml = xmlOf(p);
+      const products = xml.match(/<Product\b[\s\S]*?<\/Product>/g) ?? [];
+      expect(products.length).toBeGreaterThan(0);
+      for (const prod of products) {
+        expect(prod.match(/<ExcludeApp ID="OneNote" \/>/g)).toHaveLength(1);
+        expect(prod).toContain('<ExcludeApp ID="Lync" />');
+      }
+      const cfg = officeConfig(p)!;
+      expect(cfg.excludedApps).toEqual(['OneNote']);
+      expect(cfg.configuration.adaptedByWdb).toBe(true);
+      expect(cfg.configuration.textSha256.toLowerCase()).toBe(sha(xml.replace(/\r\n?/g, '\n').trim()));
+      // Only adds exclusions: nothing is removed or uninstalled.
+      expect(xml).not.toMatch(/<Remove\b/);
+      expect(officeAssets(p).find((a) => a.name === 'README-office.txt')!.content).toContain('Not installed: OneNote');
+    });
+  }
+
+  it('turned off: the 2024 configuration is the reviewed upstream file, byte for byte, and no excludedApps field', () => {
+    const p = withOffice('ltsc2024ProPlus', (x) => (x.office.excludeOneNote = false));
+    expect(xmlOf(p)).toBe(crlf(config2024ProPlus));
+    const cfg = officeConfig(p)!;
+    expect(cfg.configuration.adaptedByWdb).toBe(false);
+    expect('excludedApps' in cfg).toBe(false);
+  });
+
+  it('idempotent and ODT-valid: an exclusion already present is not repeated; the XML still parses', async () => {
+    const { withExcludedApps } = await import('../../src/engine/office');
+    const once = withExcludedApps(config2021Standard, ['OneNote']);
+    expect(withExcludedApps(once, ['OneNote'])).toBe(once);
+    expect(withExcludedApps(once, ['onenote'])).toBe(once);
+    expect(once.split('<ExcludeApp ID="OneNote" />')).toHaveLength(2);
+  });
+
+  it('schema 14 profiles migrate with OneNote still installed (their output is unchanged)', () => {
+    const p = ownerDefaults() as unknown as Record<string, unknown>;
+    const office = { ...(p.office as Record<string, unknown>) };
+    delete office.excludeOneNote;
+    const r = migrate({ ...p, schemaVersion: 14, office });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect((r.value.office as Record<string, unknown>).excludeOneNote).toBe(false);
+  });
+
+  it('the setting is Basic, documented and shown only when Office is chosen', () => {
+    const s = SETTINGS_BY_PATH.get('office.excludeOneNote')!;
+    expect(s.advanced).toBe(false);
+    expect(s.verification).toBe('documented');
+    expect(s.description).toMatch(/never uninstalled/);
+    expect(s.visibleWhen!(ownerDefaults())).toBe(false);
+    expect(s.visibleWhen!(withOffice('ltsc2024Standard'))).toBe(true);
+  });
+});
+
+describe('Office engine 1.1.0: progress evidence', () => {
+  it('status.json carries a progress block with no percentage and no invented total', () => {
+    expect(engineSource).toContain("$script:WdoVersion = '1.1.0'");
+    expect(engineSource).toMatch(/progress = \$\(if \(\$Progress\)/);
+    expect(engineSource).toContain('expectedBytes   = $null');
+    expect(engineSource).not.toMatch(/percent\w*\s*=/i);
+    // The adapters refuse to read the real computer in a test run.
+    for (const fn of ['Get-WdoFolderBytes', 'Get-WdoLogEvidence', 'Test-WdoClickToRun']) {
+      const body = engineSource.slice(engineSource.indexOf(`function ${fn}`), engineSource.indexOf(`function ${fn}`) + 400);
+      expect(body, fn).toContain('WDB_NO_SYSTEM_CHANGES');
+    }
+    expect([...engineSource].every((c) => c.charCodeAt(0) < 128)).toBe(true);
   });
 });

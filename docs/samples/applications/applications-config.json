@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "engineVersion": "1.8.0",
+  "engineVersion": "1.10.0",
   "dataRoot": "C:\\ProgramData\\WindowsDeploymentBuilder",
   "taskPath": "\\WindowsDeploymentBuilder\\",
   "taskName": "Applications",
@@ -13,13 +13,6 @@
       "resultFile": "C:\\ProgramData\\WindowsDeploymentBuilder\\Updates\\result.json",
       "taskPath": "\\WindowsDeploymentBuilder\\",
       "taskName": "WindowsUpdate"
-    },
-    "drivers": {
-      "enabled": true,
-      "stateFile": "C:\\ProgramData\\WindowsDeploymentBuilder\\Drivers\\state.json",
-      "resultFile": "C:\\ProgramData\\WindowsDeploymentBuilder\\Drivers\\result.json",
-      "taskPath": "\\WindowsDeploymentBuilder\\",
-      "taskName": "Drivers"
     }
   },
   "restartPolicy": "whenRequired",
@@ -57,6 +50,7 @@
       "packageIdentifier": "Google.Chrome",
       "source": "winget",
       "displayName": "Google Chrome",
+      "publisher": "Google LLC",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -69,18 +63,7 @@
       "packageIdentifier": "7zip.7zip",
       "source": "winget",
       "displayName": "7-Zip",
-      "version": "",
-      "scope": "",
-      "interaction": "silent",
-      "after": [],
-      "method": "winget",
-      "verify": {}
-    },
-    {
-      "key": "winget:videolan.vlc",
-      "packageIdentifier": "VideoLAN.VLC",
-      "source": "winget",
-      "displayName": "VLC media player",
+      "publisher": "Igor Pavlov",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -93,6 +76,7 @@
       "packageIdentifier": "Notepad++.Notepad++",
       "source": "winget",
       "displayName": "Notepad++",
+      "publisher": "Notepad++ Team",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -101,61 +85,11 @@
       "verify": {}
     },
     {
-      "key": "winget:bitwarden.bitwarden",
-      "packageIdentifier": "Bitwarden.Bitwarden",
-      "source": "winget",
-      "displayName": "Bitwarden",
-      "version": "",
-      "scope": "",
-      "interaction": "silent",
-      "after": [],
-      "method": "winget",
-      "verify": {
-        "appx": [
-          "8bitSolutionsLLC.bitwardendesktop"
-        ]
-      }
-    },
-    {
-      "key": "winget:sumatrapdf.sumatrapdf",
-      "packageIdentifier": "SumatraPDF.SumatraPDF",
-      "source": "winget",
-      "displayName": "SumatraPDF",
-      "version": "",
-      "scope": "",
-      "interaction": "silent",
-      "after": [],
-      "method": "winget",
-      "verify": {
-        "uninstall": [
-          "SumatraPDF",
-          "SumatraPDF (ARM64 portable)",
-          "SumatraPDF (x64 portable)",
-          "SumatraPDF (x86 portable)"
-        ]
-      }
-    },
-    {
-      "key": "winget:duongdieuphap.imageglass",
-      "packageIdentifier": "DuongDieuPhap.ImageGlass",
-      "source": "winget",
-      "displayName": "ImageGlass",
-      "version": "",
-      "scope": "",
-      "interaction": "silent",
-      "after": [],
-      "method": "winget",
-      "verify": {
-        "appx": [
-          "DuongDieuPhap.ImageGlass"
-        ]
-      }
-    },
-    {
       "key": "winget:microsoft.vcredist.2015+.x64",
       "packageIdentifier": "Microsoft.VCRedist.2015+.x64",
       "source": "winget",
       "displayName": "Visual C++ Redistributable 2015-2026 (x64)",
+      "publisher": "Microsoft Corporation",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -177,6 +111,7 @@
       "packageIdentifier": "Microsoft.VCRedist.2015+.x86",
       "source": "winget",
       "displayName": "Visual C++ Redistributable 2015-2026 (x86)",
+      "publisher": "Microsoft Corporation",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -194,10 +129,63 @@
       }
     },
     {
+      "key": "winget:sumatrapdf.sumatrapdf",
+      "packageIdentifier": "SumatraPDF.SumatraPDF",
+      "source": "winget",
+      "displayName": "SumatraPDF",
+      "publisher": "Krzysztof Kowalczyk",
+      "version": "",
+      "scope": "",
+      "interaction": "silent",
+      "after": [],
+      "method": "winget",
+      "verify": {
+        "uninstall": [
+          "SumatraPDF",
+          "SumatraPDF (ARM64 portable)",
+          "SumatraPDF (x64 portable)",
+          "SumatraPDF (x86 portable)"
+        ]
+      }
+    },
+    {
+      "key": "msstore:9nksqgp7f2nh",
+      "packageIdentifier": "9NKSQGP7F2NH",
+      "source": "msstore",
+      "displayName": "WhatsApp",
+      "publisher": "WhatsApp Inc.",
+      "version": "",
+      "scope": "",
+      "interaction": "silent",
+      "after": [],
+      "method": "msstore",
+      "verify": {
+        "perUser": true
+      }
+    },
+    {
+      "key": "winget:bitwarden.bitwarden",
+      "packageIdentifier": "Bitwarden.Bitwarden",
+      "source": "winget",
+      "displayName": "Bitwarden",
+      "publisher": "Bitwarden Inc.",
+      "version": "",
+      "scope": "",
+      "interaction": "silent",
+      "after": [],
+      "method": "winget",
+      "verify": {
+        "appx": [
+          "8bitSolutionsLLC.bitwardendesktop"
+        ]
+      }
+    },
+    {
       "key": "winget:git.git",
       "packageIdentifier": "Git.Git",
       "source": "winget",
       "displayName": "Git",
+      "publisher": "The Git Development Community",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -210,6 +198,7 @@
       "packageIdentifier": "Microsoft.WSL",
       "source": "winget",
       "displayName": "Windows Subsystem for Linux",
+      "publisher": "Microsoft Corp.",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -226,6 +215,7 @@
       "packageIdentifier": "Docker.DockerDesktop",
       "source": "winget",
       "displayName": "Docker Desktop",
+      "publisher": "Docker Inc.",
       "version": "",
       "scope": "",
       "interaction": "silent",
@@ -236,17 +226,33 @@
       "verify": {}
     },
     {
-      "key": "msstore:9nksqgp7f2nh",
-      "packageIdentifier": "9NKSQGP7F2NH",
-      "source": "msstore",
-      "displayName": "WhatsApp",
+      "key": "winget:videolan.vlc",
+      "packageIdentifier": "VideoLAN.VLC",
+      "source": "winget",
+      "displayName": "VLC media player",
+      "publisher": "VideoLAN",
       "version": "",
       "scope": "",
       "interaction": "silent",
       "after": [],
-      "method": "msstore",
+      "method": "winget",
+      "verify": {}
+    },
+    {
+      "key": "winget:duongdieuphap.imageglass",
+      "packageIdentifier": "DuongDieuPhap.ImageGlass",
+      "source": "winget",
+      "displayName": "ImageGlass",
+      "publisher": "Duong Dieu Phap",
+      "version": "",
+      "scope": "",
+      "interaction": "silent",
+      "after": [],
+      "method": "winget",
       "verify": {
-        "perUser": true
+        "appx": [
+          "DuongDieuPhap.ImageGlass"
+        ]
       }
     }
   ],

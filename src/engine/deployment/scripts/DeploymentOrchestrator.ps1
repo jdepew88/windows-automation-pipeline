@@ -322,6 +322,46 @@ function Step-WddRestartCoordinator {
 }
 
 <#
+    Schema 15: releases the security-software stage (third-party real-time antivirus) once every other
+    stage is final and no restart is announced or running. First the Windows settings of the end of
+    the deployment (printers, optional features, Start; WindowsExperience.ps1), then the main
+    deployment's stage results are saved (reports\main-deployment.json, never overwritten), then the
+    task registered disabled at the first sign-in is enabled and started.
+    Returns '', Waiting, WaitingForRestart, Released or Failed.
+#>
+function Step-WddSecurityRelease {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State, $Snapshot, [string] $Restart)
+    $stage = Get-WddStage $Manifest 'security'
+    if (-not $stage -or -not $State.stages.ContainsKey('security')) { return '' }
+    $rec = $State.stages['security']
+    if ([string] $rec['launchResult'] -ne 'Launched') { return '' }
+    if ($rec['releasedUtc']) { return 'Released' }
+    $others = @(@($Snapshot.stages) | Where-Object { $_.id -ne 'security' })
+    if (@($others | Where-Object { $_.state -ne 'Final' }).Count) { return 'Waiting' }
+    if ($Restart -notin 'NotRequired', 'LimitReached', 'Failed') { return 'WaitingForRestart' }
+    if ($Manifest.ContainsKey('experience') -and $Manifest.experience -and -not $State['experience'] -and (Get-Command Invoke-WddWindowsExperience -ErrorAction SilentlyContinue)) {
+        try { [void] (Invoke-WddWindowsExperience $Manifest $Paths $State); $State.experience['beforeSecurity'] = $true } catch { Write-WddLog "Windows settings before the security software: $($_.Exception.Message)" 'WARN' }
+    }
+    $now = (Get-WddNow).ToString('o')
+    $main = Join-Path $Paths.Root 'reports\main-deployment.json'
+    if (-not (Test-Path -LiteralPath $main)) {
+        try { Write-WddJson $main ([ordered]@{ packageId = $Manifest.packageId; savedUtc = $now; note = 'Stage results of the main deployment, saved before the security software was installed.'; stages = @($others | ForEach-Object { [ordered]@{ id = $_.id; name = $_.name; status = $_.status; outcome = $_.outcome; detail = $_.detail; reboots = $_.reboots } }) }) } catch { Write-WddLog "Main deployment results: $($_.Exception.Message)" 'WARN' }
+    }
+    try {
+        Set-WddTaskEnabled $stage.task.path $stage.task.name $true
+        Start-WddTask $stage.task.path $stage.task.name
+    } catch {
+        $rec.releaseError = $_.Exception.Message
+        if (-not $rec['releaseErrorReported']) { $rec.releaseErrorReported = $true; Add-WddActivity $Paths "The security software could not be started: $($_.Exception.Message) Run Resume-Deployment.ps1 -RestartStage security as the deployment user." 'error' }
+        return 'Failed'
+    }
+    $rec.releasedUtc = $now; $rec.launchedUtc = $now
+    Add-WddActivity $Paths "The main deployment has finished; installing the security software last: $(@($stage['packages']) -join ', '). Microsoft Defender stays on until the product registers with Windows Security."
+    Write-WddLog "Security software released ($(@($stage['packages']) -join ', '))."
+    return 'Released'
+}
+
+<#
     After the stages have finished and Windows needs no further restart: a read-only Windows Update
     search under the deployment's own policy. Updates Windows offers only now (often after a
     restart) get one more run of the Windows Update stage (updateRechecks, 1 by default); after
@@ -515,6 +555,12 @@ function Invoke-WddMonitor {
         if ($snapshot.allFinal -and $restart -in 'NotRequired', 'LimitReached', 'Failed') {
             try { $recheck = Step-WddUpdateRecheck $manifest $Paths $state $snapshot } catch { Write-WddLog "Windows Update re-check: $($_.Exception.Message)" 'WARN' }
             if ($recheck -eq 'Relaunched') { $snapshot = Get-WddSnapshot $manifest $Paths $state }
+        }
+        # Schema 15: the security software, last: released once everything else is final and no restart waits.
+        $security = ''
+        if (-not $snapshot.allFinal -and -not $deadlineReached) {
+            try { $security = Step-WddSecurityRelease $manifest $Paths $state $snapshot $restart } catch { Write-WddLog "Security software: $($_.Exception.Message)" 'WARN' }
+            if ($security -eq 'Released') { $snapshot = Get-WddSnapshot $manifest $Paths $state }
         }
         Set-WddSnapshotOutcome $snapshot $state
         $snapshot.condition = Get-WddCondition $snapshot $state

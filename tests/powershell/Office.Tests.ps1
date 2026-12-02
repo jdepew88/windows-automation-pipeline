@@ -22,6 +22,9 @@ $script:P21 = Join-Path $script:OfficeFixture 'p2021\WindowsDeployment'
 . (Join-Path $script:P24 'scripts\finalization\Activation.ps1')
 Set-StrictMode -Version 2.0
 ${function:Set-WdoStatusReal} = ${function:Set-WdoStatus}
+${function:Get-WdoFolderBytesReal} = ${function:Get-WdoFolderBytes}
+${function:Get-WdoLogEvidenceReal} = ${function:Get-WdoLogEvidence}
+${function:Test-WdoClickToRunReal} = ${function:Test-WdoClickToRun}
 
 $script:Failures = 0
 $script:Passed = 0
@@ -45,7 +48,9 @@ function Reset-Office {
     $script:S = @{ Root = $root; DataRoot = (Join-Path $root 'ProgramData\WindowsDeploymentBuilder'); Now = $now; Boot = '2026-11-25T08:55:00Z'
                    C2R = @(); Msi = @(); Free = 120.0; Online = $true; LockBusy = $false; RestartPending = $false
                    Starts = New-Object System.Collections.Generic.List[object]; Runs = New-Object System.Collections.Generic.List[hashtable]; Run = $null; Polls = 0
-                   Phases = New-Object System.Collections.Generic.List[string]; Stopped = New-Object System.Collections.Generic.List[int]; TaskRemoved = $false; Activity = New-Object System.Collections.Generic.List[string]; FollowRunning = 0 }
+                   Phases = New-Object System.Collections.Generic.List[string]; Stopped = New-Object System.Collections.Generic.List[int]; TaskRemoved = $false; Activity = New-Object System.Collections.Generic.List[string]; FollowRunning = 0
+                   Log = $null; C2RRunning = $false; EvidenceFails = $false; Snapshots = $null }
+    $script:WdoProgressState = @{ bytes = $null; growthUtc = $null; last = $null }
     $script:Cfg = Get-WdoConfig (Join-Path $Package 'scripts\office\office-config.json')
     $script:Cfg.dataRoot = $script:S.DataRoot
     $script:Paths = Get-WdoPaths $script:Cfg (Join-Path $Package 'scripts\office')
@@ -74,7 +79,14 @@ function Unregister-WdoTask { param([hashtable] $Config) $script:S.TaskRemoved =
 function Write-WdoEvent { param([int] $EventId, [string] $Message, [string] $EntryType = 'Information') }
 function Add-WdbActivity { param([string] $DataRoot, [string] $Source, [string] $Message, [string] $Level = 'info') $script:S.Activity.Add("$Level $Message") }
 function Stop-WdoProcessTree { param([int] $ProcessId) $script:S.Stopped.Add($ProcessId); $script:S.Run = $null }
-function Set-WdoStatus { param([string] $Phase, [string] $Detail, [hashtable] $State, [string] $LastError = '') $script:S.Phases.Add($Phase); Set-WdoStatusReal $Phase $Detail $State $LastError }
+function Set-WdoStatus {
+    param([string] $Phase, [string] $Detail, [hashtable] $State, [string] $LastError = '', $Progress = $null)
+    $script:S.Phases.Add($Phase); Set-WdoStatusReal $Phase $Detail $State $LastError $Progress
+    if ($null -ne $script:S.Snapshots) { $script:S.Snapshots.Add((Get-Content -Raw $script:Paths.Status | ConvertFrom-Json)) }
+}
+function Get-WdoFolderBytes { param([string] $Dir) if ($script:S.EvidenceFails) { throw 'simulated: access denied' } return [int64] (50MB * ($script:S.Polls + 1)) }
+function Get-WdoLogEvidence { param([string[]] $Dirs, [DateTime] $Since) if ($script:S.EvidenceFails) { throw 'simulated: access denied' } return $script:S.Log }
+function Test-WdoClickToRun { if ($script:S.EvidenceFails) { throw 'simulated: access denied' } return $script:S.C2RRunning }
 function Start-WdoInstaller {
     param([string] $Script, [string[]] $Arguments)
     $script:S.Starts.Add(@{ Script = $Script; Arguments = @($Arguments) })
@@ -312,6 +324,87 @@ Test-Case 'applications that never finish: Office installs after waitFor.applica
     $script:S.Now = $script:S.Now.AddHours([double] $script:Cfg.waitFor.applications.maxWaitHours + 1)
     Invoke-Office | Out-Null
     Assert-Equal (Get-Result).status 'Succeeded' 'installed after the wait limit'
+}
+
+Test-Case 'OneNote left out: both fixture configurations exclude OneNote in every product; the configuration hash covers the change; nothing uninstalls OneNote' {
+    foreach ($pkg in $script:P24, $script:P21) {
+        Reset-Office $pkg
+        $file = Join-Path $pkg ("scripts\office\" + [string] $script:Cfg.configuration.file)
+        $xml = [xml] (Get-Content -Raw $file)
+        foreach ($p in @($xml.SelectNodes('/Configuration/Add/Product'))) {
+            Assert-Equal @($p.SelectNodes("ExcludeApp[@ID='OneNote']")).Count 1 "OneNote excluded once in $($p.ID)"
+            Assert-Equal @($p.SelectNodes("ExcludeApp[@ID='Lync']")).Count 1 "upstream exclusions kept in $($p.ID)"
+        }
+        Assert-Equal (Get-WdoTextHash $file) ([string] $script:Cfg.configuration.textSha256) 'pinned hash of the adapted configuration'
+        Assert-True $script:Cfg.configuration.adaptedByWdb 'marked as adapted by WDB'
+        Assert-Equal (@($script:Cfg.excludedApps) -join ',') 'OneNote' 'excludedApps recorded in the stage configuration'
+        Assert-Equal @($xml.SelectNodes('//Remove')).Count 0 'no Remove element: an existing OneNote is never uninstalled'
+    }
+}
+
+Test-Case 'progress evidence: downloaded size from the working folder, sanitised last log line, never a percentage or a key; verification after install' {
+    Reset-Office
+    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    $script:S.Log = @{ file = 'JOE-DESKTOP-20261125-0900.log'; writeUtc = $script:S.Now.AddSeconds(30); line = 'Downloading file https://officecdn.microsoft.com/x/y.cab?sig=SECRET PIDKEY=TQ7XB-4NRHP-9CJ2W-KM3DV-YF8GG for C:\Users\Joe\AppData' }
+    $script:S.C2RRunning = $true
+    Add-Run 0 @('PreparingTool', 'Downloading', 'Downloading', 'Downloading', 'Installing')
+    $script:S.Snapshots = New-Object System.Collections.Generic.List[object]
+    Invoke-Office | Out-Null
+    $dl = @($script:S.Snapshots | Where-Object { $_.phase -eq 'Downloading' })
+    Assert-True ($dl.Count -ge 3) 'downloading snapshots recorded'
+    $first = $dl[0].progress; $lastDl = $dl[-1].progress
+    Assert-True ([int64] $lastDl.downloadedBytes -gt [int64] $first.downloadedBytes) 'downloaded bytes grow'
+    Assert-Equal $lastDl.expectedBytes $null 'the total is not invented'
+    Assert-True ([string] $lastDl.expectedText -match 'not published') 'says why there is no total'
+    Assert-True ([string] $lastDl.downloadedText -match 'MB|GB') "readable size: $($lastDl.downloadedText)"
+    Assert-True ($lastDl.elapsedSeconds -gt 0) 'elapsed time'
+    Assert-True ([string] $lastDl.lastActivityUtc) 'last activity'
+    Assert-Equal $lastDl.verification 'NotYet' 'not verified while installing'
+    Assert-Equal $lastDl.evidence 'measured' 'evidence measured'
+    $line = [string] $lastDl.lastLogLine
+    Assert-True ($line -and $line -notmatch 'TQ7XB' -and $line -notmatch 'SECRET' -and $line -notmatch '\\Joe\\') "log line sanitised: $line"
+    $status = Get-Content -Raw $script:Paths.Status
+    Assert-True ($status -notmatch '[0-9]\s?%' -and $status -notmatch '"percent') 'no percentage value or field in status.json'
+    $final = Get-Content -Raw $script:Paths.Status | ConvertFrom-Json
+    Assert-Equal $final.progress.verification 'Verified' 'verification after install'
+    $r = Get-Result
+    Assert-True ($null -ne $r.progress -and [int64] $r.progress.downloadedBytes -gt 0) 'result keeps the last observed evidence'
+}
+
+Test-Case 'progress evidence unavailable: unreadable folder, logs and processes are reported as unavailable, the installation still completes' {
+    Reset-Office
+    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    $script:S.EvidenceFails = $true
+    Add-Run 0 @('Downloading', 'Downloading', 'Installing')
+    $script:S.Snapshots = New-Object System.Collections.Generic.List[object]
+    Invoke-Office | Out-Null
+    $p = @($script:S.Snapshots | Where-Object { $_.phase -eq 'Downloading' })[-1].progress
+    Assert-Equal $p.downloadedBytes $null 'no size invented'
+    Assert-Equal $p.downloadedText 'unavailable' 'size unavailable'
+    Assert-True ([string] $p.evidence -match '^unavailable: working folder, logs, processes') "evidence: $($p.evidence)"
+    Assert-Equal (Get-Result).status 'Succeeded' 'installation unaffected'
+}
+
+Test-Case 'waiting reason: a waiting phase says what it waits for; nothing is measured yet' {
+    Reset-Office
+    Invoke-Office | Out-Null
+    $s = Get-Content -Raw $script:Paths.Status | ConvertFrom-Json
+    Assert-Equal $s.progress.stage 'WaitingForUpdates' 'stage'
+    Assert-True ([string] $s.progress.waitingReason -match 'Windows Update') 'waiting reason'
+    Assert-Equal $s.progress.downloadedBytes $null 'nothing measured'
+    Assert-Equal $s.progress.verification 'NotYet' 'not verified yet'
+}
+
+Test-Case 'the evidence adapters refuse to read the real computer in a test run' {
+    $env:WDB_NO_SYSTEM_CHANGES = '1'
+    try {
+        foreach ($cmd in @({ Get-WdoFolderBytesReal 'C:\' }, { Get-WdoLogEvidenceReal @('C:\Windows\Temp') ([DateTime]::UtcNow) }, { Test-WdoClickToRunReal })) {
+            $threw = $false
+            try { & $cmd | Out-Null } catch { $threw = $_.Exception.Message -match 'WDB_NO_SYSTEM_CHANGES' }
+            Assert-True $threw "refused: $cmd"
+        }
+    } finally { Remove-Item Env:\WDB_NO_SYSTEM_CHANGES -ErrorAction SilentlyContinue }
+    Assert-Equal (Protect-WdoLogLine "a`tb  TQ7XB-4NRHP-9CJ2W-KM3DV-YF8GG") 'a b <key removed>' 'key pattern removed'
 }
 
 # ------------------------------------------------------------------------------------------------

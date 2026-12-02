@@ -40,7 +40,7 @@ describe('signed application engine release', () => {
     expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
     expect(String(r.stdout)).toContain(`Good "${RELEASE_NAMESPACE}" signature for ${RELEASE_PRINCIPAL} with ED25519 key ${ENGINE_RELEASE.signer.keyFingerprint}`);
     // The same check fails for any other content.
-    const bad = spawnSync(kg, ['-Y', 'verify', '-f', join(root, 'release-signing', 'allowed_signers'), '-I', RELEASE_PRINCIPAL, '-n', RELEASE_NAMESPACE, '-s', join(root, 'release', 'application-engine', 'wdb-engine-release.json.sig')], { input: Buffer.from(RELEASE_TEXT.manifest.replace('"1.9.0"', '"1.9.1"'), 'ascii') });
+    const bad = spawnSync(kg, ['-Y', 'verify', '-f', join(root, 'release-signing', 'allowed_signers'), '-I', RELEASE_PRINCIPAL, '-n', RELEASE_NAMESPACE, '-s', join(root, 'release', 'application-engine', 'wdb-engine-release.json.sig')], { input: Buffer.from(RELEASE_TEXT.manifest.replace(`"version": "${ENGINE_RELEASE.version}"`, '"version": "0.0.1"'), 'ascii') });
     expect(bad.status).not.toBe(0);
   });
 

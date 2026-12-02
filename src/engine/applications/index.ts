@@ -12,6 +12,7 @@ import { verifySpec, type VerifySpec } from './catalog';
 import { RESULTS_JSON_SCHEMA } from './results';
 import { migrationConfig, restorePlanText, settingsRestoreActive, settingsRestoreConfig, migrationActive } from '../migration/plan';
 import { DRIVER_STAGE } from '../drivers/contract';
+import { installsLast } from './priority';
 
 /**
  * Phase 3 application provisioning: engine configuration, the exact WinGet commands, the plan
@@ -20,12 +21,24 @@ import { DRIVER_STAGE } from '../drivers/contract';
  * native WinGet package list, which the engine reads at run time.
  */
 
-export const APP_ENGINE_VERSION = '1.9.0';
+export const APP_ENGINE_VERSION = '1.10.0';
 export const APP_STAGING_DIR = 'C:\\Windows\\Setup\\Scripts\\Applications';
 export const APP_ROOT = `${DATA_ROOT}\\Applications`;
 export const APP_TASK_NAME = 'Applications';
 export const APP_RESULT_FILE = `${APP_ROOT}\\result.json`;
 export const APP_MARKER = `${DATA_ROOT}\\state\\applications.done`;
+/**
+ * Schema 15: third-party real-time security software installs last, by a second run of the same
+ * signed engine with its own configuration, data folder, task and mutex. Its task is registered at
+ * the first sign-in but stays disabled until the deployment monitor has finished everything else.
+ */
+export const SECURITY_DATA_ROOT = `${DATA_ROOT}\\Security`;
+export const SECURITY_TASK_NAME = 'SecuritySoftware';
+export const SECURITY_MUTEX = 'Global\\WindowsDeploymentBuilder-SecuritySoftware';
+export const SECURITY_DIR = 'scripts/security';
+export const SECURITY_RESULT = 'Security\\Applications\\result.json';
+export const SECURITY_STATUS = 'Security\\Applications\\status.json';
+export const SECURITY_MARKER = 'Security\\state\\applications.done';
 
 export const APP_ENGINE_FILE = 'ApplicationEngine.ps1';
 export const APP_BOOTSTRAP_FILE = 'WinGetBootstrap.ps1';
@@ -146,6 +159,8 @@ export interface ApplicationsConfig {
   dataRoot: string;
   taskPath: string;
   taskName: string;
+  /** Schema 15: only the security run names its own mutex (the engine default is the applications one). */
+  mutexName?: string;
   packagesFile: string;
   coordination: {
     policy: Profile['applications']['coordination'];
@@ -212,20 +227,40 @@ export interface ApplicationsConfig {
   }[];
 }
 
-export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSelection(p.applications.selection)): ApplicationsConfig {
+/** Schema 15: the selected packages that install last (third-party real-time security software). */
+export function securityPackages(sel: SelectionResult): PlannedPackage[] {
+  return installable(sel).filter((x) => installsLast(x.catalog));
+}
+
+/** The security stage runs when the deployment installs applications and some selected package installs last. */
+export function securityActive(p: Profile, sel: SelectionResult = resolveSelection(p.applications.selection)): boolean {
+  return applicationsActive(p) && securityPackages(sel).length > 0;
+}
+
+/**
+ * The engine configuration. part = 'main' (every installable package except the security software)
+ * or 'security' (only that, in its own data folder; it starts when the monitor releases it, after
+ * the main deployment, so it waits for nothing itself).
+ */
+export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSelection(p.applications.selection), part: 'main' | 'security' = 'main'): ApplicationsConfig {
   const a = p.applications;
+  const sec = part === 'security';
+  const pkgs = installable(sel).filter((x) => installsLast(x.catalog) === sec);
   return {
     schemaVersion: 1,
     engineVersion: APP_ENGINE_VERSION,
-    dataRoot: DATA_ROOT,
+    dataRoot: sec ? SECURITY_DATA_ROOT : DATA_ROOT,
     taskPath: TASK_PATH,
-    taskName: APP_TASK_NAME,
+    taskName: sec ? SECURITY_TASK_NAME : APP_TASK_NAME,
+    ...(sec ? { mutexName: SECURITY_MUTEX } : {}),
     packagesFile: APP_PACKAGES_FILE,
-    coordination: {
-      policy: a.coordination,
-      windowsUpdate: { enabled: p.windowsUpdate.enabled, stateFile: `${DATA_ROOT}\\Updates\\state.json`, resultFile: WU_RESULT_FILE, taskPath: TASK_PATH, taskName: WU_TASK_NAME },
-      ...(p.drivers.enabled ? { drivers: { enabled: true, stateFile: DRIVER_STAGE.stateFile, resultFile: DRIVER_STAGE.resultFile, taskPath: TASK_PATH, taskName: 'Drivers' } } : {}),
-    },
+    coordination: sec
+      ? { policy: a.coordination, windowsUpdate: { enabled: false, stateFile: `${DATA_ROOT}\\Updates\\state.json`, resultFile: WU_RESULT_FILE, taskPath: TASK_PATH, taskName: WU_TASK_NAME } }
+      : {
+          policy: a.coordination,
+          windowsUpdate: { enabled: p.windowsUpdate.enabled, stateFile: `${DATA_ROOT}\\Updates\\state.json`, resultFile: WU_RESULT_FILE, taskPath: TASK_PATH, taskName: WU_TASK_NAME },
+          ...(p.drivers.enabled ? { drivers: { enabled: true, stateFile: DRIVER_STAGE.stateFile, resultFile: DRIVER_STAGE.resultFile, taskPath: TASK_PATH, taskName: 'Drivers' } } : {}),
+        },
     restartPolicy: a.restartPolicy,
     registerAppInstaller: a.registerAppInstaller,
     onlineRepair: a.onlineRepair,
@@ -240,7 +275,7 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
     rebootWarningSeconds: a.rebootWarningSeconds,
     retry: { automatic: a.recovery.automaticRetry, continueAfterFailure: a.recovery.continueAfterFailure, ...RETRY_TIMING },
     downloadFirst: { ...DOWNLOAD_FIRST_DEFAULTS, ...a.downloadFirst },
-    packages: installable(sel).map((x) => ({
+    packages: pkgs.map((x) => ({
       key: x.key,
       packageIdentifier: x.ref.packageIdentifier,
       source: x.ref.source.toLowerCase(),
@@ -255,13 +290,13 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
       verify: verifySpec(x.catalog),
     })),
     unresolved: sel.packages
-      .filter((x) => x.resolution === 'unresolved')
+      .filter((x) => !sec && x.resolution === 'unresolved')
       .map((x) => ({ key: x.key, packageIdentifier: x.ref.packageIdentifier, source: x.ref.source, displayName: x.displayName, reason: x.reason ?? '', ...(x.excludedFromCatalog?.removed ? { removed: true as const } : {}) })),
-    manual: manualItems(sel).map((x) => ({ key: x.key, displayName: x.displayName, instructions: x.catalog?.manual?.instructions ?? 'Install it manually.', url: x.catalog?.manual?.url ?? '' })),
+    manual: (sec ? [] : manualItems(sel)).map((x) => ({ key: x.key, displayName: x.displayName, instructions: x.catalog?.manual?.instructions ?? 'Install it manually.', url: x.catalog?.manual?.url ?? '' })),
     deselected: sel.removed
-      .filter((x) => x.resolution !== 'unresolved')
+      .filter((x) => !sec && x.resolution !== 'unresolved')
       .map((x) => ({ key: x.key, packageIdentifier: x.ref.packageIdentifier, source: x.ref.source.toLowerCase(), displayName: x.displayName })),
-    additionalSoftware: p.additionalSoftware.items.map((i) => ({
+    additionalSoftware: (sec ? [] : p.additionalSoftware.items).map((i) => ({
       id: i.id,
       name: i.name || i.fileName || 'Unnamed installer',
       publisher: i.publisher,
@@ -276,8 +311,8 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
       license: i.license,
     })),
     // Phase 6 blocks only when the deployment migrates, so other configurations are unchanged.
-    ...(settingsRestoreActive(p) ? { settingsRestore: settingsRestoreConfig(p) } : {}),
-    ...(migrationActive(p) && migrationConfig(p) ? { migration: migrationConfig(p) } : {}),
+    ...(!sec && settingsRestoreActive(p) ? { settingsRestore: settingsRestoreConfig(p) } : {}),
+    ...(!sec && migrationActive(p) && migrationConfig(p) ? { migration: migrationConfig(p) } : {}),
   };
 }
 
@@ -435,6 +470,9 @@ export function applicationAssets(p: Profile): DeploymentAsset[] {
   if (!applicationsActive(p)) return [];
   const sel = resolveSelection(p.applications.selection);
   const refs = sel.packages.map((x) => x.ref);
+  // Schema 15: the security software is in the security stage's own list, so the main list never installs it early.
+  const lastKeys = new Set(securityPackages(sel).map((x) => x.key));
+  const mainRefs = sel.packages.filter((x) => !lastKeys.has(x.key)).map((x) => x.ref);
   const effective = {
     id: 'deployment-selection',
     name: p.profileName ? `${p.profileName}: application selection` : 'Application selection',
@@ -454,7 +492,7 @@ export function applicationAssets(p: Profile): DeploymentAsset[] {
     { name: APP_BOOTSTRAP_FILE, content: crlf(bootstrapSource), mime: 'text/plain', description: 'WinGet check and documented repair (-Mode Check is read-only)', group: 'applications' },
     { name: APP_INSTALLER_FILE, content: crlf(installerSource), mime: 'text/plain', description: 'Installs the engine, registers the per-user task and confirms it starts', group: 'applications' },
     { name: APP_CONFIG_FILE, content: asciiJson(applicationsConfig(p, sel)), mime: 'application/json', description: 'Order, metadata, policy and limits', group: 'applications' },
-    { name: APP_PACKAGES_FILE, content: crlf(exportWinGetJson(refs, null)), mime: 'application/json', description: 'Native WinGet package list (works with winget import)', group: 'applications' },
+    { name: APP_PACKAGES_FILE, content: crlf(exportWinGetJson(mainRefs, null)), mime: 'application/json', description: 'Native WinGet package list (works with winget import)', group: 'applications' },
     { name: APP_PROFILE_FILE, content: crlf(exportAppProfiles([effective], null)), mime: 'application/json', description: "The selection in this builder's profile format", group: 'applications' },
     { name: APP_PLAN_FILE, content: crlf(planPreview(p, sel)), mime: 'text/plain', description: 'Installation plan preview with the exact commands', group: 'applications' },
     { name: APP_RESULTS_SCHEMA_FILE, content: json(RESULTS_JSON_SCHEMA), mime: 'application/json', description: 'JSON Schema of result.json', group: 'applications' },
@@ -477,4 +515,16 @@ export function embeddedAppFiles(p: Profile): string[] {
 /** The stand-alone collector for the source computer (Review & download, Application Backup & Restore). */
 export function collectorAsset(): DeploymentAsset {
   return { name: MIGRATION_SCRIPT_FILE, content: crlf(migrationSource), mime: 'text/plain', description: 'Inventory, settings backup and restore tool for the existing computer (read-only inventory)', group: 'applications' };
+}
+
+/** Schema 15: the security stage's configuration and package list (scripts/security in the package). */
+export function securityAssets(p: Profile): DeploymentAsset[] {
+  const sel = resolveSelection(p.applications.selection);
+  if (!securityActive(p, sel)) return [];
+  const json = (v: unknown) => crlf(JSON.stringify(v, null, 2) + '\n');
+  const asciiJson = (v: unknown) => json(v).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return [
+    { name: APP_CONFIG_FILE, content: asciiJson(applicationsConfig(p, sel, 'security')), mime: 'application/json', description: 'Security software installed last: order, policy and limits (same signed engine, own data folder and task)', group: 'applications' },
+    { name: APP_PACKAGES_FILE, content: crlf(exportWinGetJson(securityPackages(sel).map((x) => x.ref), null)), mime: 'application/json', description: 'Security software installed last (WinGet package list)', group: 'applications' },
+  ];
 }

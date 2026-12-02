@@ -124,7 +124,7 @@ describe('health engine 1.2.0: package-aware application verification', () => {
     // Additional Software has no catalog evidence; the engine then relies on names, as before 1.2.0.
     const q = profile((x) => additional(x, 'automatic'));
     expect(healthConfig(q).applications.items.find((x) => x.key === 'additional:contoso-tool')!.verify).toEqual({});
-    expect(HEALTH_ENGINE_VERSION).toBe('1.3.0');
+    expect(HEALTH_ENGINE_VERSION).toBe('1.4.0');
     expect(engineSource).toContain(`$script:WdhVersion = '${HEALTH_ENGINE_VERSION}'`);
   });
 
@@ -300,7 +300,7 @@ describe('profiles and packages', () => {
     ]);
     const m = buildManifest(p);
     expect(m.manifest.files.filter((f) => f.embedded && f.path.startsWith('scripts/health/')).every((f) => f.textSha256)).toBe(true);
-    expect(m.manifest).toMatchObject({ verification: { enabled: true, readOnly: true, tool: 'scripts/health/DeploymentHealth.ps1' }, paths: { healthTool: 'C:\\ProgramData\\WindowsDeploymentBuilder\\Package\\scripts\\health\\DeploymentHealth.ps1' }, generator: { healthEngine: '1.3.0' } });
+    expect(m.manifest).toMatchObject({ verification: { enabled: true, readOnly: true, tool: 'scripts/health/DeploymentHealth.ps1' }, paths: { healthTool: 'C:\\ProgramData\\WindowsDeploymentBuilder\\Package\\scripts\\health\\DeploymentHealth.ps1' }, generator: { healthEngine: '1.4.0' } });
     const pkg = buildDeploymentPackage(p, generateOk(p));
     expect(pkg.entries.some((e) => e.path === 'WindowsDeployment/scripts/health/DeploymentHealth.ps1')).toBe(true);
     expect(generateOk(p).xml).toContain('DeploymentHealth.ps1');
