@@ -16,7 +16,7 @@ async function go(page: Page, target: string) {
   await expect(page.locator(`#${target}`)).toBeVisible();
 }
 
-test('the Windows Update recovery download is offered and contains engine 2.2.0, Retry Windows Update and the health audit', async ({ page }) => {
+test('the Windows Update recovery download is offered and contains engine 2.3.0, Retry Windows Update and the health audit', async ({ page }) => {
   await page.addInitScript(() => {
     if (!sessionStorage.getItem('e2e-init')) {
       localStorage.setItem('wdb.mode', 'advanced');
@@ -38,6 +38,6 @@ test('the Windows Update recovery download is offered and contains engine 2.2.0,
       .sort(),
   );
   const engine = new TextDecoder().decode(entries.find((e) => e.path.endsWith('WindowsUpdateEngine.ps1'))!.data);
-  expect(engine).toContain("$script:EngineVersion = '2.2.0'");
+  expect(engine).toContain("$script:EngineVersion = '2.3.0'");
   expect(engine).toContain('return , $coll');
 });

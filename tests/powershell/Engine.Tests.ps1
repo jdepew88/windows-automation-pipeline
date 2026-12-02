@@ -41,7 +41,7 @@ function Reset-Sim {
         Now = [DateTime]::new(2026, 10, 19, 12, 0, 0, [DateTimeKind]::Utc)
         Updates = @($Updates); Boots = 0; Online = $Online; OnlineAfterBoot = $OnlineAfterBoot
         RebootPending = $false; RebootRequested = $false; Resets = 0; Events = @(); TaskRemoved = $false
-        ScanThrows = 0; InstallThrows = $false; UnexpectedThrows = $false; Busy = 0; LockPolls = 0
+        ScanThrows = 0; InstallThrows = $false; UnexpectedThrows = $false; Busy = 0; LockPolls = 0; RebootFirst = 0; MsiBusy = 0; BusyInstall = 0
         DownloadCalls = @(); InstallBatches = @()
         # Engine 2.0.0: HRESULT of a simulated search failure (default WU_E_NOT_APPLICABLE: not a data-store error),
         # simulated engine exceptions / failed batch calls, devices with problems, disabled services.
@@ -58,6 +58,9 @@ function Wait-Wdu { param([int] $Seconds) $script:Sim.Now = $script:Sim.Now.AddS
 function Test-WduNetwork { $script:Sim.Online -or ($script:Sim.OnlineAfterBoot -gt 0 -and $script:Sim.Boots -ge $script:Sim.OnlineAfterBoot) }
 function Test-WduInstallerBusy { if ($script:Sim.UnexpectedThrows) { throw 'Simulated unexpected engine error' }; if ($script:Sim.Busy -gt 0) { $script:Sim.Busy--; return $true }; $false }
 function Test-WduRebootPending { $script:Sim.RebootPending }
+# Engine 2.3.0: the other servicing indicators (the real installer object and the MSI mutex are never used).
+function Test-WduRebootRequiredBeforeInstall { if ($script:Sim.RebootFirst -gt 0) { $script:Sim.RebootFirst--; $script:Sim.RebootPending = $true; return $true }; $false }
+function Test-WduMsiInstallActive { if ($script:Sim.MsiBusy -gt 0) { $script:Sim.MsiBusy--; return $true }; $false }
 function Write-WduEvent { param([int] $EventId, [string] $Message, [string] $EntryType = 'Information') $script:Sim.Events += $EventId }
 function Unregister-WduTask { param([hashtable] $Config) $script:Sim.TaskRemoved = $true }
 function Reset-WduComponents { $script:Sim.Resets++ }
@@ -133,6 +136,8 @@ function Invoke-WduInstall {
     }
     foreach ($u in $Updates) {
         $u.InstallCalls++
+        # Engine 2.3.0: Windows refuses with 0x80240016 WU_E_INSTALL_NOT_ALLOWED while servicing is busy.
+        if ($script:Sim.BusyInstall -gt 0) { $script:Sim.BusyInstall--; $out.Results[$u.Id] = @{ Result = 'Failed'; HResult = -2145124330 }; continue }
         switch ($u.Behavior) {
             'ok'        { $u.Installed = $true; $out.Results[$u.Id] = @{ Result = 'Succeeded'; HResult = 0 } }
             'download-fail-once' { $u.Installed = $true; $out.Results[$u.Id] = @{ Result = 'Succeeded'; HResult = 0 } }
@@ -142,7 +147,10 @@ function Invoke-WduInstall {
             'not-applicable' { $out.Results[$u.Id] = @{ Result = 'Failed'; HResult = -2145124329 } }
             'ok-reboot' { $u.Installed = $true; $out.RebootRequired = $true; $script:Sim.RebootPending = $true; $out.Results[$u.Id] = @{ Result = 'Succeeded'; HResult = 0 } }
             'reoffer'   { $out.Results[$u.Id] = @{ Result = 'Succeeded'; HResult = 0 } }
-            'fail'      { $out.Results[$u.Id] = @{ Result = 'Failed'; HResult = -2145124330 } }
+            # 0x800F0922 CBS_E_INSTALLERS_FAILED: the update's installer fails (not a data-store error).
+            'fail'      { $out.Results[$u.Id] = @{ Result = 'Failed'; HResult = -2146498270 } }
+            # Engine 2.3.0: 0x80240016 WU_E_INSTALL_NOT_ALLOWED on every call (servicing never idle for it).
+            'fail-busy' { $out.Results[$u.Id] = @{ Result = 'Failed'; HResult = -2145124330 } }
             # 0x80246007 WU_E_DM_NOTDOWNLOADED: a download-cache problem, the kind a component reset repairs.
             'fail-store' { if ($script:Sim.Resets -gt 0) { $u.Installed = $true; $out.Results[$u.Id] = @{ Result = 'Succeeded'; HResult = 0 } } else { $out.Results[$u.Id] = @{ Result = 'Failed'; HResult = -2145099769 } } }
             # Installing it makes another update unnecessary (superseded): Windows stops offering that one.
@@ -243,12 +251,13 @@ $tests['download-cache failures trigger one component reset and one extra attemp
 }
 
 $tests['engine 2.0.0: failures that a reset cannot repair never reset Windows Update components'] = {
-    Reset-Sim @((New-SimUpdate KB3000001 'fail'))
+    Reset-Sim @((New-SimUpdate KB3000001 'fail-busy'))
     $c = New-TestConfig
     $o = Invoke-Boots $c
     Assert-Equal $script:Sim.Resets 0 'no reset for WU_E_INSTALL_NOT_ALLOWED'
     Assert-Equal $o[-1] 'Finished:CompletedWithFailures' 'final outcome'
-    Assert-Equal $script:Sim.Updates[0].InstallCalls 2 'two attempts, no extra one'
+    # Engine 2.3.0: ServicingBusy refusals use one attempt together; three more are retried uncounted.
+    Assert-Equal $script:Sim.Updates[0].InstallCalls 5 'two attempts, plus three servicing-busy retries that are not counted'
     $r = Get-Result $c
     Assert-Equal "$($r.failed[0].lastHResult) $($r.failed[0].category)" '0x80240016 ServicingBusy' 'HResult and category recorded'
     Assert-Equal $r.failedByCategory.ServicingBusy 1 'counted by category'
@@ -464,6 +473,58 @@ $tests['waits while the Windows Update installer is busy'] = {
     $c = New-TestConfig
     Assert-Equal (Invoke-WduMain $c) 'Finished:Succeeded' 'outcome'
     Assert-Equal $script:Sim.Busy 0 'busy checks consumed'
+}
+
+$tests['engine 2.3.0: waits while servicing is busy (Windows Update installer, then an MSI) before installing, then installs'] = {
+    Reset-Sim @((New-SimUpdate KB7200001 'ok'))
+    $script:Sim.MsiBusy = 4
+    $c = New-TestConfig
+    $t0 = $script:Sim.Now
+    Assert-Equal (Invoke-WduMain $c) 'Finished:Succeeded' 'outcome'
+    Assert-Equal $script:Sim.MsiBusy 0 'every busy check consumed'
+    Assert-Equal $script:Sim.Updates[0].InstallCalls 1 'installed once, after servicing became idle (never refused)'
+    Assert-True (($script:Sim.Now - $t0).TotalSeconds -ge 120) 'waited (30 s polls)'
+    $r = Get-Result $c
+    Assert-Equal "$($r.servicingWaits.waits) $($r.servicingWaits.waitedSeconds)" '1 120' 'servicing wait recorded'
+    Assert-True ([string] $r.servicingWaits.lastReason -like '*MSI*') 'reason recorded'
+    Assert-Equal $r.engineVersion '2.3.0' 'engine version'
+}
+
+$tests['engine 2.3.0: servicing still busy after servicingWaitMinutes: not final, no attempt used, installed at the next start'] = {
+    Reset-Sim @((New-SimUpdate KB7200002 'ok'))
+    $script:Sim.MsiBusy = 1000
+    $c = New-TestConfig @{ servicingWaitMinutes = 2 }
+    Assert-Equal (Invoke-WduMain $c) 'WaitingForInstaller' 'not final while servicing is busy'
+    Assert-Equal $script:Sim.Updates[0].InstallCalls 0 'no installation was attempted'
+    $st = Get-Content -LiteralPath (Join-Path $c.dataRoot 'Updates\state.json') -Raw | ConvertFrom-Json
+    Assert-Equal ([int] $st.attempts.'id-KB7200002'.count) 0 'the attempt went back'
+    $script:Sim.MsiBusy = 0
+    Assert-Equal (Invoke-WduMain $c) 'Finished:Succeeded' 'installed at the next start'
+    Assert-Equal $script:Sim.Updates[0].InstallCalls 1 'one installation'
+}
+
+$tests['engine 2.3.0: 0x80240016 while servicing is busy is retried without counting as a failure'] = {
+    Reset-Sim @((New-SimUpdate KB7200003 'ok'))
+    $script:Sim.BusyInstall = 2
+    $c = New-TestConfig
+    $o = Invoke-Boots $c
+    Assert-Equal $o[-1] 'Finished:Succeeded' 'installed in the end'
+    Assert-Equal $script:Sim.Updates[0].InstallCalls 3 'two refusals, then installed'
+    $r = Get-Result $c
+    Assert-Equal @($r.failed).Count 0 'not a failure'
+    Assert-Equal @($r.installed).Count 1 'installed'
+}
+
+$tests['engine 2.3.0: RebootRequiredBeforeInstallation goes through the restart path, then installs'] = {
+    Reset-Sim @((New-SimUpdate KB7200004 'ok'))
+    $script:Sim.RebootFirst = 1
+    $c = New-TestConfig
+    $o = Invoke-Boots $c
+    Assert-True ($o -contains 'Rebooting') "restarted first ($($o -join ','))"
+    Assert-Equal $o[-1] 'Finished:Succeeded' 'installed after the restart'
+    Assert-Equal $script:Sim.Updates[0].InstallCalls 1 'no installation before the restart'
+    $r = Get-Result $c
+    Assert-True (@($r.restarts | Where-Object { $_.reason -like '*restart before it can install*' }).Count -ge 1) 'restart reason recorded'
 }
 
 $tests['finished run does nothing on later starts'] = {
@@ -885,7 +946,7 @@ $tests['engine 2.1.0 standard mode: every category installed (previews and optio
     $r = Get-Result $c
     Assert-Equal (@($r.installed | ForEach-Object { $_.kbs[0] } | Sort-Object) -join ',') 'DRV0001,DRV0002,KB2267602,KB5990001,KB5990002,KB5990003,KB5990004,KB5990005,KB890830' 'everything but the firmware'
     Assert-True (@($r.skipped | Where-Object { $_.kbs[0] -eq 'DRV0003' -and $_.reason -eq 'firmware (never installed automatically)' -and $_.class -eq 'firmware' }).Count -eq 1) 'firmware excluded and reported'
-    Assert-Equal "$($r.policy.previewUpdates) $($r.engineVersion)" 'True 2.2.0' 'policy and version recorded'
+    Assert-Equal "$($r.policy.previewUpdates) $($r.engineVersion)" 'True 2.3.0' 'policy and version recorded'
     Assert-Equal (@($r.installed | Where-Object { $_.preview } | ForEach-Object { $_.class } | Sort-Object) -join ',') 'dotnetPreview,windowsPreview' 'previews marked in the installed list'
     Assert-Equal $r.updateState 'UpToDateUnderPolicy' 'the firmware stays offered: up to date under the selected policy'
     Assert-Equal "$($r.summary.installed) $($r.summary.excluded) $($r.summary.previewsExcluded) $($r.summary.remaining)" '9 1 0 0' 'summary counts'

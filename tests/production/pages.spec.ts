@@ -139,7 +139,7 @@ test('Quick Deployment end to end under the production policy: live counts, Fina
   }
   // Windows Update engine 2.1.0 (with the 2.0.0 fix for 0x80131508), Retry Windows Update and the health audit ship in the package.
   const wuEngine = new TextDecoder().decode(entries.find((e) => e.path === 'WindowsDeployment/scripts/windows-update/WindowsUpdateEngine.ps1')!.data);
-  expect(wuEngine).toContain("$script:EngineVersion = '2.2.0'");
+  expect(wuEngine).toContain("$script:EngineVersion = '2.3.0'");
   expect(wuEngine).toContain('return , $coll');
   expect(paths).toContain('WindowsDeployment/scripts/windows-update/Invoke-WindowsUpdateRetry.ps1');
   expect(paths).toContain('WindowsDeployment/scripts/health/DeploymentHealth.ps1');

@@ -101,6 +101,17 @@
     the groups add up. It is the WDB search through the Windows Update Agent, not the list Settings
     shows. status.json names its counters (discovered, attempted, installedDrivers,
     installedOptional, installedPreviews) and when the current phase began (phaseSinceUtc).
+
+    Engine 2.3.0 (servicing coordination): before every installation call the engine checks, with
+    supported interfaces only, whether Windows can install now: IUpdateInstaller.IsBusy (another
+    Windows Update installation, for example Windows' own automatic updates), a Windows Installer
+    (MSI) installation in progress (the Global\_MSIExecute mutex) and
+    IUpdateInstaller.RebootRequiredBeforeInstallation. While servicing is busy it waits (bounded by
+    servicingWaitMinutes, status WaitingForInstaller with the reason) instead of starting an
+    installation Windows would refuse with 0x80240016 WU_E_INSTALL_NOT_ALLOWED; updates not tried
+    keep their attempt. When Windows needs a restart first, the ordinary restart path runs. A
+    ServicingBusy failure that still happens uses at most one attempt of the update in total (later
+    ones, up to servicingBusyRetries, are retried after the wait without counting).
 #>
 [CmdletBinding()]
 param(
@@ -112,7 +123,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '2.2.0'
+$script:EngineVersion = '2.3.0'
 # Engine 2.2.0: the phase the status shows and when it began (Set-WduStatus).
 $script:WduPhase = ''
 $script:WduPhaseSince = ''
@@ -369,6 +380,10 @@ $script:ConfigDefaults = @{
     rebootWarningSeconds = 60
     initialDelaySeconds  = 60
     lockWaitMinutes      = 60
+    # Engine 2.3.0: how long to wait for busy servicing before an installation call, and how many
+    # further ServicingBusy failures of one update are retried without using an attempt.
+    servicingWaitMinutes = 30
+    servicingBusyRetries = 3
     excludedKbs          = @()
     # Engine 2.0.0
     readinessSearchAttempts     = 4     # searches that may fail while the agent initialises
@@ -880,6 +895,17 @@ function Test-WduInstallerBusy {
     try { return [bool] (New-Object -ComObject 'Microsoft.Update.Installer').IsBusy } catch { return $false }
 }
 
+<# Engine 2.3.0: IUpdateInstaller.RebootRequiredBeforeInstallation (Windows must restart before it installs more). #>
+function Test-WduRebootRequiredBeforeInstall {
+    try { return [bool] (New-Object -ComObject 'Microsoft.Update.Installer').RebootRequiredBeforeInstallation } catch { return $false }
+}
+
+<# Engine 2.3.0: a Windows Installer (MSI) installation is running (the documented Global\_MSIExecute mutex exists). #>
+function Test-WduMsiInstallActive {
+    $m = $null
+    try { $m = [System.Threading.Mutex]::OpenExisting('Global\_MSIExecute'); return $true } catch { return $false } finally { if ($m) { $m.Dispose() } }
+}
+
 function Test-WduNetwork {
     # Managed (WSUS) clients only need their update server; everyone else needs the Internet.
     $wsus = $null
@@ -1179,6 +1205,17 @@ function Register-WduFailure {
     # Engine 2.0.0: one category per failure (Get-WduCategory).
     $A.lastCategory = Get-WduCategory $hex $Step $A.lastErrorSource $(if ($Raw -is [hashtable]) { $Raw['ExceptionInfo'] } else { $null }) $Result
     if ($A.lastCategory -eq 'TechnicianRequired' -and -not $A['interaction'] -and $hex -eq '0x80240020') { $A.interaction = $true }
+    # Engine 2.3.0: Windows refused because servicing was busy (0x80240016). All such refusals of one
+    # update use at most one attempt together; later ones (up to servicingBusyRetries) are retried
+    # after the servicing wait without counting.
+    $busyNote = ''
+    if ($A.lastCategory -eq 'ServicingBusy' -and -not $A['interaction']) {
+        $A.servicingBusy = [int] $A['servicingBusy'] + 1
+        if ([int] $A.servicingBusy -gt 1 -and [int] $A.servicingBusy -le (1 + [int] $Config.servicingBusyRetries)) {
+            $A.count = [Math]::Max(0, [int] $A.count - 1)
+            $busyNote = ' Windows servicing was busy, so this attempt is not counted again; it is retried once servicing is idle.'
+        }
+    }
     $max = [int] $Config.maxAttemptsPerUpdate
     $what = $(if ($Step -eq 'download') { 'download' } else { 'install' })
     $why = $(if ($hex) { Get-WduHResultText $hex } else { $Result })
@@ -1201,9 +1238,9 @@ function Register-WduFailure {
         $A.gaveUp = $true
         $msg = "Unable to $what ${label}: $why. Attempt $($A.count) of $max; given up. Other operations continue."
     } else {
-        $delay = [int] $Config.retryDelaySeconds * [int] $A.count
+        $delay = [int] $Config.retryDelaySeconds * [Math]::Max(1, [int] $A.count)
         $A.nextAttemptUtc = (Get-WduNow).AddSeconds($delay).ToString('o')
-        $msg = "Unable to $what ${label}: $why. Attempt $($A.count) of $max; retrying in $delay s. Other operations will continue where possible."
+        $msg = "Unable to $what ${label}: $why. Attempt $($A.count) of $max; retrying in $delay s.$busyNote Other operations will continue where possible."
     }
     $script:Activity.lastError = $msg
     $script:Activity.lastErrorUtc = $A.lastErrorUtc
@@ -1250,6 +1287,8 @@ function Complete-Wdu {
     $result.readiness = $State.readiness
     $result.passes = @($State.passes)
     $result.restarts = @($State.restarts)
+    # Engine 2.3.0: how often and how long the engine waited for busy servicing before installing.
+    $result.servicingWaits = $(if ($State['servicing'] -is [System.Collections.IDictionary]) { [ordered]@{ waits = [int] $State.servicing['waits']; waitedSeconds = [int] $State.servicing['waitedSeconds']; lastReason = [string] $State.servicing['lastReason'] } } else { [ordered]@{ waits = 0; waitedSeconds = 0; lastReason = '' } })
     $result.engineExceptions = @($State.engineExceptions | ForEach-Object { $e = [ordered]@{}; foreach ($k in $_.Keys) { if ($k -ne 'stack') { $e[$k] = $_[$k] } }; $e })
     $result.counts.engineExceptions = @($State.engineExceptions).Count
     $byCategory = [ordered]@{}
@@ -1290,6 +1329,47 @@ function Complete-Wdu {
     Set-WduStatus $Status $Reason $State
     Unregister-WduTask $Config
     return "Finished:$Status"
+}
+
+<#
+    Engine 2.3.0: what would make Windows refuse an installation right now (supported interfaces
+    only): Reboot (RebootRequiredBeforeInstallation), Busy (with the reason) or Idle.
+#>
+function Get-WduServicingState {
+    if (Test-WduRebootRequiredBeforeInstall) { return @{ State = 'Reboot'; Reason = 'Windows needs a restart before it can install more updates (RebootRequiredBeforeInstallation)' } }
+    if (Test-WduInstallerBusy) { return @{ State = 'Busy'; Reason = 'Windows Update is already installing (for example its own automatic updates)' } }
+    if (Test-WduMsiInstallActive) { return @{ State = 'Busy'; Reason = 'a Windows Installer (MSI) installation is running' } }
+    return @{ State = 'Idle'; Reason = '' }
+}
+
+<#
+    Engine 2.3.0: waits (bounded by servicingWaitMinutes, polling every 30 s) until Windows can
+    install. Returns Idle, Reboot or Busy (still busy when the wait ended). The wait is recorded in
+    state.servicing (count, seconds, last reason) and shown as WaitingForInstaller.
+#>
+function Wait-WduServicingIdle {
+    param([hashtable] $Config, [hashtable] $State, [string] $What)
+    $limit = [Math]::Max(1, [int] $Config.servicingWaitMinutes) * 60
+    $waited = 0
+    if ($State['servicing'] -isnot [hashtable]) { $State.servicing = @{ waits = 0; waitedSeconds = 0; lastReason = ''; lastUtc = $null } }
+    while ($true) {
+        $s = Get-WduServicingState
+        if ($s.State -eq 'Idle') {
+            if ($waited -gt 0) { Write-WduLog "  Windows servicing is idle after $waited s; $What." }
+            return 'Idle'
+        }
+        if ($s.State -eq 'Reboot') { Write-WduLog "  $($s.Reason); not installing now." 'WARN'; return 'Reboot' }
+        if ($waited -eq 0) {
+            $State.servicing.waits = [int] $State.servicing['waits'] + 1
+            $State.servicing.lastReason = $s.Reason; $State.servicing.lastUtc = (Get-WduNow).ToString('o')
+            Write-WduLog "  Waiting before installing: $($s.Reason) (at most $([int] ($limit / 60)) min)."
+        }
+        if ($waited -ge $limit) { Write-WduLog "  Windows servicing is still busy after $([int] ($limit / 60)) min ($($s.Reason)); installing later." 'WARN'; return 'Busy' }
+        Set-WduStatus 'WaitingForInstaller' "Waiting before $What`: $($s.Reason). Installing now would be refused (0x80240016)." $State
+        Wait-Wdu 30
+        $waited += 30
+        $State.servicing.waitedSeconds = [int] $State.servicing['waitedSeconds'] + 30
+    }
 }
 
 function Request-WduReboot {
@@ -1875,10 +1955,29 @@ function Invoke-WduRun {
             }
             $isolated = $false
             $recount = @{}   # isolated updates whose attempt is counted again only when actually tried
+            $tried = @{}     # engine 2.3.0: updates an installation call was made for
+            $servicing = 'Idle'
             for ($q = 0; $q -lt $queue.Count -and -not $stopForEngine; $q++) {
                 $batch = @($queue[$q])
+                # Engine 2.3.0: never start an installation Windows would refuse (0x80240016).
+                $servicing = Wait-WduServicingIdle $Config $State "installing $(@($batch).Count) update(s)"
+                if ($servicing -ne 'Idle') {
+                    # Not tried in this pass: the attempts counted for them go back.
+                    for ($r2 = $q; $r2 -lt $queue.Count; $r2++) {
+                        foreach ($u in @($queue[$r2])) {
+                            if ($tried.ContainsKey($u.Id)) { continue }
+                            $tried[$u.Id] = $true
+                            if ($recount.ContainsKey($u.Id)) { $recount.Remove($u.Id); continue }
+                            $a = $State.attempts[$u.Id]
+                            $a.count = [Math]::Max(0, [int] $a.count - 1); $a.nextAttemptUtc = $null
+                        }
+                    }
+                    Save-WduState $State $Paths
+                    break
+                }
                 foreach ($u in $batch) {
                     if ($recount.ContainsKey($u.Id)) { $recount.Remove($u.Id); $State.attempts[$u.Id].count = [int] $State.attempts[$u.Id].count + 1; $State.attempts[$u.Id].nextAttemptUtc = $null }
+                    $tried[$u.Id] = $true
                 }
                 $labels = @($batch | ForEach-Object { Get-WduLabel $_ })
                 $script:Activity.current = ($labels -join '; ')
@@ -1933,6 +2032,13 @@ function Invoke-WduRun {
         }
         Save-WduState $State $Paths
         if ($stopForEngine) { return Stop-WduForEngineException $Config $Paths $State $plan }
+        # Engine 2.3.0: Windows needs a restart before installing more (the ordinary restart path), or
+        # servicing stayed busy for servicingWaitMinutes (not final; tried again at the next start).
+        if ($servicing -eq 'Reboot') { return Request-WduReboot $Config $Paths $State 'Windows needs a restart before it can install more updates' $plan }
+        if ($servicing -eq 'Busy') {
+            Set-WduStatus 'WaitingForInstaller' "Windows servicing stayed busy for $($Config.servicingWaitMinutes) min ($($State.servicing['lastReason'])); installing at the next start." $State
+            return 'WaitingForInstaller'
+        }
 
         # An update about to be given up gets one more chance after a component reset, but only when
         # its failures point at what a reset repairs (Test-WduResetWarranted).
