@@ -468,11 +468,14 @@ function Get-WduPaths {
     $root = Join-Path $Config.dataRoot $folder
     $stateDir = Join-Path $Config.dataRoot 'state'
     # Engine 2.4.0: the ready marker belongs to the deployment's own run (Retry Windows Update has none).
+    # Lead integration: the shared files always live in <dataRoot>\state (only their names come from the
+    # configuration), so a run with another data folder (a test, a copy) never writes anywhere else.
     $ready = $(if ($Config.ContainsKey('readyMarker') -and $Config.readyMarker) { [string] $Config.readyMarker } else { '' })
     if ($ready -eq 'none') { $ready = '' }
-    elseif (-not $ready -and $folder -eq 'Updates') { $ready = Join-Path $stateDir 'windows-update.ready.json' }
-    $finalize = $(if ($Config.ContainsKey('finalizeSignal') -and $Config.finalizeSignal) { [string] $Config.finalizeSignal } else { Join-Path $stateDir 'finalize-requested.json' })
-    $requests = $(if ($Config.ContainsKey('restartRequests') -and $Config.restartRequests) { [string] $Config.restartRequests } else { Join-Path $stateDir 'restart-requests' })
+    elseif ($ready) { $ready = Join-Path $stateDir (Split-Path -Leaf $ready) }
+    elseif ($folder -eq 'Updates') { $ready = Join-Path $stateDir 'windows-update.ready.json' }
+    $finalize = Join-Path $stateDir $(if ($Config.ContainsKey('finalizeSignal') -and $Config.finalizeSignal) { Split-Path -Leaf ([string] $Config.finalizeSignal) } else { 'finalize-requested.json' })
+    $requests = Join-Path $stateDir $(if ($Config.ContainsKey('restartRequests') -and $Config.restartRequests) { Split-Path -Leaf ([string] $Config.restartRequests) } else { 'restart-requests' })
     @{
         Root     = $root
         Logs     = Join-Path $root 'logs'

@@ -156,11 +156,12 @@ describe('engine 1.11.0 configuration', () => {
     const c = applicationsConfig(p);
     expect(c.engineVersion).toBe('1.11.0');
     expect(c.coordination.windowsUpdate.readyMarker).toBe('C:\\ProgramData\\WindowsDeploymentBuilder\\state\\windows-update.ready.json');
-    expect([c.restartOwner, c.restartRequestsDir]).toEqual(['orchestrator', 'C:\\ProgramData\\WindowsDeploymentBuilder\\state\\restart-requests']);
+    expect(c.restartOwner).toBe('orchestrator');
+    expect(c).not.toHaveProperty('restartRequestsDir'); // derived from the data folder by the engine
     expect(c.packages.map((x) => [x.iconId, x.tier])).toEqual([['vcredist-x64', 0], ['chrome', 1], ['steam', 5]]);
     const sec = applicationsConfig(profile((x) => (x.applications.selection = add('avira'))), undefined, 'security');
     expect(sec.packages.map((x) => x.tier)).toEqual(['security']);
-    expect(sec.restartRequestsDir).toBe(c.restartRequestsDir); // the security run requests restarts in the same folder
+    expect(sec.restartOwner).toBe('orchestrator');
     expect(planPreview(p)).toMatch(/tier 1: Everyday Essentials/);
   });
 });

@@ -178,9 +178,12 @@ export interface ApplicationsConfig {
     drivers?: { enabled: boolean; stateFile: string; resultFile: string; taskPath: string; taskName: string };
   };
   restartPolicy: Profile['applications']['restartPolicy'];
-  /** Engine 1.11.0: 'orchestrator' = the engine requests restarts (restartRequestsDir) instead of restarting. */
+  /**
+   * Engine 1.11.0: 'orchestrator' = the engine requests restarts instead of restarting. The request
+   * goes to <dataRoot>\state\restart-requests of the run itself (the security run: Security\state\...),
+   * derived by the engine from its data folder, never from an absolute path in this file.
+   */
   restartOwner: typeof APP_RESTART_OWNER;
-  restartRequestsDir: string;
   registerAppInstaller: boolean;
   onlineRepair: boolean;
   minimumWinGetVersion: string;
@@ -278,7 +281,6 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
         },
     restartPolicy: a.restartPolicy,
     restartOwner: APP_RESTART_OWNER,
-    restartRequestsDir: RESTART_REQUESTS_DIR,
     registerAppInstaller: a.registerAppInstaller,
     onlineRepair: a.onlineRepair,
     minimumWinGetVersion: '1.6.0',

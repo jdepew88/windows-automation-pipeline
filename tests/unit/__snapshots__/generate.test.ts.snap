@@ -1228,11 +1228,14 @@ function Get-WduPaths {
     $root = Join-Path $Config.dataRoot $folder
     $stateDir = Join-Path $Config.dataRoot 'state'
     # Engine 2.4.0: the ready marker belongs to the deployment's own run (Retry Windows Update has none).
+    # Lead integration: the shared files always live in &lt;dataRoot&gt;\\state (only their names come from the
+    # configuration), so a run with another data folder (a test, a copy) never writes anywhere else.
     $ready = $(if ($Config.ContainsKey('readyMarker') -and $Config.readyMarker) { [string] $Config.readyMarker } else { '' })
     if ($ready -eq 'none') { $ready = '' }
-    elseif (-not $ready -and $folder -eq 'Updates') { $ready = Join-Path $stateDir 'windows-update.ready.json' }
-    $finalize = $(if ($Config.ContainsKey('finalizeSignal') -and $Config.finalizeSignal) { [string] $Config.finalizeSignal } else { Join-Path $stateDir 'finalize-requested.json' })
-    $requests = $(if ($Config.ContainsKey('restartRequests') -and $Config.restartRequests) { [string] $Config.restartRequests } else { Join-Path $stateDir 'restart-requests' })
+    elseif ($ready) { $ready = Join-Path $stateDir (Split-Path -Leaf $ready) }
+    elseif ($folder -eq 'Updates') { $ready = Join-Path $stateDir 'windows-update.ready.json' }
+    $finalize = Join-Path $stateDir $(if ($Config.ContainsKey('finalizeSignal') -and $Config.finalizeSignal) { Split-Path -Leaf ([string] $Config.finalizeSignal) } else { 'finalize-requested.json' })
+    $requests = Join-Path $stateDir $(if ($Config.ContainsKey('restartRequests') -and $Config.restartRequests) { Split-Path -Leaf ([string] $Config.restartRequests) } else { 'restart-requests' })
     @{
         Root     = $root
         Logs     = Join-Path $root 'logs'
@@ -10242,7 +10245,6 @@ exit 1
   },
   "restartPolicy": "whenRequired",
   "restartOwner": "orchestrator",
-  "restartRequestsDir": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder\\\\state\\\\restart-requests",
   "registerAppInstaller": true,
   "onlineRepair": false,
   "minimumWinGetVersion": "1.6.0",
@@ -23516,7 +23518,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "6130B2BC1F54BA58",
+  "packageId": "59B28C55978C89DF",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -24232,9 +24234,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/windows-update/WindowsUpdateEngine.ps1",
       "role": "engine",
-      "size": 197246,
-      "sha256": "22443A5A5B46887F6CCB0AFC58F1C541B5FF17BD1437AFE0D413E4E4BDCFCD2B",
-      "textSha256": "A98249589C3828D25192291E7080EB1108A17398BD9076539891A128AC63AE46",
+      "size": 197555,
+      "sha256": "08C530EB76A5EC7DD714A6016ADD554225CAAE64A1385A4FF3A9F117BD7732F1",
+      "textSha256": "23D8E301C95484BAE3272347D79344F05F89D9F96622E071327550621D756D6D",
       "embedded": "WindowsUpdate\\\\WindowsUpdateEngine.ps1"
     },
     {
@@ -24312,9 +24314,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/applications-config.json",
       "role": "configuration",
-      "size": 6237,
-      "sha256": "0E3ACF7417C404FEB9A9D216CD014B5AC6A2D21F405A03BFDA31E2ACC5D59624",
-      "textSha256": "C74B85562C8BC0A37AB4FAF2471CEF65A8DA906EC36A9D93F99AA210623F6F2C",
+      "size": 6142,
+      "sha256": "92456EAA0BAEFC3694DC63DDBC6E34217F74C132CC4E3A6603A7683CCD95E20E",
+      "textSha256": "484571F800B93A9222CE92680646C7562F37525EAD4C8D682980B54EB3D15F1F",
       "embedded": "Applications\\\\applications-config.json"
     },
     {
@@ -25722,11 +25724,14 @@ function Get-WduPaths {
     $root = Join-Path $Config.dataRoot $folder
     $stateDir = Join-Path $Config.dataRoot 'state'
     # Engine 2.4.0: the ready marker belongs to the deployment's own run (Retry Windows Update has none).
+    # Lead integration: the shared files always live in &lt;dataRoot&gt;\\state (only their names come from the
+    # configuration), so a run with another data folder (a test, a copy) never writes anywhere else.
     $ready = $(if ($Config.ContainsKey('readyMarker') -and $Config.readyMarker) { [string] $Config.readyMarker } else { '' })
     if ($ready -eq 'none') { $ready = '' }
-    elseif (-not $ready -and $folder -eq 'Updates') { $ready = Join-Path $stateDir 'windows-update.ready.json' }
-    $finalize = $(if ($Config.ContainsKey('finalizeSignal') -and $Config.finalizeSignal) { [string] $Config.finalizeSignal } else { Join-Path $stateDir 'finalize-requested.json' })
-    $requests = $(if ($Config.ContainsKey('restartRequests') -and $Config.restartRequests) { [string] $Config.restartRequests } else { Join-Path $stateDir 'restart-requests' })
+    elseif ($ready) { $ready = Join-Path $stateDir (Split-Path -Leaf $ready) }
+    elseif ($folder -eq 'Updates') { $ready = Join-Path $stateDir 'windows-update.ready.json' }
+    $finalize = Join-Path $stateDir $(if ($Config.ContainsKey('finalizeSignal') -and $Config.finalizeSignal) { Split-Path -Leaf ([string] $Config.finalizeSignal) } else { 'finalize-requested.json' })
+    $requests = Join-Path $stateDir $(if ($Config.ContainsKey('restartRequests') -and $Config.restartRequests) { Split-Path -Leaf ([string] $Config.restartRequests) } else { 'restart-requests' })
     @{
         Root     = $root
         Logs     = Join-Path $root 'logs'
@@ -34736,7 +34741,6 @@ exit 1
   },
   "restartPolicy": "whenRequired",
   "restartOwner": "orchestrator",
-  "restartRequestsDir": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder\\\\state\\\\restart-requests",
   "registerAppInstaller": true,
   "onlineRepair": false,
   "minimumWinGetVersion": "1.6.0",
@@ -48011,7 +48015,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "84BB29E8287E2C4F",
+  "packageId": "9E1FE5469EB0B5F8",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -48728,9 +48732,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/windows-update/WindowsUpdateEngine.ps1",
       "role": "engine",
-      "size": 197246,
-      "sha256": "22443A5A5B46887F6CCB0AFC58F1C541B5FF17BD1437AFE0D413E4E4BDCFCD2B",
-      "textSha256": "A98249589C3828D25192291E7080EB1108A17398BD9076539891A128AC63AE46",
+      "size": 197555,
+      "sha256": "08C530EB76A5EC7DD714A6016ADD554225CAAE64A1385A4FF3A9F117BD7732F1",
+      "textSha256": "23D8E301C95484BAE3272347D79344F05F89D9F96622E071327550621D756D6D",
       "embedded": "WindowsUpdate\\\\WindowsUpdateEngine.ps1"
     },
     {
@@ -48808,9 +48812,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/applications-config.json",
       "role": "configuration",
-      "size": 6237,
-      "sha256": "0E3ACF7417C404FEB9A9D216CD014B5AC6A2D21F405A03BFDA31E2ACC5D59624",
-      "textSha256": "C74B85562C8BC0A37AB4FAF2471CEF65A8DA906EC36A9D93F99AA210623F6F2C",
+      "size": 6142,
+      "sha256": "92456EAA0BAEFC3694DC63DDBC6E34217F74C132CC4E3A6603A7683CCD95E20E",
+      "textSha256": "484571F800B93A9222CE92680646C7562F37525EAD4C8D682980B54EB3D15F1F",
       "embedded": "Applications\\\\applications-config.json"
     },
     {
