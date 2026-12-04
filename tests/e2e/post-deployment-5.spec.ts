@@ -76,3 +76,14 @@ test('Advanced: SumatraPDF is a WDB recommendation, Acrobat carries its caveat; 
   await expect(per.getByTestId('peripheral-search-link')).toHaveAttribute('href', 'https://duckduckgo.com/?q=Brother%20HL-L2350DW%20printer%20official%20Windows%2011%20driver%20support');
   await expect(per.getByTestId('peripheral-search-link')).toHaveAttribute('rel', 'noopener noreferrer');
 });
+
+test('Quick Deployment: the driver policy is the same setting as Advanced (resolve missing drivers by default)', async ({ page }) => {
+  await page.goto('/');
+  await wiz(page).locator('[data-testid="wiz-windows"] summary').click();
+  const sel = wiz(page).getByTestId('wiz-driver-policy');
+  await expect(sel).toHaveValue('resolveMissing');
+  await sel.selectOption('include');
+  await page.locator('.mode-switch [data-mode="advanced"]').click();
+  await adv(page, 'section-windowsUpdate');
+  await expect(page.locator('[data-path="windowsUpdate.drivers"] input[value="include"]')).toBeChecked();
+});

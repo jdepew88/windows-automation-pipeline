@@ -30,6 +30,7 @@ import {
   isTypeSelected,
   locationAllowed,
   reviewSummary,
+  driverPolicyText,
   setComputerNameInput,
   setCustomerType,
   setLocationAllowed,
@@ -229,6 +230,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
       );
     };
     const customRid = uid('wr');
+    const driversSel = uid('wdp');
     // Schema 15: the system drive label, first in the Windows settings (the same setting as Advanced > Setup).
     const labelSel = uid('wdl');
     const labelTxt = uid('wdt');
@@ -328,6 +330,26 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ),
           ),
         ),
+        // Schema 16: the driver policy of the deployment's Windows Update passes (the same setting as
+        // Advanced > Windows Update automation > Drivers).
+        p.windowsUpdate.enabled
+          ? h(
+              'div',
+              { class: 'f-field span-2', 'data-testid': 'wiz-drivers' },
+              h('label', { for: driversSel, class: 'f-label' }, 'Drivers during the deployment'),
+              h(
+                'select',
+                { id: driversSel, 'data-testid': 'wiz-driver-policy', 'data-path': 'windowsUpdate.drivers', onchange: (e: Event) => mutate((q) => (q.windowsUpdate.drivers = (e.target as HTMLSelectElement).value as Profile['windowsUpdate']['drivers'])) },
+                ([
+                  ['resolveMissing', 'Resolve missing and necessary drivers (recommended)'],
+                  ['include', 'All applicable Windows Update drivers'],
+                  ['exclude', 'Windows native behavior only'],
+                  ['followPolicy', 'Follow the Windows Update driver policy'],
+                ] as const).map(([v, l]) => h('option', { value: v, selected: p.windowsUpdate.drivers === v }, l)),
+              ),
+              h('p', { class: 'desc' }, driverPolicyText(p), '. Graphics, network, chipset, storage and audio drivers come first; the health report lists any device still missing a driver.'),
+            )
+          : null,
         h(
           'div',
           { class: 'f-field span-2' },
