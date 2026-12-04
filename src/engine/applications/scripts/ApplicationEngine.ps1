@@ -1849,7 +1849,7 @@ function Test-WdaRestartedSinceInstall {
     # installBoot: the boot the installer that asked for a restart ran in (engine 1.6.0). A state
     # from an earlier engine has none: then only "Windows reports no pending restart" counts.
     $ib = [string] $Entry['installBoot']
-    if ($ib -and $ib -ne 'unknown') { $now = Get-WdbBootTime; return ($now -ne 'unknown' -and $now -ne $ib) }
+    if ($ib -and $ib -ne 'unknown') { $now = Get-WdbBootTime; return ($now -ne 'unknown' -and -not (Test-WdaSameBoot $now $ib)) }
     return -not (Test-WdaRebootPending)
 }
 
@@ -3283,7 +3283,7 @@ function Resume-WdaEntries {
             Set-WdaPackage $e 'Pending' 'The previous attempt was interrupted; checking again.'
             if ($Paths) { Add-WdaAttempt $Paths $e @{ trigger = 'automatic'; attempt = [int] $e.totalAttempts; endUtc = (Get-WdaNow).ToString('o'); result = 'Interrupted'; class = 'Interrupted'; countsTowardLimit = $true; nextAction = 'reconcile with winget list'; message = 'The engine stopped during this attempt (crash, power loss or restart).' } }
             Write-WdaLog "  $($e.name): previous attempt was interrupted."  'WARN'
-        } elseif ($e.status -eq 'RequiresRestart' -and $e.restart -and $e.restartBoot -ne $boot) {
+        } elseif ($e.status -eq 'RequiresRestart' -and $e.restart -and -not (Test-WdaSameBoot ([string] $e.restartBoot) $boot)) {
             $e.interrupted = $true
             Set-WdaPackage $e 'Pending' 'Checking again after the restart.'
         }
@@ -3557,6 +3557,77 @@ function Get-WdaRestoration {
     }
 }
 
+# --- Engine 1.11.0: install-lock fairness ---------------------------------------------------------
+# An engine that waits for the install lock writes <dataRoot>\state\install-lock.waiting\<owner>.json
+# { owner, sinceUtc, bootTimeUtc }. Between two packages this engine lets a waiting engine of another
+# owner (this boot, waiting for less than 30 min) take the lock first: it pauses, checking every 2 s,
+# for at most 5 min. While it waits for the lock itself, it writes its own waiting file.
+$script:FairnessMaxSeconds = 300
+$script:FairnessPollSeconds = 2
+$script:FairnessStaleMinutes = 30
+
+function Get-WdaLockWaitingDir { param([hashtable] $Config) Join-Path (Join-Path $Config.dataRoot 'state') 'install-lock.waiting' }
+function Get-WdaLockOwner { param([hashtable] $Config) (Get-WdaRestartRequestPath $Config).Owner }
+
+<# Owners (other than this engine) waiting for the install lock now: this boot, for less than 30 minutes. #>
+function Get-WdaLockWaiters {
+    param([hashtable] $Config)
+    $dir = Get-WdaLockWaitingDir $Config
+    $out = @()
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return , $out }
+    $me = Get-WdaLockOwner $Config
+    $boot = Get-WdbBootTime
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+        $m = $null
+        try { $m = Read-WdaJson $f.FullName } catch { }
+        if ($m -isnot [System.Collections.IDictionary]) { continue }
+        $owner = $(if ($m['owner']) { [string] $m['owner'] } else { $f.BaseName })
+        if ($owner -eq $me -or $f.BaseName -eq $me) { continue }
+        if (-not (Test-WdaSameBoot ([string] $m['bootTimeUtc']) $boot)) { continue }
+        $since = $null
+        try { $since = ConvertTo-WdaDate ([string] $m['sinceUtc']) } catch { }
+        if (-not $since -or ((Get-WdaNow) - $since).TotalMinutes -ge $script:FairnessStaleMinutes) { continue }
+        $out += $owner
+    }
+    return , $out
+}
+
+function Set-WdaLockWaiting {
+    param([hashtable] $Config, [bool] $On)
+    $dir = Get-WdaLockWaitingDir $Config
+    $file = Join-Path $dir ((Get-WdaLockOwner $Config) + '.json')
+    try {
+        if ($On) {
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            Write-WdaJson $file ([ordered]@{ owner = (Get-WdaLockOwner $Config); sinceUtc = (Get-WdaNow).ToString('o'); bootTimeUtc = (Get-WdbBootTime) })
+        } elseif (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+    } catch { Write-WdaLog "Install-lock waiting file: $($_.Exception.Message)" 'WARN' }
+}
+
+<#
+    Takes the install lock for the next package: first lets a waiting engine of another owner go
+    (bounded), then tries the lock at once; if it is held, announces its own wait and waits up to
+    lockWaitMinutes. Returns the lock, or $null.
+#>
+function Enter-WdaInstallLockFair {
+    param([hashtable] $Config)
+    $from = Get-WdaNow
+    $waiters = Get-WdaLockWaiters $Config
+    if (@($waiters).Count) {
+        Write-WdaLog "  $(@($waiters) -join ', ') is waiting for the install lock; letting it go first (at most $($script:FairnessMaxSeconds / 60) min)."
+        while (@($waiters).Count -and ((Get-WdaNow) - $from).TotalSeconds -lt $script:FairnessMaxSeconds) {
+            Wait-Wda $script:FairnessPollSeconds
+            Invoke-WdaBackgroundWork
+            $waiters = Get-WdaLockWaiters $Config
+        }
+    }
+    $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' 0
+    if ($lock) { return $lock }
+    Set-WdaLockWaiting $Config $true
+    try { return (Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)) }
+    finally { Set-WdaLockWaiting $Config $false }
+}
+
 <# Engine 1.11.0: true when the orchestrator owns restarts (restartOwner = orchestrator); the engine then only requests them. #>
 function Test-WdaOrchestratorRestarts { param([hashtable] $Config) ([string] $Config['restartOwner'] -eq 'orchestrator') }
 
@@ -3579,6 +3650,22 @@ function Write-WdaRestartRequest {
     } catch { Write-WdaLog "The restart request could not be written: $($_.Exception.Message)" 'WARN'; return $false }
 }
 
+<#
+    Engine 1.11.0: two boot times (Get-WdbBootTime, ISO 8601 UTC) name the same boot when they differ
+    by at most 240 s (Windows can report the last boot time a few seconds apart). Values that are not
+    dates (or 'unknown') are compared as text.
+#>
+function Test-WdaSameBoot {
+    param([string] $A, [string] $B)
+    if (-not $A -or -not $B -or $A -eq 'unknown' -or $B -eq 'unknown') { return ($A -and $A -eq $B -and $A -ne 'unknown') }
+    $x = [DateTime]::MinValue; $y = [DateTime]::MinValue
+    $st = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    if ([DateTime]::TryParse($A, [Globalization.CultureInfo]::InvariantCulture, $st, [ref] $x) -and [DateTime]::TryParse($B, [Globalization.CultureInfo]::InvariantCulture, $st, [ref] $y)) {
+        return ([Math]::Abs(($x - $y).TotalSeconds) -le 240)
+    }
+    return ($A -eq $B)
+}
+
 <# True while this engine's own restart request of the current boot is outstanding (the computer has not restarted yet). #>
 function Test-WdaRestartRequested {
     param([hashtable] $Config)
@@ -3586,24 +3673,73 @@ function Test-WdaRestartRequested {
     if (-not (Test-Path -LiteralPath $r.File -PathType Leaf)) { return $false }
     $m = $null
     try { $m = Read-WdaJson $r.File } catch { }
-    return ($m -is [System.Collections.IDictionary] -and [string] $m['bootTimeUtc'] -eq (Get-WdbBootTime))
+    return ($m -is [System.Collections.IDictionary] -and (Test-WdaSameBoot ([string] $m['bootTimeUtc']) (Get-WdbBootTime)))
+}
+
+<#
+    Engine 1.11.0: the orchestrator's refusal of further restarts in this boot (restart limit reached):
+    <dataRoot>\state\restart-declined.json { declinedUtc, bootTimeUtc, reason }, written in the main
+    deployment's state folder (the parent of the restart-requests folder), so the security run reads
+    the same file. Returns the reason ('' when there is no refusal for the current boot).
+#>
+function Get-WdaRestartDeclined {
+    param([hashtable] $Config)
+    $dir = Split-Path -Parent (Get-WdaRestartRequestPath $Config).Dir
+    $file = Join-Path $dir 'restart-declined.json'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return '' }
+    $m = $null
+    try { $m = Read-WdaJson $file } catch { }
+    if ($m -isnot [System.Collections.IDictionary] -or -not (Test-WdaSameBoot ([string] $m['bootTimeUtc']) (Get-WdbBootTime))) { return '' }
+    $why = [string] $m['reason']
+    return $(if ($why) { Protect-WdaText $why 300 } else { 'the deployment restart limit was reached' })
+}
+
+<#
+    Engine 1.11.0: the orchestrator declined further restarts. This engine's own request is withdrawn,
+    the packages that waited for the restart become RequiresRestart follow-ups (nothing is restarted,
+    nothing is assumed installed), and the run continues with the other packages. Returns $true when
+    the refusal applies.
+#>
+function Resolve-WdaRestartDeclined {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State)
+    if (-not (Test-WdaOrchestratorRestarts $Config)) { return $false }
+    $why = Get-WdaRestartDeclined $Config
+    if (-not $why) { return $false }
+    $r = Get-WdaRestartRequestPath $Config
+    if (Test-Path -LiteralPath $r.File) { Remove-Item -LiteralPath $r.File -Force -ErrorAction SilentlyContinue }
+    foreach ($e in @($State.packages.Values)) {
+        if ($e -isnot [hashtable] -or [string] $e['status'] -ne 'RequiresRestart' -or -not $e['restart']) { continue }
+        $installed = ([string] $e['restart'] -eq 'verify')
+        $e.restart = ''
+        $e.failureClass = 'RebootRequired'
+        Set-WdaPackage $e 'RequiresRestart' $(if ($installed) { "Installed; it finishes after a restart, which the deployment declined ($why). Restart the computer to finish it." } else { "Not installed: it needs a restart first, which the deployment declined ($why). Restart the computer, then retry it with the recovery tool." })
+    }
+    if (-not $State['restartDeclined']) {
+        $State.restartDeclined = @{ atUtc = (Get-WdaNow).ToString('o'); reason = $why }
+        Write-WdaLog "The deployment declined further restarts ($why); continuing without one. Packages that needed it are restart follow-ups." 'WARN'
+    }
+    Save-WdaState $State $Paths
+    return $true
 }
 
 function Request-WdaReboot {
     param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Reason)
     # Engine 1.11.0 (contracts 4): the orchestrator owns restarts. The engine records the restart as
-    # before (counted, packages marked with this boot), writes its request and stops at this safe
-    # point; it never restarts the computer itself. The orchestrator restarts under the install lock.
+    # before (counted, packages marked with this boot), saves that, then writes its request and stops
+    # at this safe point; it never restarts the computer itself. The orchestrator restarts under the install lock.
     if (Test-WdaOrchestratorRestarts $Config) {
-        if (-not (Write-WdaRestartRequest $Config $Reason)) {
-            Set-WdaStatus 'RebootDeferred' $Reason $State
-            return 'RebootDeferred'
-        }
         $State.reboots = [int] $State.reboots + 1
         $boot = Get-WdbBootTime
         foreach ($e in @($State.packages.Values)) { if ($e.status -eq 'RequiresRestart') { $e.restartBoot = $boot } }
         Set-WdaRuntimeRestart $State
+        # The state is saved before the request exists, so a restart right after the request never loses it.
         Save-WdaState $State $Paths
+        if (-not (Write-WdaRestartRequest $Config $Reason)) {
+            $State.reboots = [int] $State.reboots - 1
+            Save-WdaState $State $Paths
+            Set-WdaStatus 'RebootDeferred' $Reason $State
+            return 'RebootDeferred'
+        }
         Write-WdaLog "Restart $($State.reboots)/$($Config.maxReboots) requested from the orchestrator: $Reason. Stopping until after it."
         Set-WdaStatus 'WaitingForRestart' $Reason $State
         Write-WdaEvent 2001 "Restart requested to continue application setup ($Reason); the deployment orchestrator restarts the computer."
@@ -3635,7 +3771,8 @@ function Request-WdaReboot {
 
 function Test-WdaCanRestart {
     param([hashtable] $Config, [hashtable] $State)
-    ($Config.restartPolicy -eq 'whenRequired') -and ([int] $State.reboots -lt [int] $Config.maxReboots)
+    # Engine 1.11.0: no restart once the orchestrator has declined further restarts in this boot.
+    ($Config.restartPolicy -eq 'whenRequired') -and ([int] $State.reboots -lt [int] $Config.maxReboots) -and -not ((Test-WdaOrchestratorRestarts $Config) -and (Get-WdaRestartDeclined $Config))
 }
 
 function Get-WdaFinalStatus {
@@ -4067,7 +4204,8 @@ function Invoke-WdaQueueCore {
             Start-WdaRuntime $Config $State 'waiting'
             Set-WdaCurrentPackage $p 'waitingForLock'
             $lockFrom = Get-WdaNow
-            $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)
+            # Engine 1.11.0: another engine waiting for the lock goes first (bounded), then the lock is taken.
+            $lock = Enter-WdaInstallLockFair $Config
             $lockWait = ((Get-WdaNow) - $lockFrom).TotalSeconds
             Add-WdaTime $e 'lockWaitSeconds' $lockWait
             if ($lockWait -ge 5) { Add-WdaEvent $e ("Waited {0:N0} s for the installation lock (another installation was running)" -f $lockWait) }
@@ -4602,6 +4740,8 @@ function Invoke-WdaRun {
         return Complete-Wda $Config $Paths $State 'Failed' 'The application stage must run as the signed-in user: WinGet is not supported in the SYSTEM account.' $queue
     }
     if (-not $ctx.IsElevated) { Write-WdaLog 'Not elevated: machine-wide installers may fail. The scheduled task should run with highest privileges.' 'WARN' }
+    # Engine 1.11.0: the orchestrator declined further restarts in this boot: stop waiting for one.
+    [void] (Resolve-WdaRestartDeclined $Config $Paths $State)
     # Engine 1.11.0: a restart this engine requested from the orchestrator in this boot is still outstanding.
     if ((Test-WdaOrchestratorRestarts $Config) -and (Test-WdaRestartRequested $Config)) {
         Write-WdaLog 'The restart requested from the orchestrator has not happened yet; nothing is installed until after it.'
