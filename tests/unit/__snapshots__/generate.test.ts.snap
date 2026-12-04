@@ -15078,10 +15078,15 @@ function Invoke-WddSecurityVerification {
     removes Start menu shortcut files.
 #&gt;
 function Invoke-WddOrganizerProcess {
-    param([string] $Script, [string[]] $Arguments)
+    param([string] $Script, [string[]] $Arguments, [int] $TimeoutMinutes = 20)
     if ($env:WDB_NO_SYSTEM_CHANGES -eq '1') { throw 'WDB_NO_SYSTEM_CHANGES is set: the Start Menu Organizer is not run.' }
     $exe = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
-    $p = Start-Process -FilePath $exe -ArgumentList (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $Script)) + @($Arguments | ForEach-Object { if ($_ -match '\\s') { '"{0}"' -f $_ } else { $_ } })) -WindowStyle Hidden -Wait -PassThru
+    $p = Start-Process -FilePath $exe -ArgumentList (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $Script)) + @($Arguments | ForEach-Object { if ($_ -match '\\s') { '"{0}"' -f $_ } else { $_ } })) -WindowStyle Hidden -PassThru
+    # Never block the deployment: a hung organizer is stopped (its backup stays; the report says so).
+    if (-not $p.WaitForExit($TimeoutMinutes * 60 * 1000)) {
+        try { $p.Kill() } catch { }
+        return 30
+    }
     return [int] $p.ExitCode
 }
 
@@ -15117,7 +15122,7 @@ function Invoke-WddStartMenuOrganizerHook {
         $rec.counts = $c
         if ($r['backup'] -is [System.Collections.IDictionary]) { $rec.backup = [string] $r['backup']['path']; $rec.backupId = [string] $r['backup']['id'] }
         if ($r['restore'] -is [System.Collections.IDictionary]) { $rec.restore = [string] $r['restore']['command'] }
-        $applied = @(@($r['actions']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['action'] -in 'remove', 'move', 'rename' -and [string] $_['result'] -in 'done', 'applied', 'ok' }).Count
+        $applied = @(@($r['actions']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['action'] -in 'remove', 'move', 'rename' -and [string] $_['result'] -in 'removed', 'moved', 'renamed' }).Count
         $rec.changed = $applied -gt 0
         if ($c -is [System.Collections.IDictionary]) {
             $rec.summary = "{0} shortcut(s) inspected: {1} uninstaller, {2} documentation, {3} website and {4} promotional shortcut(s) removed, {5} duplicate(s) consolidated, {6} folder(s) flattened, {7} empty folder(s) removed, {8} renamed, {9} categorized; {10} protected, {11} unresolved." -f $c['inspected'], $c['uninstallers'], $c['documentation'], $c['websites'], $c['promotional'], $c['duplicates'], $c['flattened'], $c['emptyFolders'], $c['renamed'], $c['categorized'], $c['protected'], $c['unresolved']
@@ -15125,6 +15130,7 @@ function Invoke-WddStartMenuOrganizerHook {
     }
     switch ($code) {
         0 { $rec.status = 'completed'; $rec.message = "Start menu organized ($($rec.mode)). $($rec.summary) Backup: $($rec.backup). Restore with the WDB Start Menu Organizer tool." }
+        30 { $rec.status = 'failed'; $rec.message = "The Start Menu Organizer did not finish within its time limit and was stopped. Changes it made are in its backup ($backupRoot) and can be restored with the WDB Start Menu Organizer tool; see $($rec.report)." }
         10 { $rec.status = 'completedWithWarnings'; $rec.message = "Start menu organized ($($rec.mode)) with warnings (see the organizer report). $($rec.summary) Backup: $($rec.backup)." }
         default { $rec.status = 'failed'; $rec.message = "The Start Menu Organizer did not change the Start menu (exit code $code; see $($rec.report)). Nothing destructive happens without a verified backup." }
     }
@@ -17386,6 +17392,59 @@ function Get-WsmUserStartMenuPath {
     } catch { return $default }
 }
 
+&lt;# TRUE for SYSTEM or an elevated administrator. #&gt;
+function Test-WsmElevated {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($id.User.Value -eq 'S-1-5-18') { return $true }
+    return (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+&lt;# SYSTEM and Administrators only, inheritance off, owner Administrators (the backup root the organizer creates). #&gt;
+function Set-WsmProtectedAcl {
+    param([string] $Path)
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    }
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+    [IO.Directory]::SetAccessControl($Path, $acl)
+}
+
+&lt;# '' when only SYSTEM, Administrators or TrustedInstaller own and can write $Path; else the problem. #&gt;
+function Test-WsmTrustedAcl {
+    param([string] $Path)
+    $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    $acl = $(if ([IO.Directory]::Exists($Path)) { [IO.Directory]::GetAccessControl($Path) } else { [IO.File]::GetAccessControl($Path) })
+    $owner = [string] $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin $trusted) { return "owned by $owner, not by SYSTEM or Administrators" }
+    $writeMask = 2 -bor 4 -bor 16 -bor 64 -bor 256 -bor 65536 -bor 262144 -bor 524288 -bor 0x40000000 -bor 0x10000000
+    foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($r.AccessControlType -ne 'Allow') { continue }
+        $sid = [string] $r.IdentityReference.Value
+        if ($sid -in $trusted -or $sid -eq 'S-1-3-0') { continue }
+        if (([int64] $r.FileSystemRights -band $writeMask) -ne 0) { return "writable by $sid" }
+    }
+    return ''
+}
+
+&lt;#
+    Restore trusts only backups that non-administrators cannot have written: in a real (not -InputRoot) run
+    by SYSTEM or an elevated administrator, the backup root, the backup folder and its manifest must be
+    owned and writable only by SYSTEM / Administrators / TrustedInstaller. Fixture runs (-InputRoot, the
+    tests' temporary roots) and non-elevated runs (which can only write where the user can write anyway)
+    skip this check.
+#&gt;
+function Test-WsmBackupTrust {
+    param($Ctx, [string] $Dir)
+    if ($Ctx.inputRoot -or -not $Ctx.elevated) { return '' }
+    foreach ($p in @($Ctx.backupRoot, $Dir, (Join-Path $Dir 'backup-manifest.json'))) {
+        $why = Test-WsmTrustedAcl $p
+        if ($why) { return "Backup not trusted, not restored: $p is $why." }
+    }
+    return ''
+}
+
 function Get-WsmCommonStartMenuPath { return [Environment]::GetFolderPath('CommonStartMenu') }
 function Get-WsmCurrentUserStartMenuPath { return [Environment]::GetFolderPath('StartMenu') }
 
@@ -18007,9 +18066,11 @@ function Invoke-WsmClassify {
         $provided = ''
         if ($hostApp) {
             $mentions = ($hostApp.displayName -and $E.name.IndexOf($hostApp.displayName, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($hostApp.publisher -and $E.name.IndexOf((Get-WsmNormalPublisher $hostApp.publisher $R), [StringComparison]::OrdinalIgnoreCase) -ge 0)
-            if ($E.folder -or $mentions -or ($FolderApp -and $FolderApp.id -eq $hostApp.id)) { $provided = "website.host:$($hostApp.id)" }
+            $linkName = (Test-WsmRx $R.linkNameRx $E.name) -or (Test-WsmRx $R.manualRx $E.name) -or (Test-WsmRx $R.promoRx $E.name)
+            if (($FolderApp -and $FolderApp.id -eq $hostApp.id) -or ($mentions -and $linkName)) { $provided = "website.host:$($hostApp.id)" }
         }
-        if (-not $provided -and $E.folder -and ((Test-WsmRx $R.linkNameRx $E.name) -or (Test-WsmRx $R.manualRx $E.name) -or (Test-WsmRx $R.promoRx $E.name))) { $provided = 'website.name' }
+        $appFolder = $E.folder -and ($FolderApp -or ($Ctx.appFolders -and $Ctx.appFolders.Contains("$($E.scope)|$($E.folder.Split('\\')[0])")))
+        if (-not $provided -and $appFolder -and ((Test-WsmRx $R.linkNameRx $E.name) -or (Test-WsmRx $R.manualRx $E.name) -or (Test-WsmRx $R.promoRx $E.name))) { $provided = 'website.name' }
         if (-not $provided) { $E.kind = 'userUrl'; $E.rule = 'website.unknown'; $E.reason = "Web link not provided by an application's publisher ($h): kept."; return }
         if (Test-WsmRx $R.promoRx $E.name) { Set-WsmKind $E 'promotional' $provided "Publisher promotional link ($h)." 'removePromotional' $O; return }
         if (Test-WsmRx $R.manualRx $E.name) { Set-WsmKind $E 'documentation' $provided "Publisher online documentation ($h)." 'removeDocumentation' $O; return }
@@ -18156,6 +18217,11 @@ function New-WsmPlan {
         } else { foreach ($k in @($R.categoryNames.Keys)) { [void] $managed.Add((Get-WsmCategoryFolder $k $Ctx)) } }
     }
     $Ctx.managedFolders = $managed
+    $appFolders = New-WsmSet @()
+    foreach ($e in $entries) {
+        if ($e.inPrograms -and $e.folder -and $e.type -eq 'lnk' -and $e.targetExists -in 'yes', 'advertised' -and ([IO.Path]::GetExtension($e.target)) -match '(?i)^\\.(exe|com|bat|cmd|msc|cpl)$') { [void] $appFolders.Add("$($e.scope)|$($e.folder.Split('\\')[0])") }
+    }
+    $Ctx.appFolders = $appFolders
     # 1. Identity, folder identity, classification.
     foreach ($e in $entries) { if ($e.type -ne 'other') { Set-WsmIdentity $e $R } }
     $folderIdentity = @{}
@@ -18170,7 +18236,7 @@ function New-WsmPlan {
     # 2. Duplicates: same target, arguments and working folder (never by name).
     $groups = @{}
     foreach ($e in $entries) {
-        if ($e.action -eq 'remove' -or $e.kind -notin 'app', 'protected' -or $e.targetExists -notin 'yes', 'advertised', 'url' -or -not $e.target) { continue }
+        if ($e.action -eq 'remove' -or $e.kind -notin 'app', 'protected' -or $e.targetExists -notin 'yes', 'url' -or -not $e.target) { continue }
         $k = ([Environment]::ExpandEnvironmentVariables($e.target).TrimEnd('\\').ToLowerInvariant()) + '|' + (($e.arguments -replace '\\s+', ' ').Trim().ToLowerInvariant()) + '|' + ([Environment]::ExpandEnvironmentVariables($e.workingDirectory).TrimEnd('\\').ToLowerInvariant())
         if (-not $groups.Contains($k)) { $groups[$k] = New-Object Collections.Generic.List[object] }
         $groups[$k].Add($e)
@@ -18413,6 +18479,14 @@ function New-WsmBackup {
     $created = $false
     try {
         if ([IO.File]::Exists($Ctx.backupRoot)) { throw "The backup folder is a file: $($Ctx.backupRoot)" }
+        if (-not [IO.Directory]::Exists($Ctx.backupRoot)) {
+            [void] [IO.Directory]::CreateDirectory($Ctx.backupRoot)
+            # Real runs as SYSTEM / elevated administrator: the new backup root is SYSTEM + Administrators only.
+            if (-not $Ctx.inputRoot -and $Ctx.elevated) { Set-WsmProtectedAcl $Ctx.backupRoot }
+        } elseif (-not $Ctx.inputRoot -and $Ctx.elevated) {
+            $why = Test-WsmTrustedAcl $Ctx.backupRoot
+            if ($why) { $Ctx.warnings.Add("The backup folder $($Ctx.backupRoot) is $why; Restore will refuse backups there.") }
+        }
         [void] [IO.Directory]::CreateDirectory($dir)
         $created = $true
         $files = New-Object Collections.Generic.List[object]
@@ -18550,8 +18624,9 @@ function Invoke-WsmApply {
 function Invoke-WsmRestore {
     param($Ctx, [string] $Id, [bool] $All)
     $res = @{ id = ''; path = ''; restored = 0; alreadyPresent = 0; collisions = (New-Object Collections.Generic.List[object]); errors = (New-Object Collections.Generic.List[string]); removedCopies = 0; foldersRecreated = 0; foldersRemoved = 0
-              items = (New-Object Collections.Generic.List[object]); backups = (New-Object Collections.Generic.List[object]); note = '' }
+              items = (New-Object Collections.Generic.List[object]); backups = (New-Object Collections.Generic.List[object]); note = ''; skipped = 0 }
     if (-not [IO.Directory]::Exists($Ctx.backupRoot)) { throw (New-WsmRefusal "No backups in $($Ctx.backupRoot).") }
+    if (-not $Ctx.inputRoot -and $Ctx.elevated) { $why = Test-WsmTrustedAcl $Ctx.backupRoot; if ($why) { throw (New-WsmRefusal "The backup folder $($Ctx.backupRoot) is \${why}: nothing restored.") } }
     if ($Id) {
         if ($Id -notmatch '^[A-Za-z0-9_-]+$') { throw (New-WsmRefusal "Invalid backup id '$Id'.") }
         $dirs = @(Join-Path $Ctx.backupRoot $Id)
@@ -18559,8 +18634,13 @@ function Invoke-WsmRestore {
     } else {
         $cand = @([IO.Directory]::GetDirectories($Ctx.backupRoot) | Where-Object { [IO.File]::Exists((Join-Path $_ 'backup-manifest.json')) } | Sort-Object -Descending)
         if (-not $cand.Count) { throw (New-WsmRefusal "No backups in $($Ctx.backupRoot).") }
-        $open = @($cand | Where-Object { (Get-WsmText (Read-WsmJsonFile (Join-Path $_ 'backup-manifest.json')) 'status') -ne 'restored' })
-        $dirs = @($open | Select-Object -First $(if ($All) { $open.Count } else { 1 }))
+        $open = New-Object Collections.Generic.List[string]
+        foreach ($c in $cand) {
+            try { $m = Read-WsmJsonFile (Join-Path $c 'backup-manifest.json') } catch { $res.errors.Add("$c : manifest not readable: skipped."); continue }
+            if (-not (Test-WsmManifestRoots $Ctx $m)) { $res.skipped++; continue }
+            if ((Get-WsmText $m 'status') -ne 'restored') { $open.Add($c) }
+        }
+        $dirs = @($open | Select-Object -First $(if ($All) { [Math]::Max(1, $open.Count) } else { 1 }))
         if (-not $dirs.Count) { $res.note = 'Nothing to restore: every backup was already restored (the layout is the original one).' }
     }
     foreach ($dir in $dirs) {
@@ -18572,6 +18652,18 @@ function Invoke-WsmRestore {
     return $res
 }
 
+&lt;# TRUE when every root recorded in a manifest that this run also handles is the same folder. #&gt;
+function Test-WsmManifestRoots {
+    param($Ctx, $Manifest)
+    foreach ($mr in @(Get-WsmList $Manifest 'roots')) {
+        $cur = Get-WsmRootByScope $Ctx (Get-WsmText $mr 'scope')
+        if (-not $cur) { continue }
+        try { $mp = [IO.Path]::GetFullPath((Get-WsmText $mr 'path')).TrimEnd('\\') } catch { return $false }
+        if (-not $mp.Equals([IO.Path]::GetFullPath($cur.path).TrimEnd('\\'), [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+    return $true
+}
+
 &lt;# Puts one backup back (see Invoke-WsmRestore). A 'prepared' manifest (Apply interrupted) is restored from its proposed actions, guarded by the hashes. #&gt;
 function Restore-WsmBackup {
     param($Ctx, [string] $Dir, $Res)
@@ -18580,13 +18672,9 @@ function Restore-WsmBackup {
     $man = Read-WsmJsonFile $mPath
     $prepared = ((Get-WsmText $man 'status') -eq 'prepared')
     $errorsBefore = $res.errors.Count
-    foreach ($mr in @(Get-WsmList $man 'roots')) {
-        $cur = Get-WsmRootByScope $Ctx (Get-WsmText $mr 'scope')
-        if (-not $cur) { continue }
-        if (-not ([IO.Path]::GetFullPath((Get-WsmText $mr 'path')).TrimEnd('\\')).Equals([IO.Path]::GetFullPath($cur.path).TrimEnd('\\'), [StringComparison]::OrdinalIgnoreCase)) {
-            throw (New-WsmRefusal "The backup belongs to another Start menu ($(Get-WsmText $mr 'path')); use the same -TargetUser / -InputRoot.")
-        }
-    }
+    if (-not (Test-WsmManifestRoots $Ctx $man)) { throw (New-WsmRefusal "Backup $(Split-Path -Leaf $dir) belongs to another Start menu; use the same -TargetUser / -InputRoot.") }
+    $trust = Test-WsmBackupTrust $Ctx $dir
+    if ($trust) { $res.errors.Add("$dir : $trust"); return @{ id = (Get-WsmText $man 'id') } }
     # 1. Folders that were removed.
     foreach ($f in @(@(Get-WsmList $man 'folders') | Sort-Object { ([string] $_['relativePath']).Split('\\').Count })) {
         if ((Get-WsmText $f 'appliedAction') -ne 'remove' -and -not $prepared) { continue }
@@ -18816,7 +18904,7 @@ function Initialize-WsmContext {
     }
     return @{
         mode = $mode; options = $config.options; config = $config; rules = $rules; roots = $roots; targetUser = $tu; identity = $identity
-        backupRoot = $backupFull; reportPath = $reportFull; inputRoot = $inputFull; warnings = $warnings; catalogIndex = $catalogIndex; archTwins = @{}; inventory = $null; managedFolders = $null
+        backupRoot = $backupFull; reportPath = $reportFull; inputRoot = $inputFull; warnings = $warnings; catalogIndex = $catalogIndex; archTwins = @{}; inventory = $null; managedFolders = $null; appFolders = $null; elevated = $(if ($inputFull) { $false } else { Test-WsmElevated })
     }
 }
 
@@ -18849,7 +18937,7 @@ function Invoke-WsmOrganizer {
             $rep = [ordered]@{
                 version = $script:WsmVersion; operation = 'restore'; startedUtc = $started; durationMs = [int] $sw.ElapsedMilliseconds; backupId = $r.id; backupPath = $r.path
                 restored = $r.restored; alreadyPresent = $r.alreadyPresent; removedCopies = $r.removedCopies; foldersRecreated = $r.foldersRecreated; foldersRemoved = $r.foldersRemoved
-                all = [bool] $All; backups = $r.backups.ToArray(); note = $r.note
+                all = [bool] $All; backups = $r.backups.ToArray(); note = $r.note; skippedOtherStartMenus = $r.skipped
                 collisions = $r.collisions.ToArray(); errors = $r.errors.ToArray(); items = $r.items.ToArray()
                 exitCode = $(if ($r.errors.Count) { 20 } elseif ($r.collisions.Count) { 10 } else { 0 })
             }
@@ -19004,9 +19092,9 @@ if ($MyInvocation.InvocationName -ne '.') {
     "targetFilePattern": "^(unins\\\\d{0,3}|uninst|uninst\\\\d+|uninstall|uninstaller|uninstal|unwise(32)?|uninstall[-_][\\\\w.-]*|[\\\\w.-]*[-_]uninstall(er)?|[\\\\w.-]*[-_]uninst)\\\\.exe$",
     "msiexecPattern": "^msiexec(\\\\.exe)?$",
     "msiexecUninstallArguments": "(^|\\\\s)[/-](x|uninstall)(\\\\s|$|\\\\{)",
-    "namePattern": "^(uninstall|uninstal|deinstall|remove|uninstall or repair|repair or uninstall|modify or uninstall|change or remove)\\\\b|\\\\b(uninstall|uninstaller)$",
+    "namePattern": "^(uninstall|uninstal|deinstall|remove|uninstall or repair|repair or uninstall|modify or uninstall|change or remove)\\\\b|\\\\buninstall$",
     "argumentEvidence": "(^|\\\\s)(/u|/uninstall|--uninstall|-uninstall|/remove|--remove|/x|-x)(\\\\s|$|=|:)",
-    "targetEvidence": "unin|setup|maintenancetool|remove"
+    "targetEvidence": "^unins?t?|uninst|setup|^maintenancetool|^remove|[-_ ]remove"
   },
   "documentation": {
     "extensions": [".chm", ".pdf", ".html", ".htm", ".txt", ".rtf", ".hlp", ".md", ".xps", ".mht", ".mhtml", ".doc", ".docx"],
@@ -19093,6 +19181,9 @@ if ($MyInvocation.InvocationName -ne '.') {
       "variants": [ { "id": "superantispyware-alternate", "name": "alternate|alternative", "action": "keep", "reason": "Kept on purpose: the alternate start runs a renamed copy that malware cannot block; there is no other launcher for it." } ] },
     "revo": { "displayName": "Revo Uninstaller", "publisher": "VS Revo Group", "category": "utilities", "wingetIds": ["RevoUninstaller.RevoUninstaller", "RevoUninstaller.RevoUninstallerPro"], "appManagement": true, "match": { "targets": ["RevoUnin.exe", "RevoUninPro.exe", "RevoUPort.exe"], "folders": ["^Revo Uninstaller( Pro)?$"] }, "websites": ["revouninstaller.com"] },
     "bcuninstaller": { "displayName": "BCUninstaller", "publisher": "Marcin Szeniak", "category": "utilities", "wingetIds": ["Klocman.BulkCrapUninstaller"], "appManagement": true, "match": { "targets": ["BCUninstaller.exe"], "folders": ["^BCUninstaller$", "^Bulk Crap Uninstaller$"] }, "websites": ["bcuninstaller.com"] },
+    "iobituninstaller": { "displayName": "IObit Uninstaller", "publisher": "IObit", "category": "utilities", "wingetIds": ["IObit.Uninstaller"], "appManagement": true, "match": { "targets": ["IObitUninstaler.exe", "IObitUninstaller.exe"], "folders": ["^IObit Uninstaller$"] }, "websites": ["iobit.com"] },
+    "hibituninstaller": { "displayName": "HiBit Uninstaller", "publisher": "HiBitSoftware", "category": "utilities", "wingetIds": ["HiBitSoftware.HiBitUninstaller"], "appManagement": true, "match": { "targets": ["HiBitUninstaller.exe"], "folders": ["^HiBit Uninstaller$"] }, "websites": ["hibitsoft.ir"] },
+    "wiseprogramuninstaller": { "displayName": "Wise Program Uninstaller", "publisher": "WiseCleaner", "category": "utilities", "wingetIds": ["WiseCleaner.WiseProgramUninstaller"], "appManagement": true, "match": { "targets": ["WiseProgramUninstaller.exe"], "folders": ["^Wise Program Uninstaller$"] }, "websites": ["wisecleaner.com"] },
     "geekuninstaller": { "displayName": "Geek Uninstaller", "publisher": "Geek Uninstaller", "category": "utilities", "wingetIds": ["GeekUninstaller.GeekUninstaller"], "appManagement": true, "match": { "targets": ["geek.exe"], "folders": ["^Geek Uninstaller$"] }, "websites": ["geekuninstaller.com"] },
     "bleachbit": { "displayName": "BleachBit", "publisher": "BleachBit", "category": "utilities", "wingetIds": ["BleachBit.BleachBit"], "match": { "targets": ["bleachbit.exe", "bleachbit_console.exe"], "folders": ["^BleachBit$"] }, "websites": ["bleachbit.org"],
       "variants": [ { "id": "bleachbit-debug", "name": "debug|console|terminal", "action": "remove", "reason": "Debugging terminal variant (bleachbit_console.exe); the normal BleachBit launcher stays." } ] },
@@ -21555,13 +21646,24 @@ set "WDB_DATA=%ProgramData%\\WindowsDeploymentBuilder"
 set "WDB_REPORTS=%WDB_DATA%\\reports\\start-menu"
 set "WDB_BACKUPS=%WDB_DATA%\\StartMenu\\Backups"
 
-rem The target user is the one who opened the tool, remembered before elevation.
+rem The target user is the one who opened the tool, remembered before elevation (argument 1 after it;
+rem argument 2 marks the elevated instance, so a failed elevation never loops).
 if "%~1"=="" (set "WDB_TARGET=%USERDOMAIN%\\%USERNAME%") else (set "WDB_TARGET=%~1")
 
-net session &gt;nul 2&gt;&amp;1
+rem Administrator check that works without the Server service (fltmc needs administrator rights).
+fltmc &gt;nul 2&gt;&amp;1
 if errorlevel 1 (
+  if /i "%~2"=="elevated" (
+    echo This tool needs administrator rights and could not get them. Nothing was changed.
+    pause
+    exit /b 1
+  )
   echo Administrator rights are needed for the Start menu of all users. Windows asks for them now.
-  "%WDB_PS%" -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '\\"%WDB_TARGET%\\"' -Verb RunAs"
+  rem Single quotes inside the PowerShell string are doubled, so a name such as O'Brien stays intact.
+  set "WDB_TARGET_PS=%WDB_TARGET:'=''%"
+  setlocal EnableDelayedExpansion
+  "%WDB_PS%" -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList ('\\"' + '!WDB_TARGET_PS!' + '\\"'), 'elevated' -Verb RunAs"
+  endlocal
   exit /b
 )
 
@@ -27917,7 +28019,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "0B49DFF43CD34E2D",
+  "packageId": "D98C7B02AC9BC801",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -28598,9 +28700,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 144830,
-      "sha256": "6B7A240CAAD8E3DAC07866DC4CC2752236BC652CEF8D9684C8EE8E5D9F20593E",
-      "textSha256": "880B551558EFE4B654C052A69D45733193B877A2C8C709DA4FE3A7BEAC8E1C09",
+      "size": 145349,
+      "sha256": "2A8609B1DA3A57237B775E87EBBA0494CFFBDC465EF917EFEB02188F653DB400",
+      "textSha256": "3B68EC93CFD232E8C4D4CB0490403227ACC0CFCDA4B83D85B5EFED90B4273603",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -28638,17 +28740,17 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/start-menu/Organize-StartMenu.ps1",
       "role": "orchestrator",
-      "size": 106591,
-      "sha256": "C862E90100992F66AE1F4A4B68F8089F2F3C8B3A58E9F6CD5B1C624E6DD085AA",
-      "textSha256": "7A0147EB0B7CD2B563F205B9672D7D3876975CD09773804065B57145C051E4EC",
+      "size": 111846,
+      "sha256": "6002D4828FB530A76E53CAA78E08AEB366C67D48DD79C343104609D25131DFA6",
+      "textSha256": "D1D764DD8B93A38001CD3E632D887B6935E744DFAD81B56686AAA880D2337839",
       "embedded": "Deployment\\\\scripts\\\\start-menu\\\\Organize-StartMenu.ps1"
     },
     {
       "path": "scripts/start-menu/start-menu-rules.json",
       "role": "configuration",
-      "size": 31584,
-      "sha256": "42985D1C08C45D0BF388BC779931FD191799B02829813F0DBCBCC1020E54B157",
-      "textSha256": "79813E33755D7A29082AA463178CD85D5EABFAC2CCFF8F299DA468A35E7D926D",
+      "size": 32550,
+      "sha256": "F3E19D576CE859A482B99F08C4F941A7351B6A70E56AC6CD7575CBBD646CAB5E",
+      "textSha256": "55026081375103E87FC85237E32530F5506CA8A9DF4DE439EDCBB88A6E992A95",
       "embedded": "Deployment\\\\scripts\\\\start-menu\\\\start-menu-rules.json"
     },
     {
@@ -28662,9 +28764,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/start-menu/Start-Menu-Organizer.cmd",
       "role": "entry",
-      "size": 3829,
-      "sha256": "982A31A8F35D9CC84CCA8713C3C589AFB19C26842B9638B0B18FDF7774839D0F",
-      "textSha256": "F053A0C475F402AAE53ED550C80C222563A5AFAB198CF633B9E897CAA15C7DF7",
+      "size": 4394,
+      "sha256": "9259C04D7037CA89A6DD1F7AD07132539EF84BFB4778A0DA8698D6A4C3C720FB",
+      "textSha256": "B37E40056944163ABE510B958093AB63254FAE6FADF0FC27C5F7EF1ECCE223CC",
       "embedded": "Deployment\\\\scripts\\\\start-menu\\\\Start-Menu-Organizer.cmd"
     },
     {
@@ -44026,10 +44128,15 @@ function Invoke-WddSecurityVerification {
     removes Start menu shortcut files.
 #&gt;
 function Invoke-WddOrganizerProcess {
-    param([string] $Script, [string[]] $Arguments)
+    param([string] $Script, [string[]] $Arguments, [int] $TimeoutMinutes = 20)
     if ($env:WDB_NO_SYSTEM_CHANGES -eq '1') { throw 'WDB_NO_SYSTEM_CHANGES is set: the Start Menu Organizer is not run.' }
     $exe = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'
-    $p = Start-Process -FilePath $exe -ArgumentList (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $Script)) + @($Arguments | ForEach-Object { if ($_ -match '\\s') { '"{0}"' -f $_ } else { $_ } })) -WindowStyle Hidden -Wait -PassThru
+    $p = Start-Process -FilePath $exe -ArgumentList (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $Script)) + @($Arguments | ForEach-Object { if ($_ -match '\\s') { '"{0}"' -f $_ } else { $_ } })) -WindowStyle Hidden -PassThru
+    # Never block the deployment: a hung organizer is stopped (its backup stays; the report says so).
+    if (-not $p.WaitForExit($TimeoutMinutes * 60 * 1000)) {
+        try { $p.Kill() } catch { }
+        return 30
+    }
     return [int] $p.ExitCode
 }
 
@@ -44065,7 +44172,7 @@ function Invoke-WddStartMenuOrganizerHook {
         $rec.counts = $c
         if ($r['backup'] -is [System.Collections.IDictionary]) { $rec.backup = [string] $r['backup']['path']; $rec.backupId = [string] $r['backup']['id'] }
         if ($r['restore'] -is [System.Collections.IDictionary]) { $rec.restore = [string] $r['restore']['command'] }
-        $applied = @(@($r['actions']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['action'] -in 'remove', 'move', 'rename' -and [string] $_['result'] -in 'done', 'applied', 'ok' }).Count
+        $applied = @(@($r['actions']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['action'] -in 'remove', 'move', 'rename' -and [string] $_['result'] -in 'removed', 'moved', 'renamed' }).Count
         $rec.changed = $applied -gt 0
         if ($c -is [System.Collections.IDictionary]) {
             $rec.summary = "{0} shortcut(s) inspected: {1} uninstaller, {2} documentation, {3} website and {4} promotional shortcut(s) removed, {5} duplicate(s) consolidated, {6} folder(s) flattened, {7} empty folder(s) removed, {8} renamed, {9} categorized; {10} protected, {11} unresolved." -f $c['inspected'], $c['uninstallers'], $c['documentation'], $c['websites'], $c['promotional'], $c['duplicates'], $c['flattened'], $c['emptyFolders'], $c['renamed'], $c['categorized'], $c['protected'], $c['unresolved']
@@ -44073,6 +44180,7 @@ function Invoke-WddStartMenuOrganizerHook {
     }
     switch ($code) {
         0 { $rec.status = 'completed'; $rec.message = "Start menu organized ($($rec.mode)). $($rec.summary) Backup: $($rec.backup). Restore with the WDB Start Menu Organizer tool." }
+        30 { $rec.status = 'failed'; $rec.message = "The Start Menu Organizer did not finish within its time limit and was stopped. Changes it made are in its backup ($backupRoot) and can be restored with the WDB Start Menu Organizer tool; see $($rec.report)." }
         10 { $rec.status = 'completedWithWarnings'; $rec.message = "Start menu organized ($($rec.mode)) with warnings (see the organizer report). $($rec.summary) Backup: $($rec.backup)." }
         default { $rec.status = 'failed'; $rec.message = "The Start Menu Organizer did not change the Start menu (exit code $code; see $($rec.report)). Nothing destructive happens without a verified backup." }
     }
@@ -46334,6 +46442,59 @@ function Get-WsmUserStartMenuPath {
     } catch { return $default }
 }
 
+&lt;# TRUE for SYSTEM or an elevated administrator. #&gt;
+function Test-WsmElevated {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($id.User.Value -eq 'S-1-5-18') { return $true }
+    return (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+&lt;# SYSTEM and Administrators only, inheritance off, owner Administrators (the backup root the organizer creates). #&gt;
+function Set-WsmProtectedAcl {
+    param([string] $Path)
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    }
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+    [IO.Directory]::SetAccessControl($Path, $acl)
+}
+
+&lt;# '' when only SYSTEM, Administrators or TrustedInstaller own and can write $Path; else the problem. #&gt;
+function Test-WsmTrustedAcl {
+    param([string] $Path)
+    $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    $acl = $(if ([IO.Directory]::Exists($Path)) { [IO.Directory]::GetAccessControl($Path) } else { [IO.File]::GetAccessControl($Path) })
+    $owner = [string] $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin $trusted) { return "owned by $owner, not by SYSTEM or Administrators" }
+    $writeMask = 2 -bor 4 -bor 16 -bor 64 -bor 256 -bor 65536 -bor 262144 -bor 524288 -bor 0x40000000 -bor 0x10000000
+    foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($r.AccessControlType -ne 'Allow') { continue }
+        $sid = [string] $r.IdentityReference.Value
+        if ($sid -in $trusted -or $sid -eq 'S-1-3-0') { continue }
+        if (([int64] $r.FileSystemRights -band $writeMask) -ne 0) { return "writable by $sid" }
+    }
+    return ''
+}
+
+&lt;#
+    Restore trusts only backups that non-administrators cannot have written: in a real (not -InputRoot) run
+    by SYSTEM or an elevated administrator, the backup root, the backup folder and its manifest must be
+    owned and writable only by SYSTEM / Administrators / TrustedInstaller. Fixture runs (-InputRoot, the
+    tests' temporary roots) and non-elevated runs (which can only write where the user can write anyway)
+    skip this check.
+#&gt;
+function Test-WsmBackupTrust {
+    param($Ctx, [string] $Dir)
+    if ($Ctx.inputRoot -or -not $Ctx.elevated) { return '' }
+    foreach ($p in @($Ctx.backupRoot, $Dir, (Join-Path $Dir 'backup-manifest.json'))) {
+        $why = Test-WsmTrustedAcl $p
+        if ($why) { return "Backup not trusted, not restored: $p is $why." }
+    }
+    return ''
+}
+
 function Get-WsmCommonStartMenuPath { return [Environment]::GetFolderPath('CommonStartMenu') }
 function Get-WsmCurrentUserStartMenuPath { return [Environment]::GetFolderPath('StartMenu') }
 
@@ -46955,9 +47116,11 @@ function Invoke-WsmClassify {
         $provided = ''
         if ($hostApp) {
             $mentions = ($hostApp.displayName -and $E.name.IndexOf($hostApp.displayName, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($hostApp.publisher -and $E.name.IndexOf((Get-WsmNormalPublisher $hostApp.publisher $R), [StringComparison]::OrdinalIgnoreCase) -ge 0)
-            if ($E.folder -or $mentions -or ($FolderApp -and $FolderApp.id -eq $hostApp.id)) { $provided = "website.host:$($hostApp.id)" }
+            $linkName = (Test-WsmRx $R.linkNameRx $E.name) -or (Test-WsmRx $R.manualRx $E.name) -or (Test-WsmRx $R.promoRx $E.name)
+            if (($FolderApp -and $FolderApp.id -eq $hostApp.id) -or ($mentions -and $linkName)) { $provided = "website.host:$($hostApp.id)" }
         }
-        if (-not $provided -and $E.folder -and ((Test-WsmRx $R.linkNameRx $E.name) -or (Test-WsmRx $R.manualRx $E.name) -or (Test-WsmRx $R.promoRx $E.name))) { $provided = 'website.name' }
+        $appFolder = $E.folder -and ($FolderApp -or ($Ctx.appFolders -and $Ctx.appFolders.Contains("$($E.scope)|$($E.folder.Split('\\')[0])")))
+        if (-not $provided -and $appFolder -and ((Test-WsmRx $R.linkNameRx $E.name) -or (Test-WsmRx $R.manualRx $E.name) -or (Test-WsmRx $R.promoRx $E.name))) { $provided = 'website.name' }
         if (-not $provided) { $E.kind = 'userUrl'; $E.rule = 'website.unknown'; $E.reason = "Web link not provided by an application's publisher ($h): kept."; return }
         if (Test-WsmRx $R.promoRx $E.name) { Set-WsmKind $E 'promotional' $provided "Publisher promotional link ($h)." 'removePromotional' $O; return }
         if (Test-WsmRx $R.manualRx $E.name) { Set-WsmKind $E 'documentation' $provided "Publisher online documentation ($h)." 'removeDocumentation' $O; return }
@@ -47104,6 +47267,11 @@ function New-WsmPlan {
         } else { foreach ($k in @($R.categoryNames.Keys)) { [void] $managed.Add((Get-WsmCategoryFolder $k $Ctx)) } }
     }
     $Ctx.managedFolders = $managed
+    $appFolders = New-WsmSet @()
+    foreach ($e in $entries) {
+        if ($e.inPrograms -and $e.folder -and $e.type -eq 'lnk' -and $e.targetExists -in 'yes', 'advertised' -and ([IO.Path]::GetExtension($e.target)) -match '(?i)^\\.(exe|com|bat|cmd|msc|cpl)$') { [void] $appFolders.Add("$($e.scope)|$($e.folder.Split('\\')[0])") }
+    }
+    $Ctx.appFolders = $appFolders
     # 1. Identity, folder identity, classification.
     foreach ($e in $entries) { if ($e.type -ne 'other') { Set-WsmIdentity $e $R } }
     $folderIdentity = @{}
@@ -47118,7 +47286,7 @@ function New-WsmPlan {
     # 2. Duplicates: same target, arguments and working folder (never by name).
     $groups = @{}
     foreach ($e in $entries) {
-        if ($e.action -eq 'remove' -or $e.kind -notin 'app', 'protected' -or $e.targetExists -notin 'yes', 'advertised', 'url' -or -not $e.target) { continue }
+        if ($e.action -eq 'remove' -or $e.kind -notin 'app', 'protected' -or $e.targetExists -notin 'yes', 'url' -or -not $e.target) { continue }
         $k = ([Environment]::ExpandEnvironmentVariables($e.target).TrimEnd('\\').ToLowerInvariant()) + '|' + (($e.arguments -replace '\\s+', ' ').Trim().ToLowerInvariant()) + '|' + ([Environment]::ExpandEnvironmentVariables($e.workingDirectory).TrimEnd('\\').ToLowerInvariant())
         if (-not $groups.Contains($k)) { $groups[$k] = New-Object Collections.Generic.List[object] }
         $groups[$k].Add($e)
@@ -47361,6 +47529,14 @@ function New-WsmBackup {
     $created = $false
     try {
         if ([IO.File]::Exists($Ctx.backupRoot)) { throw "The backup folder is a file: $($Ctx.backupRoot)" }
+        if (-not [IO.Directory]::Exists($Ctx.backupRoot)) {
+            [void] [IO.Directory]::CreateDirectory($Ctx.backupRoot)
+            # Real runs as SYSTEM / elevated administrator: the new backup root is SYSTEM + Administrators only.
+            if (-not $Ctx.inputRoot -and $Ctx.elevated) { Set-WsmProtectedAcl $Ctx.backupRoot }
+        } elseif (-not $Ctx.inputRoot -and $Ctx.elevated) {
+            $why = Test-WsmTrustedAcl $Ctx.backupRoot
+            if ($why) { $Ctx.warnings.Add("The backup folder $($Ctx.backupRoot) is $why; Restore will refuse backups there.") }
+        }
         [void] [IO.Directory]::CreateDirectory($dir)
         $created = $true
         $files = New-Object Collections.Generic.List[object]
@@ -47498,8 +47674,9 @@ function Invoke-WsmApply {
 function Invoke-WsmRestore {
     param($Ctx, [string] $Id, [bool] $All)
     $res = @{ id = ''; path = ''; restored = 0; alreadyPresent = 0; collisions = (New-Object Collections.Generic.List[object]); errors = (New-Object Collections.Generic.List[string]); removedCopies = 0; foldersRecreated = 0; foldersRemoved = 0
-              items = (New-Object Collections.Generic.List[object]); backups = (New-Object Collections.Generic.List[object]); note = '' }
+              items = (New-Object Collections.Generic.List[object]); backups = (New-Object Collections.Generic.List[object]); note = ''; skipped = 0 }
     if (-not [IO.Directory]::Exists($Ctx.backupRoot)) { throw (New-WsmRefusal "No backups in $($Ctx.backupRoot).") }
+    if (-not $Ctx.inputRoot -and $Ctx.elevated) { $why = Test-WsmTrustedAcl $Ctx.backupRoot; if ($why) { throw (New-WsmRefusal "The backup folder $($Ctx.backupRoot) is \${why}: nothing restored.") } }
     if ($Id) {
         if ($Id -notmatch '^[A-Za-z0-9_-]+$') { throw (New-WsmRefusal "Invalid backup id '$Id'.") }
         $dirs = @(Join-Path $Ctx.backupRoot $Id)
@@ -47507,8 +47684,13 @@ function Invoke-WsmRestore {
     } else {
         $cand = @([IO.Directory]::GetDirectories($Ctx.backupRoot) | Where-Object { [IO.File]::Exists((Join-Path $_ 'backup-manifest.json')) } | Sort-Object -Descending)
         if (-not $cand.Count) { throw (New-WsmRefusal "No backups in $($Ctx.backupRoot).") }
-        $open = @($cand | Where-Object { (Get-WsmText (Read-WsmJsonFile (Join-Path $_ 'backup-manifest.json')) 'status') -ne 'restored' })
-        $dirs = @($open | Select-Object -First $(if ($All) { $open.Count } else { 1 }))
+        $open = New-Object Collections.Generic.List[string]
+        foreach ($c in $cand) {
+            try { $m = Read-WsmJsonFile (Join-Path $c 'backup-manifest.json') } catch { $res.errors.Add("$c : manifest not readable: skipped."); continue }
+            if (-not (Test-WsmManifestRoots $Ctx $m)) { $res.skipped++; continue }
+            if ((Get-WsmText $m 'status') -ne 'restored') { $open.Add($c) }
+        }
+        $dirs = @($open | Select-Object -First $(if ($All) { [Math]::Max(1, $open.Count) } else { 1 }))
         if (-not $dirs.Count) { $res.note = 'Nothing to restore: every backup was already restored (the layout is the original one).' }
     }
     foreach ($dir in $dirs) {
@@ -47520,6 +47702,18 @@ function Invoke-WsmRestore {
     return $res
 }
 
+&lt;# TRUE when every root recorded in a manifest that this run also handles is the same folder. #&gt;
+function Test-WsmManifestRoots {
+    param($Ctx, $Manifest)
+    foreach ($mr in @(Get-WsmList $Manifest 'roots')) {
+        $cur = Get-WsmRootByScope $Ctx (Get-WsmText $mr 'scope')
+        if (-not $cur) { continue }
+        try { $mp = [IO.Path]::GetFullPath((Get-WsmText $mr 'path')).TrimEnd('\\') } catch { return $false }
+        if (-not $mp.Equals([IO.Path]::GetFullPath($cur.path).TrimEnd('\\'), [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+    return $true
+}
+
 &lt;# Puts one backup back (see Invoke-WsmRestore). A 'prepared' manifest (Apply interrupted) is restored from its proposed actions, guarded by the hashes. #&gt;
 function Restore-WsmBackup {
     param($Ctx, [string] $Dir, $Res)
@@ -47528,13 +47722,9 @@ function Restore-WsmBackup {
     $man = Read-WsmJsonFile $mPath
     $prepared = ((Get-WsmText $man 'status') -eq 'prepared')
     $errorsBefore = $res.errors.Count
-    foreach ($mr in @(Get-WsmList $man 'roots')) {
-        $cur = Get-WsmRootByScope $Ctx (Get-WsmText $mr 'scope')
-        if (-not $cur) { continue }
-        if (-not ([IO.Path]::GetFullPath((Get-WsmText $mr 'path')).TrimEnd('\\')).Equals([IO.Path]::GetFullPath($cur.path).TrimEnd('\\'), [StringComparison]::OrdinalIgnoreCase)) {
-            throw (New-WsmRefusal "The backup belongs to another Start menu ($(Get-WsmText $mr 'path')); use the same -TargetUser / -InputRoot.")
-        }
-    }
+    if (-not (Test-WsmManifestRoots $Ctx $man)) { throw (New-WsmRefusal "Backup $(Split-Path -Leaf $dir) belongs to another Start menu; use the same -TargetUser / -InputRoot.") }
+    $trust = Test-WsmBackupTrust $Ctx $dir
+    if ($trust) { $res.errors.Add("$dir : $trust"); return @{ id = (Get-WsmText $man 'id') } }
     # 1. Folders that were removed.
     foreach ($f in @(@(Get-WsmList $man 'folders') | Sort-Object { ([string] $_['relativePath']).Split('\\').Count })) {
         if ((Get-WsmText $f 'appliedAction') -ne 'remove' -and -not $prepared) { continue }
@@ -47764,7 +47954,7 @@ function Initialize-WsmContext {
     }
     return @{
         mode = $mode; options = $config.options; config = $config; rules = $rules; roots = $roots; targetUser = $tu; identity = $identity
-        backupRoot = $backupFull; reportPath = $reportFull; inputRoot = $inputFull; warnings = $warnings; catalogIndex = $catalogIndex; archTwins = @{}; inventory = $null; managedFolders = $null
+        backupRoot = $backupFull; reportPath = $reportFull; inputRoot = $inputFull; warnings = $warnings; catalogIndex = $catalogIndex; archTwins = @{}; inventory = $null; managedFolders = $null; appFolders = $null; elevated = $(if ($inputFull) { $false } else { Test-WsmElevated })
     }
 }
 
@@ -47797,7 +47987,7 @@ function Invoke-WsmOrganizer {
             $rep = [ordered]@{
                 version = $script:WsmVersion; operation = 'restore'; startedUtc = $started; durationMs = [int] $sw.ElapsedMilliseconds; backupId = $r.id; backupPath = $r.path
                 restored = $r.restored; alreadyPresent = $r.alreadyPresent; removedCopies = $r.removedCopies; foldersRecreated = $r.foldersRecreated; foldersRemoved = $r.foldersRemoved
-                all = [bool] $All; backups = $r.backups.ToArray(); note = $r.note
+                all = [bool] $All; backups = $r.backups.ToArray(); note = $r.note; skippedOtherStartMenus = $r.skipped
                 collisions = $r.collisions.ToArray(); errors = $r.errors.ToArray(); items = $r.items.ToArray()
                 exitCode = $(if ($r.errors.Count) { 20 } elseif ($r.collisions.Count) { 10 } else { 0 })
             }
@@ -47952,9 +48142,9 @@ if ($MyInvocation.InvocationName -ne '.') {
     "targetFilePattern": "^(unins\\\\d{0,3}|uninst|uninst\\\\d+|uninstall|uninstaller|uninstal|unwise(32)?|uninstall[-_][\\\\w.-]*|[\\\\w.-]*[-_]uninstall(er)?|[\\\\w.-]*[-_]uninst)\\\\.exe$",
     "msiexecPattern": "^msiexec(\\\\.exe)?$",
     "msiexecUninstallArguments": "(^|\\\\s)[/-](x|uninstall)(\\\\s|$|\\\\{)",
-    "namePattern": "^(uninstall|uninstal|deinstall|remove|uninstall or repair|repair or uninstall|modify or uninstall|change or remove)\\\\b|\\\\b(uninstall|uninstaller)$",
+    "namePattern": "^(uninstall|uninstal|deinstall|remove|uninstall or repair|repair or uninstall|modify or uninstall|change or remove)\\\\b|\\\\buninstall$",
     "argumentEvidence": "(^|\\\\s)(/u|/uninstall|--uninstall|-uninstall|/remove|--remove|/x|-x)(\\\\s|$|=|:)",
-    "targetEvidence": "unin|setup|maintenancetool|remove"
+    "targetEvidence": "^unins?t?|uninst|setup|^maintenancetool|^remove|[-_ ]remove"
   },
   "documentation": {
     "extensions": [".chm", ".pdf", ".html", ".htm", ".txt", ".rtf", ".hlp", ".md", ".xps", ".mht", ".mhtml", ".doc", ".docx"],
@@ -48041,6 +48231,9 @@ if ($MyInvocation.InvocationName -ne '.') {
       "variants": [ { "id": "superantispyware-alternate", "name": "alternate|alternative", "action": "keep", "reason": "Kept on purpose: the alternate start runs a renamed copy that malware cannot block; there is no other launcher for it." } ] },
     "revo": { "displayName": "Revo Uninstaller", "publisher": "VS Revo Group", "category": "utilities", "wingetIds": ["RevoUninstaller.RevoUninstaller", "RevoUninstaller.RevoUninstallerPro"], "appManagement": true, "match": { "targets": ["RevoUnin.exe", "RevoUninPro.exe", "RevoUPort.exe"], "folders": ["^Revo Uninstaller( Pro)?$"] }, "websites": ["revouninstaller.com"] },
     "bcuninstaller": { "displayName": "BCUninstaller", "publisher": "Marcin Szeniak", "category": "utilities", "wingetIds": ["Klocman.BulkCrapUninstaller"], "appManagement": true, "match": { "targets": ["BCUninstaller.exe"], "folders": ["^BCUninstaller$", "^Bulk Crap Uninstaller$"] }, "websites": ["bcuninstaller.com"] },
+    "iobituninstaller": { "displayName": "IObit Uninstaller", "publisher": "IObit", "category": "utilities", "wingetIds": ["IObit.Uninstaller"], "appManagement": true, "match": { "targets": ["IObitUninstaler.exe", "IObitUninstaller.exe"], "folders": ["^IObit Uninstaller$"] }, "websites": ["iobit.com"] },
+    "hibituninstaller": { "displayName": "HiBit Uninstaller", "publisher": "HiBitSoftware", "category": "utilities", "wingetIds": ["HiBitSoftware.HiBitUninstaller"], "appManagement": true, "match": { "targets": ["HiBitUninstaller.exe"], "folders": ["^HiBit Uninstaller$"] }, "websites": ["hibitsoft.ir"] },
+    "wiseprogramuninstaller": { "displayName": "Wise Program Uninstaller", "publisher": "WiseCleaner", "category": "utilities", "wingetIds": ["WiseCleaner.WiseProgramUninstaller"], "appManagement": true, "match": { "targets": ["WiseProgramUninstaller.exe"], "folders": ["^Wise Program Uninstaller$"] }, "websites": ["wisecleaner.com"] },
     "geekuninstaller": { "displayName": "Geek Uninstaller", "publisher": "Geek Uninstaller", "category": "utilities", "wingetIds": ["GeekUninstaller.GeekUninstaller"], "appManagement": true, "match": { "targets": ["geek.exe"], "folders": ["^Geek Uninstaller$"] }, "websites": ["geekuninstaller.com"] },
     "bleachbit": { "displayName": "BleachBit", "publisher": "BleachBit", "category": "utilities", "wingetIds": ["BleachBit.BleachBit"], "match": { "targets": ["bleachbit.exe", "bleachbit_console.exe"], "folders": ["^BleachBit$"] }, "websites": ["bleachbit.org"],
       "variants": [ { "id": "bleachbit-debug", "name": "debug|console|terminal", "action": "remove", "reason": "Debugging terminal variant (bleachbit_console.exe); the normal BleachBit launcher stays." } ] },
@@ -50503,13 +50696,24 @@ set "WDB_DATA=%ProgramData%\\WindowsDeploymentBuilder"
 set "WDB_REPORTS=%WDB_DATA%\\reports\\start-menu"
 set "WDB_BACKUPS=%WDB_DATA%\\StartMenu\\Backups"
 
-rem The target user is the one who opened the tool, remembered before elevation.
+rem The target user is the one who opened the tool, remembered before elevation (argument 1 after it;
+rem argument 2 marks the elevated instance, so a failed elevation never loops).
 if "%~1"=="" (set "WDB_TARGET=%USERDOMAIN%\\%USERNAME%") else (set "WDB_TARGET=%~1")
 
-net session &gt;nul 2&gt;&amp;1
+rem Administrator check that works without the Server service (fltmc needs administrator rights).
+fltmc &gt;nul 2&gt;&amp;1
 if errorlevel 1 (
+  if /i "%~2"=="elevated" (
+    echo This tool needs administrator rights and could not get them. Nothing was changed.
+    pause
+    exit /b 1
+  )
   echo Administrator rights are needed for the Start menu of all users. Windows asks for them now.
-  "%WDB_PS%" -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '\\"%WDB_TARGET%\\"' -Verb RunAs"
+  rem Single quotes inside the PowerShell string are doubled, so a name such as O'Brien stays intact.
+  set "WDB_TARGET_PS=%WDB_TARGET:'=''%"
+  setlocal EnableDelayedExpansion
+  "%WDB_PS%" -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList ('\\"' + '!WDB_TARGET_PS!' + '\\"'), 'elevated' -Verb RunAs"
+  endlocal
   exit /b
 )
 
@@ -56866,7 +57070,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "1AEBE703F4D115EB",
+  "packageId": "5CE0A1DBC4F251B6",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -57548,9 +57752,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 144830,
-      "sha256": "6B7A240CAAD8E3DAC07866DC4CC2752236BC652CEF8D9684C8EE8E5D9F20593E",
-      "textSha256": "880B551558EFE4B654C052A69D45733193B877A2C8C709DA4FE3A7BEAC8E1C09",
+      "size": 145349,
+      "sha256": "2A8609B1DA3A57237B775E87EBBA0494CFFBDC465EF917EFEB02188F653DB400",
+      "textSha256": "3B68EC93CFD232E8C4D4CB0490403227ACC0CFCDA4B83D85B5EFED90B4273603",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -57588,17 +57792,17 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/start-menu/Organize-StartMenu.ps1",
       "role": "orchestrator",
-      "size": 106591,
-      "sha256": "C862E90100992F66AE1F4A4B68F8089F2F3C8B3A58E9F6CD5B1C624E6DD085AA",
-      "textSha256": "7A0147EB0B7CD2B563F205B9672D7D3876975CD09773804065B57145C051E4EC",
+      "size": 111846,
+      "sha256": "6002D4828FB530A76E53CAA78E08AEB366C67D48DD79C343104609D25131DFA6",
+      "textSha256": "D1D764DD8B93A38001CD3E632D887B6935E744DFAD81B56686AAA880D2337839",
       "embedded": "Deployment\\\\scripts\\\\start-menu\\\\Organize-StartMenu.ps1"
     },
     {
       "path": "scripts/start-menu/start-menu-rules.json",
       "role": "configuration",
-      "size": 31584,
-      "sha256": "42985D1C08C45D0BF388BC779931FD191799B02829813F0DBCBCC1020E54B157",
-      "textSha256": "79813E33755D7A29082AA463178CD85D5EABFAC2CCFF8F299DA468A35E7D926D",
+      "size": 32550,
+      "sha256": "F3E19D576CE859A482B99F08C4F941A7351B6A70E56AC6CD7575CBBD646CAB5E",
+      "textSha256": "55026081375103E87FC85237E32530F5506CA8A9DF4DE439EDCBB88A6E992A95",
       "embedded": "Deployment\\\\scripts\\\\start-menu\\\\start-menu-rules.json"
     },
     {
@@ -57612,9 +57816,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/start-menu/Start-Menu-Organizer.cmd",
       "role": "entry",
-      "size": 3829,
-      "sha256": "982A31A8F35D9CC84CCA8713C3C589AFB19C26842B9638B0B18FDF7774839D0F",
-      "textSha256": "F053A0C475F402AAE53ED550C80C222563A5AFAB198CF633B9E897CAA15C7DF7",
+      "size": 4394,
+      "sha256": "9259C04D7037CA89A6DD1F7AD07132539EF84BFB4778A0DA8698D6A4C3C720FB",
+      "textSha256": "B37E40056944163ABE510B958093AB63254FAE6FADF0FC27C5F7EF1ECCE223CC",
       "embedded": "Deployment\\\\scripts\\\\start-menu\\\\Start-Menu-Organizer.cmd"
     },
     {
