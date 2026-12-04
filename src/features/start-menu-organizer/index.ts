@@ -123,7 +123,7 @@ export const settings: SettingDef[] = [
 ];
 
 // Windows does not allow these in a file or folder name.
-const INVALID = /[<>:"/\\|?*\u0000-\u001f]/;
+const INVALID = { test: (s: string) => /[<>:"/\\|?*]/.test(s) || [...s].some((c) => c.charCodeAt(0) < 32) };
 
 export function validate(p: Profile, issues: Issue[]): void {
   const o = p.startMenuOrganizer;

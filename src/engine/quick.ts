@@ -20,6 +20,7 @@ import { migrationActive, settingsRestoreActive } from './migration/plan';
 import { NETWORK_READINESS_LABEL, NO_NETWORK_TITLE, NO_NETWORK_WARNING, networkReadiness } from '../features/wifi';
 import { officeActive } from './office';
 import { recentActivityExceptions, recentActivityState } from './recent-activity';
+import { organizerSummary } from './start-menu';
 /** Everyday Essentials in their documented installation order (tier 1, priority.ts). */
 export { ESSENTIAL_ORDER as EVERYDAY_ESSENTIAL_IDS } from './applications/priority';
 import { ESSENTIAL_ORDER as EVERYDAY_ESSENTIAL_IDS } from './applications/priority';
@@ -458,6 +459,7 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
       driveLabel: p.system.systemDriveLabel.trim() ? `"${p.system.systemDriveLabel.trim()}"` : 'Unchanged',
       taskbarPins: p.taskbar.icons === 'empty' ? 'Empty' : p.taskbar.icons === 'custom' ? 'Custom layout' : 'Windows default',
       recentActivity: recentActivityText(p),
+      startMenuOrganizer: organizerSummary(p),
       displayScaling: !p.display.optimizeScaling
         ? 'Off: Windows chooses the scaling'
         : p.display.rule === 'fixed'
