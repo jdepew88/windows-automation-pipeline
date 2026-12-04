@@ -1,0 +1,392 @@
+{
+  "$comment": "Startup Application Cleanup rules 1.0.0. First matching rule wins (after RunOnce/policy sources, WDB components and the configuration's exceptions). A rule needs an identity (exe file names, commandPattern or packageFamilyPattern); pathPattern, argumentsPattern and publisherPattern only narrow it (publisher only when known). requiresInstalled: the rule applies only when an installed program (Uninstall DisplayName) or a Windows Security Center product matches. Everything that no essential rule matches is ORDINARY and is disabled. See docs/startup-cleanup/rules.md.",
+  "version": "1.0.0",
+  "wdbPattern": "WindowsDeploymentBuilder|Windows Deployment Builder",
+  "logonTasks": {
+    "$comment": "Third-party logon scheduled tasks are reported only. Updater tasks (pattern below, on task path+name and action file) are never touched. 'disable' lists UI launcher tasks a rule explicitly disables (none shipped: no evidence yet from a real deployment).",
+    "updaterPattern": "update|updater|upgrade|maintenance|patch|GoogleUpdate|MicrosoftEdgeUpdate|OneDriveStandaloneUpdater|AdobeARM|jusched",
+    "updaterReason": "Update mechanism (security and servicing updates): never touched.",
+    "disable": []
+  },
+  "rules": [
+    {
+      "id": "windows-security", "classification": "essential", "group": "windowsSecurity", "app": "Windows Security",
+      "exe": ["SecurityHealthSystray.exe", "MSASCuiL.exe", "MSASCui.exe"],
+      "reason": "Windows Security notification icon (Microsoft Defender status and alerts): preserved."
+    },
+    {
+      "id": "windows-text-input", "classification": "essential", "group": "windows", "app": "Windows text input",
+      "exe": ["ctfmon.exe"],
+      "reason": "Windows text input (input methods, touch keyboard, handwriting): preserved."
+    },
+    {
+      "id": "windows-speech-recognition", "classification": "essential", "group": "accessibility", "app": "Windows Speech Recognition",
+      "exe": ["sapisvr.exe"],
+      "reason": "Accessibility: Windows Speech Recognition started at sign-in: preserved."
+    },
+    {
+      "id": "accessibility-windows", "classification": "essential", "group": "accessibility", "app": "Windows accessibility tools",
+      "exe": ["Narrator.exe", "Magnify.exe", "osk.exe", "AtBroker.exe", "VoiceAccess.exe"],
+      "reason": "Accessibility: Narrator, Magnifier, On-Screen Keyboard or Voice Access started at sign-in: preserved."
+    },
+    {
+      "id": "accessibility-screen-readers", "classification": "essential", "group": "accessibility", "app": "Screen reader / magnifier",
+      "exe": ["nvda.exe", "nvda_slave.exe", "jfw.exe", "ZoomText.exe", "Fusion.exe", "natspeak.exe", "dragonbar.exe"],
+      "reason": "Accessibility: screen reader, magnifier or speech input (NVDA, JAWS, ZoomText/Fusion, Dragon): preserved."
+    },
+    {
+      "id": "bitdefender-free", "classification": "essential", "group": "antivirus", "app": "Bitdefender",
+      "exe": ["bdagent.exe", "seccenter.exe", "bdwtxag.exe"],
+      "pathPattern": "\\\\Bitdefender\\\\",
+      "requiresInstalled": "^Bitdefender (Antivirus|Total Security|Internet Security|Free|Security|Endpoint|Family Pack)",
+      "reason": "The installed antivirus' own protection/notification component: preserved."
+    },
+    {
+      "id": "eset", "classification": "essential", "group": "antivirus", "app": "ESET",
+      "exe": ["egui.exe", "eguiProxy.exe"],
+      "pathPattern": "\\\\ESET\\\\",
+      "requiresInstalled": "^ESET (NOD32|Security|Internet Security|Smart Security|Endpoint|HOME Security)",
+      "reason": "The installed antivirus' own protection/notification component: preserved."
+    },
+    {
+      "id": "avg", "classification": "essential", "group": "antivirus", "app": "AVG AntiVirus",
+      "exe": ["AVGUI.exe"],
+      "pathPattern": "\\\\AVG\\\\",
+      "requiresInstalled": "^AVG (AntiVirus|Internet Security|Ultimate)",
+      "reason": "The installed antivirus' own protection/notification component: preserved."
+    },
+    {
+      "id": "avast", "classification": "essential", "group": "antivirus", "app": "Avast",
+      "exe": ["AvastUI.exe"],
+      "pathPattern": "\\\\Avast",
+      "requiresInstalled": "^Avast (One|Free Antivirus|Premium Security|Antivirus|Internet Security)",
+      "reason": "The installed antivirus' own protection/notification component: preserved."
+    },
+    {
+      "id": "avira", "classification": "essential", "group": "antivirus", "app": "Avira Security",
+      "exe": ["Avira.Systray.exe", "avgnt.exe", "Avira.Spotlight.UI.Application.exe", "Avira.Spotlight.Systray.Application.exe"],
+      "pathPattern": "\\\\Avira\\\\",
+      "requiresInstalled": "^Avira (Security|Antivirus|Free Security|Prime|Internet Security)",
+      "reason": "The installed antivirus' own protection/notification component: preserved."
+    },
+    {
+      "id": "malwarebytes", "classification": "essential", "group": "antivirus", "app": "Malwarebytes",
+      "exe": ["mbamtray.exe", "mbam.exe", "Malwarebytes.exe"],
+      "pathPattern": "\\\\Malwarebytes\\\\",
+      "requiresInstalled": "^Malwarebytes( version| Premium|$| \\(Windows Security Center\\))",
+      "reason": "The installed antivirus' own protection/notification component: preserved."
+    },
+    {
+      "id": "norton", "classification": "essential", "group": "antivirus", "app": "Norton",
+      "exe": ["NortonUI.exe", "Norton.exe", "NortonSecurity.exe", "nsWscSvc.exe"],
+      "pathPattern": "\\\\Norton",
+      "requiresInstalled": "^Norton (360|AntiVirus|Security|Internet Security)",
+      "reason": "The installed antivirus' own protection/notification component: preserved."
+    },
+    {
+      "id": "mcafee", "classification": "essential", "group": "antivirus", "app": "McAfee",
+      "exe": ["McUICnt.exe", "mcuicnt.exe", "McAfeeTray.exe"],
+      "pathPattern": "\\\\McAfee\\\\",
+      "requiresInstalled": "^McAfee (Total Protection|AntiVirus|LiveSafe|Internet Security|\\+|Security|Endpoint)",
+      "reason": "The installed antivirus' own protection/notification component: preserved."
+    },
+    {
+      "id": "kaspersky", "classification": "essential", "group": "antivirus", "app": "Kaspersky",
+      "exe": ["avpui.exe", "avp.exe"],
+      "pathPattern": "\\\\Kaspersky",
+      "requiresInstalled": "^Kaspersky",
+      "reason": "The installed antivirus' own protection/notification component: preserved."
+    },
+    {
+      "id": "realtek-audio", "classification": "essential", "group": "hardware", "app": "Realtek audio driver",
+      "exe": ["RtkAudUService64.exe", "RtkAudUService.exe", "RAVCpl64.exe", "RAVBg64.exe", "RtkNGUI64.exe"],
+      "reason": "Realtek audio driver user-session component (jack detection, audio effects and device settings applied at sign-in): preserved."
+    },
+    {
+      "id": "waves-maxxaudio", "classification": "essential", "group": "hardware", "app": "Waves MaxxAudio driver service",
+      "exe": ["WavesSvc64.exe"],
+      "reason": "Audio driver helper (headset jack detection and the speaker tuning of the audio driver): preserved."
+    },
+    {
+      "id": "synaptics-touchpad", "classification": "essential", "group": "hardware", "app": "Synaptics touchpad driver",
+      "exe": ["SynTPEnh.exe", "SynTPHelper.exe"],
+      "reason": "Touchpad driver helper (scrolling, gestures and palm rejection of non-Precision Synaptics touchpads): preserved."
+    },
+    {
+      "id": "elan-touchpad", "classification": "essential", "group": "hardware", "app": "ELAN touchpad driver",
+      "exe": ["ETDCtrl.exe", "ETDCtrlHelper.exe"],
+      "reason": "Touchpad driver helper (scrolling and gestures of non-Precision ELAN touchpads): preserved."
+    },
+    {
+      "id": "alps-touchpad", "classification": "essential", "group": "hardware", "app": "Alps touchpad driver",
+      "exe": ["Apoint.exe"],
+      "reason": "Touchpad driver helper (scrolling and gestures of non-Precision Alps touchpads): preserved."
+    },
+    {
+      "id": "wacom-pen", "classification": "essential", "group": "hardware", "app": "Wacom pen driver",
+      "exe": ["Wacom_Tablet.exe", "Wacom_TabletUser.exe", "Wacom_TouchUser.exe", "WacomHost.exe", "Pen_Tablet.exe", "Pen_TabletUser.exe"],
+      "reason": "Pen/tablet driver user part (pressure, buttons and touch of the pen tablet): preserved."
+    },
+    {
+      "id": "vm-guest-tools", "classification": "essential", "group": "hardware", "app": "Virtual machine guest tools",
+      "exe": ["vmtoolsd.exe", "VBoxTray.exe"],
+      "reason": "Virtual machine guest tools user part (display resizing, clipboard and drag-and-drop of the virtual hardware): preserved."
+    },
+    {
+      "id": "asus-atk-hotkeys", "classification": "essential", "group": "hardware", "app": "ASUS ATK hotkey driver",
+      "exe": ["HControl.exe", "HControlUser.exe", "ATKOSD2.exe"],
+      "reason": "Laptop function-key driver helper (brightness, volume and wireless keys of ASUS ATK hotkeys): preserved."
+    },
+    {
+      "id": "adobe-acrobat-updater", "classification": "essential", "group": "updates", "app": "Adobe Acrobat updater",
+      "exe": ["AdobeARM.exe", "AdobeARMHelper.exe"],
+      "reason": "Security update mechanism (Adobe Acrobat/Reader updater): never touched."
+    },
+    {
+      "id": "adobe-aam-updater", "classification": "essential", "group": "updates", "app": "Adobe Application Manager updater",
+      "exe": ["UpdaterStartupUtility.exe"],
+      "pathPattern": "\\\\Adobe\\\\",
+      "reason": "Security update mechanism (Adobe Application Manager updater): never touched."
+    },
+    {
+      "id": "java-updater", "classification": "essential", "group": "updates", "app": "Java Update Scheduler",
+      "exe": ["jusched.exe"],
+      "reason": "Security update mechanism (Java update scheduler): never touched."
+    },
+    {
+      "id": "google-updater", "classification": "essential", "group": "updates", "app": "Google Update",
+      "exe": ["GoogleUpdate.exe"],
+      "commandPattern": "\\\\Google\\\\(GoogleUpdater|Update)\\\\",
+      "reason": "Security update mechanism (Google Update): never touched."
+    },
+    {
+      "id": "edge-updater", "classification": "essential", "group": "updates", "app": "Microsoft Edge Update",
+      "exe": ["MicrosoftEdgeUpdate.exe"],
+      "reason": "Security update mechanism (Microsoft Edge Update): never touched."
+    },
+    {
+      "id": "onedrive-updater", "classification": "essential", "group": "updates", "app": "OneDrive Standalone Updater",
+      "exe": ["OneDriveStandaloneUpdater.exe"],
+      "reason": "Security update mechanism (OneDrive updater): never touched."
+    },
+    {
+      "id": "discord", "classification": "ordinary", "group": "communication", "app": "Discord",
+      "exe": ["Discord.exe"],
+      "commandPattern": "\\\\Discord\\\\Update\\.exe\"?\\s+--processStart\\s+\"?Discord\\.exe",
+      "reason": "Discord starts when it is opened (user launcher or machine-level Update.exe --processStart bootstrap): disabled."
+    },
+    {
+      "id": "teams", "classification": "ordinary", "group": "communication", "app": "Microsoft Teams",
+      "exe": ["ms-teams.exe", "msteams.exe"],
+      "commandPattern": "\\\\Microsoft\\\\Teams\\\\Update\\.exe\"?\\s+--processStart|\\\\Teams Installer\\\\Teams\\.exe",
+      "packageFamilyPattern": "^(MSTeams|MicrosoftTeams)_8wekyb3d8bbwe$",
+      "reason": "Microsoft Teams user launcher (classic, new or the machine-wide installer bootstrap): it starts when it is opened: disabled."
+    },
+    {
+      "id": "slack", "classification": "ordinary", "group": "communication", "app": "Slack",
+      "exe": ["slack.exe"],
+      "commandPattern": "\\\\slack\\\\Update\\.exe",
+      "packageFamilyPattern": "^91750D7E\\.Slack_",
+      "reason": "Slack starts when it is opened: disabled."
+    },
+    {
+      "id": "zoom", "classification": "ordinary", "group": "communication", "app": "Zoom Workplace",
+      "exe": ["Zoom.exe", "ZoomLauncher.exe", "Zoom_launcher.exe"],
+      "reason": "Zoom starts when it is opened or a meeting link is used: disabled."
+    },
+    {
+      "id": "webex", "classification": "ordinary", "group": "communication", "app": "Webex",
+      "exe": ["CiscoCollabHost.exe", "CiscoWebexStart.exe", "ptoneclk.exe", "webexmta.exe", "Webex.exe"],
+      "reason": "Webex starts when it is opened or a meeting link is used: disabled."
+    },
+    {
+      "id": "steam", "classification": "ordinary", "group": "games", "app": "Steam",
+      "exe": ["steam.exe"],
+      "reason": "Game store launcher: starts when it is opened: disabled."
+    },
+    {
+      "id": "epic", "classification": "ordinary", "group": "games", "app": "Epic Games Launcher",
+      "exe": ["EpicGamesLauncher.exe"],
+      "reason": "Game store launcher: starts when it is opened: disabled."
+    },
+    {
+      "id": "gog-galaxy", "classification": "ordinary", "group": "games", "app": "GOG GALAXY",
+      "exe": ["GalaxyClient.exe"],
+      "reason": "Game store launcher: starts when it is opened: disabled."
+    },
+    {
+      "id": "ea-app", "classification": "ordinary", "group": "games", "app": "EA app",
+      "exe": ["EADesktop.exe", "EALauncher.exe", "Origin.exe"],
+      "reason": "Game store launcher: starts when it is opened (its background service is not a startup entry and is not touched): disabled."
+    },
+    {
+      "id": "ubisoft-connect", "classification": "ordinary", "group": "games", "app": "Ubisoft Connect",
+      "exe": ["UbisoftConnect.exe", "upc.exe", "UplayWebCore.exe"],
+      "reason": "Game store launcher: starts when it is opened: disabled."
+    },
+    {
+      "id": "box-drive", "classification": "ordinary", "group": "sync", "app": "Box Drive",
+      "exe": ["Box.exe", "BoxUI.exe"],
+      "pathPattern": "\\\\Box\\\\",
+      "reason": "File synchronization client: disabled; synchronization stops until it is started.",
+      "note": "Automatic synchronization resumes when you start {app} or re-enable it in Settings > Apps > Startup."
+    },
+    {
+      "id": "google-drive", "classification": "ordinary", "group": "sync", "app": "Google Drive",
+      "exe": ["GoogleDriveFS.exe", "googledrivesync.exe"],
+      "reason": "File synchronization client: disabled; synchronization stops until it is started.",
+      "note": "Automatic synchronization resumes when you start {app} or re-enable it in Settings > Apps > Startup."
+    },
+    {
+      "id": "onedrive", "classification": "ordinary", "group": "sync", "app": "Microsoft OneDrive",
+      "exe": ["OneDrive.exe"],
+      "reason": "File synchronization client: disabled; synchronization stops until it is started (its updater task is not touched).",
+      "note": "Automatic synchronization resumes when you start {app} or re-enable it in Settings > Apps > Startup."
+    },
+    {
+      "id": "dropbox", "classification": "ordinary", "group": "sync", "app": "Dropbox",
+      "exe": ["Dropbox.exe"],
+      "packageFamilyPattern": "^C27EB4BA\\.DropboxOEM_",
+      "reason": "File synchronization client: disabled; synchronization stops until it is started.",
+      "note": "Automatic synchronization resumes when you start {app} or re-enable it in Settings > Apps > Startup."
+    },
+    {
+      "id": "keepassxc", "classification": "ordinary", "group": "passwords", "app": "KeePassXC",
+      "exe": ["KeePassXC.exe"],
+      "reason": "Password manager interface: the vault opens when the application is started: disabled."
+    },
+    {
+      "id": "1password", "classification": "ordinary", "group": "passwords", "app": "1Password",
+      "exe": ["1Password.exe"],
+      "packageFamilyPattern": "^Agilebits\\.1Password_",
+      "reason": "Password manager interface: starts when it is opened (the browser extension still works when the app runs): disabled."
+    },
+    {
+      "id": "adobe-creative-cloud", "classification": "ordinary", "group": "creative", "app": "Adobe Creative Cloud",
+      "exe": ["Creative Cloud.exe", "Adobe Desktop Service.exe", "CCLibrary.exe"],
+      "reason": "Adobe Creative Cloud desktop interface: Adobe applications start it when they need licensing or sync; the Adobe updater and services are not touched: disabled."
+    },
+    {
+      "id": "adobe-ccx-process", "classification": "ordinary", "group": "creative", "app": "Adobe Creative Cloud Experience (CCXProcess)",
+      "exe": ["CCXProcess.exe"],
+      "reason": "Adobe Creative Cloud Experience: in-app content and tutorials panels; started by the Creative Cloud applications when needed; not an updater: disabled."
+    },
+    {
+      "id": "adobe-genuine-invoker", "classification": "ordinary", "group": "creative", "app": "Adobe Genuine Service invoker",
+      "exe": ["AGCInvokerUtility.exe"],
+      "commandPattern": "\\\\AdobeGCClient\\\\",
+      "reason": "Adobe Genuine Service invoker (licence integrity check): not an updater, not needed for Adobe applications to run; the AGS service and its scheduled task are not touched: disabled."
+    },
+    {
+      "id": "adobe-acrotray", "classification": "ordinary", "group": "creative", "app": "Adobe Acrobat tray",
+      "exe": ["acrotray.exe", "reader_sl.exe"],
+      "reason": "Adobe Acrobat tray / speed launcher: not needed to open or create PDFs: disabled."
+    },
+    {
+      "id": "autodesk-access", "classification": "ordinary", "group": "creative", "app": "Autodesk Access",
+      "exe": ["AdskAccessUIHost.exe", "AdskIdentityManager.exe", "AdAppMgr.exe", "AutodeskDesktopApp.exe"],
+      "reason": "Autodesk Access / desktop app interface: Autodesk products start their licensing components when they run (the Autodesk services are not touched): disabled."
+    },
+    {
+      "id": "itunes", "classification": "ordinary", "group": "media", "app": "iTunesHelper",
+      "exe": ["iTunesHelper.exe"],
+      "reason": "iTunes helper (device detection for iTunes): iTunes detects devices itself when it is opened: disabled."
+    },
+    {
+      "id": "spotify", "classification": "ordinary", "group": "media", "app": "Spotify",
+      "exe": ["Spotify.exe", "SpotifyLauncher.exe"],
+      "packageFamilyPattern": "^SpotifyAB\\.SpotifyMusic_",
+      "reason": "Music player: starts when it is opened: disabled."
+    },
+    {
+      "id": "unigetui", "classification": "ordinary", "group": "utilities", "app": "UniGetUI",
+      "exe": ["UniGetUI.exe", "WingetUI.exe"],
+      "reason": "Package manager interface (background update notifications): starts when it is opened: disabled."
+    },
+    {
+      "id": "docker-desktop", "classification": "ordinary", "group": "development", "app": "Docker Desktop",
+      "exe": ["Docker Desktop.exe"],
+      "reason": "Docker Desktop interface: starts the engine when it is opened (the Docker service is not touched): disabled."
+    },
+    {
+      "id": "ollama", "classification": "ordinary", "group": "development", "app": "Ollama",
+      "exe": ["ollama app.exe"],
+      "reason": "Ollama tray interface: starts the local model server when it is opened: disabled."
+    },
+    {
+      "id": "kde-connect", "classification": "ordinary", "group": "utilities", "app": "KDE Connect",
+      "exe": ["kdeconnect-indicator.exe", "kdeconnectd.exe", "kdeconnect-app.exe"],
+      "packageFamilyPattern": "^KDEe\\.V\\.KDEConnect_",
+      "reason": "Phone connection tray utility: starts when it is opened: disabled."
+    },
+    {
+      "id": "greenshot", "classification": "ordinary", "group": "utilities", "app": "Greenshot",
+      "exe": ["Greenshot.exe"],
+      "reason": "Screenshot tray utility: starts when it is opened (until then the Print Screen key opens Windows' Snipping Tool): disabled."
+    },
+    {
+      "id": "sharex", "classification": "ordinary", "group": "utilities", "app": "ShareX",
+      "exe": ["ShareX.exe"],
+      "packageFamilyPattern": "^19568ShareX\\.ShareX_",
+      "reason": "Screenshot tray utility: starts when it is opened: disabled."
+    },
+    {
+      "id": "superantispyware", "classification": "ordinary", "group": "security-interface", "app": "SUPERAntiSpyware",
+      "exe": ["SUPERAntiSpyware.exe", "SASTray.exe"],
+      "reason": "SUPERAntiSpyware interface: an on-demand scanner, not real-time protection (Windows Security / the installed antivirus protects the computer): disabled."
+    },
+    {
+      "id": "corsair-icue", "classification": "ordinary", "group": "peripherals", "app": "Corsair iCUE",
+      "exe": ["iCUE.exe", "iCUE Launcher.exe"],
+      "reason": "Gaming peripheral suite (lighting, macros, profiles): not needed for the device to work; profiles resume when it is opened: disabled."
+    },
+    {
+      "id": "logitech-g-hub", "classification": "ordinary", "group": "peripherals", "app": "Logitech G HUB",
+      "exe": ["lghub.exe", "lghub_agent.exe"],
+      "reason": "Gaming peripheral suite (lighting, macros, profiles): not needed for the device to work; profiles resume when it is opened: disabled."
+    },
+    {
+      "id": "razer-synapse", "classification": "ordinary", "group": "peripherals", "app": "Razer Synapse",
+      "exe": ["RazerCentral.exe", "Razer Synapse 3.exe", "Razer Synapse.exe", "RazerAppEngine.exe"],
+      "reason": "Gaming peripheral suite (lighting, macros, profiles): not needed for the device to work; profiles resume when it is opened: disabled."
+    },
+    {
+      "id": "armoury-crate", "classification": "ordinary", "group": "peripherals", "app": "ASUS Armoury Crate",
+      "exe": ["ArmouryCrate.exe", "ArmouryCrate.UserSessionHelper.exe"],
+      "packageFamilyPattern": "^B9ECED6F\\.ArmouryCrate_",
+      "reason": "Gaming peripheral suite interface (lighting, profiles): not needed for the device to work; its services are not touched: disabled."
+    },
+    {
+      "id": "steelseries-gg", "classification": "ordinary", "group": "peripherals", "app": "SteelSeries GG",
+      "exe": ["SteelSeriesGG.exe", "SteelSeriesEngine.exe"],
+      "reason": "Gaming peripheral suite (lighting, macros, profiles): not needed for the device to work; profiles resume when it is opened: disabled."
+    },
+    {
+      "id": "intel-graphics-tray", "classification": "ordinary", "group": "display", "app": "Intel graphics tray / hotkeys / persistence",
+      "exe": ["igfxtray.exe", "hkcmd.exe", "igfxpers.exe", "IntelGraphicsSoftware.exe"],
+      "reason": "Intel graphics tray icon, hotkeys or legacy persistence module: the display driver works without it (Windows keeps the display layout itself; the Intel services are not touched): disabled."
+    },
+    {
+      "id": "nvidia-tray", "classification": "ordinary", "group": "display", "app": "NVIDIA GeForce Experience / control panel helpers",
+      "exe": ["NvBackend.exe", "nvtray.exe", "NVIDIA Share.exe", "NvTmRep.exe"],
+      "commandPattern": "NvCpl\\.dll,\\s*NvStartup|ShadowPlay",
+      "reason": "NVIDIA GeForce Experience / legacy control panel helper: the display driver works without it (NVDisplay.Container is a service and is not touched): disabled."
+    },
+    {
+      "id": "amd-radeon-software", "classification": "ordinary", "group": "display", "app": "AMD Radeon Software",
+      "exe": ["RadeonSoftware.exe", "cnext.exe", "AMDRSSrcExt.exe", "AMDRSServ.exe"],
+      "reason": "AMD Radeon Software interface: the display driver works without it (the AMD services are not touched): disabled."
+    },
+    {
+      "id": "edge-startup-boost", "classification": "ordinary", "group": "browser", "app": "Microsoft Edge (startup boost)",
+      "exe": ["msedge.exe"],
+      "argumentsPattern": "--no-startup-window",
+      "reason": "Microsoft Edge pre-loading at sign-in: Edge starts normally when it is opened: disabled."
+    },
+    {
+      "id": "phone-link", "classification": "ordinary", "group": "utilities", "app": "Phone Link",
+      "packageFamilyPattern": "^Microsoft\\.YourPhone_8wekyb3d8bbwe$",
+      "reason": "Phone Link: starts when it is opened: disabled."
+    }
+  ]
+}
