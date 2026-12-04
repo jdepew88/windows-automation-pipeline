@@ -303,6 +303,19 @@ export const MIGRATIONS: Record<number, Migration> = {
       note: 'New in this version and left unchanged for this profile, so it generates what it did before: the five essential Start pins (Edge, Settings, Control Panel, Microsoft Store, File Explorer), removing the Microsoft XPS Document Writer, optional Print and Document Services components, Windows optional features (Virtual Machine Platform and WSL are on in new profiles), the "Windows SSD" system drive label, leaving OneNote out of Office, and the WDB status line in the setup windows. Turn them on under Start menu, Printers & peripherals, Windows optional features, Setup and Office.',
     };
   },
+
+  // v16 (post-deployment 5): Windows Update lifecycle until finalization with scheduled re-searches,
+  // the "resolve missing drivers" policy and concurrent application coordination. An older profile
+  // keeps generating what it did before: a single Windows Update run, its driver choice unchanged,
+  // applications after Windows Update.
+  15: (input) => {
+    const value: Record<string, unknown> = { ...input };
+    if (isObj(value.windowsUpdate)) value.windowsUpdate = { lifecycle: 'singleRun', recheckIntervalHours: 3, ...value.windowsUpdate };
+    return {
+      value,
+      note: 'New in this version and left unchanged for this profile, so it generates what it did before: Windows Update kept open for the whole deployment (searches again after restarts, every few hours and a final search before the deployment finishes), the "Resolve missing and necessary drivers" policy, and installing everyday applications while Windows Update is still working. Turn them on under Windows Update automation and Applications.',
+    };
+  },
 };
 
 /** Owner defaults before schema 12 for the values schema 12 changed (Owner-default (3)). */

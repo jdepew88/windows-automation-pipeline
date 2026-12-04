@@ -60,7 +60,7 @@ describe('schema 13 and the factory defaults', () => {
     expect(back.errors).toEqual([]);
     expect(back.profile!.display.optimizeScaling).toBe(false);
     // Everything else is what the schema 12 profile said.
-    const expected = { ...named(), schemaVersion: 15 } as Profile;
+    const expected = { ...named(), schemaVersion: SCHEMA_VERSION } as Profile;
     expected.display = { ...expected.display, optimizeScaling: false };
     expect(back.profile).toEqual(expected);
   });

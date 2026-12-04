@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 15,
+  "schemaVersion": 16,
   "profileName": "Owner default",
   "setup": {
     "languageMode": "unattended",
@@ -81,7 +81,9 @@
   },
   "windowsUpdate": {
     "enabled": true,
-    "drivers": "exclude",
+    "drivers": "resolveMissing",
+    "lifecycle": "untilFinalization",
+    "recheckIntervalHours": 3,
     "featureUpdates": "skip",
     "optionalUpdates": "install",
     "previewUpdates": true,
@@ -112,7 +114,7 @@
       "removed": [],
       "profileRevision": 3
     },
-    "coordination": "updatesFirst",
+    "coordination": "concurrent",
     "restartPolicy": "whenRequired",
     "registerAppInstaller": true,
     "onlineRepair": false,
@@ -165,7 +167,7 @@
   },
   "display": {
     "optimizeScaling": true,
-    "rule": "recommended",
+    "rule": "fixed",
     "fixedPercent": 125
   },
   "health": {

@@ -60,7 +60,7 @@ export interface EngineConfig {
   dataRoot: string;
   taskPath: string;
   taskName: string;
-  drivers: 'include' | 'exclude';
+  drivers: 'include' | 'exclude' | 'resolveMissing';
   featureUpdates: 'skip' | 'install';
   optionalUpdates: 'skip' | 'install';
   /** Engine 2.1.0 (schema 10): Windows and .NET Framework preview updates. */
@@ -104,7 +104,7 @@ export function parseKbList(text: string): { kbs: string[]; invalid: string[] } 
 }
 
 /** "followPolicy" resolves against the M1 policy that withholds drivers from Windows Update. */
-export function resolveDrivers(p: Profile): 'include' | 'exclude' {
+export function resolveDrivers(p: Profile): 'include' | 'exclude' | 'resolveMissing' {
   const d = p.windowsUpdate.drivers;
   if (d === 'followPolicy') return p.updates.excludeDrivers ? 'exclude' : 'include';
   return d;
