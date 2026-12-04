@@ -315,6 +315,16 @@ describe.skipIf(!onWindows)('PowerShell (Windows only)', () => {
     }
   }, 120_000);
 
+  it('Start Menu Organizer scenarios pass against synthetic .lnk/.url fixtures (temporary roots; the real Start menu is untouched)', async () => {
+    let out: string;
+    try {
+      out = await psAsync(['-File', script('../powershell/StartMenu.Tests.ps1')]);
+    } catch (e) {
+      throw new Error(`StartMenu.Tests.ps1 failed:\n${(e as { stdout?: string }).stdout ?? e}`);
+    }
+    expect(out).toMatch(/\b\d+ passed, 0 failed/);
+  }, 300_000);
+
   it('the engine builds exactly the WinGet commands the preview shows', () => {
     const engine = script('../../src/engine/applications/scripts/ApplicationEngine.ps1');
     const cases = [
