@@ -254,8 +254,10 @@ Test-Scenario 'primary report before the security software: written once with "f
     Invoke-ToSecurity
     $st = (Read-WddDeploymentState $script:Paths).State
     $snap = Get-WddSnapshot $script:Manifest $script:Paths $st
+    # The monitor writes it itself when it releases the security software (Step-WddSecurityRelease).
+    Assert-True $st.stages['security']['primaryReportUtc'] 'written by the monitor before the release'
     $w = Write-WddPrimaryReport $script:Manifest $script:Paths $st $snap
-    Assert-Equal $w.status 'Written' "written ($($w.message))"
+    Assert-Equal $w.status 'AlreadyWritten' "never written twice ($($w.message))"
     $j = Read-WddJson $w.json
     Assert-Equal "$($j.reportKind) $($j.final) $($j.overall) $($j.outcome) $($j.mainDeploymentOverall)" 'primary False SecurityInstallationPending InProgress Succeeded' 'never called complete'
     Assert-Equal $j.securityResult.state 'pending' 'security pending'

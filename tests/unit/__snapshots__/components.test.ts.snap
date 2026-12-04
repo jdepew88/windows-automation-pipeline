@@ -7745,13 +7745,15 @@ function Test-WdaConcurrent { param([hashtable] $Config) $c = $Config['coordinat
 
 &lt;#
     Engine 1.11.0: the Windows Update ready marker (contracts 2.2), or '' when it is absent. Its
-    path comes from the configuration (coordination.windowsUpdate.readyMarker), else
-    &lt;dataRoot&gt;\\state\\windows-update.ready.json. Returns its reason (or 'present') when it exists.
+    path is always &lt;dataRoot&gt;\\state\\windows-update.ready.json of the deployment
+    (Get-WdaDeploymentStateDir; the configured readyMarker is informational). Returns its reason (or
+    'present') when it exists.
 #&gt;
 function Get-WdaReadyMarker {
     param([hashtable] $Config)
-    $wu = $Config.coordination['windowsUpdate']
-    $path = $(if ($wu -is [System.Collections.IDictionary] -and [string] $wu['readyMarker'] -cmatch $script:LocalFolder) { [string] $wu['readyMarker'] } else { Join-Path (Join-Path $Config.dataRoot 'state') 'windows-update.ready.json' })
+    # Always below the deployment's own data folder (never an absolute path from the configuration),
+    # so a run with a relocated data folder (a test, a recovery copy) never reads another computer state.
+    $path = Join-Path (Get-WdaDeploymentStateDir $Config) 'windows-update.ready.json'
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return '' }
     $m = $null
     try { $m = Read-WdaJson $path } catch { }
@@ -8433,10 +8435,24 @@ function Enter-WdaInstallLockFair {
 &lt;# Engine 1.11.0: true when the orchestrator owns restarts (restartOwner = orchestrator); the engine then only requests them. #&gt;
 function Test-WdaOrchestratorRestarts { param([hashtable] $Config) ([string] $Config['restartOwner'] -eq 'orchestrator') }
 
-&lt;# Engine 1.11.0: this engine's restart request file (contracts 4): &lt;restartRequestsDir&gt;\\&lt;owner&gt;.json. #&gt;
+&lt;#
+    Engine 1.11.0: the deployment's main state folder (&lt;dataRoot&gt;\\state): for the security run, whose
+    data folder is &lt;dataRoot&gt;\\Security, the state folder of its parent. The ready marker and the
+    orchestrator's restart refusal live there.
+#&gt;
+function Get-WdaDeploymentStateDir {
+    param([hashtable] $Config)
+    $root = [string] $Config.dataRoot
+    if ((Split-Path -Leaf $root) -eq 'Security' -and [string] $Config.taskName -eq 'SecuritySoftware') { $root = Split-Path -Parent $root }
+    Join-Path $root 'state'
+}
+
+&lt;# Engine 1.11.0: this engine's restart request file (contracts 4): &lt;dataRoot&gt;\\state\\restart-requests\\&lt;owner&gt;.json. #&gt;
 function Get-WdaRestartRequestPath {
     param([hashtable] $Config)
-    $dir = $(if ([string] $Config['restartRequestsDir'] -cmatch $script:LocalFolder) { [string] $Config['restartRequestsDir'] } else { Join-Path (Join-Path $Config.dataRoot 'state') 'restart-requests' })
+    # &lt;dataRoot&gt;\\state\\restart-requests of this run (the security run: Security\\state\\restart-requests;
+    # the orchestrator reads both). Derived from the data folder, never from an absolute configured path.
+    $dir = Join-Path (Join-Path $Config.dataRoot 'state') 'restart-requests'
     $owner = ([string] $Config.taskName).Substring(0, 1).ToLowerInvariant() + ([string] $Config.taskName).Substring(1)
     @{ Dir = $dir; File = (Join-Path $dir "$owner.json"); Owner = $owner }
 }
@@ -8481,13 +8497,11 @@ function Test-WdaRestartRequested {
 &lt;#
     Engine 1.11.0: the orchestrator's refusal of further restarts in this boot (restart limit reached):
     &lt;dataRoot&gt;\\state\\restart-declined.json { declinedUtc, bootTimeUtc, reason }, written in the main
-    deployment's state folder (the parent of the restart-requests folder), so the security run reads
-    the same file. Returns the reason ('' when there is no refusal for the current boot).
+    deployment's state folder (Get-WdaDeploymentStateDir), so the security run reads the same file. Returns the reason ('' when there is no refusal for the current boot).
 #&gt;
 function Get-WdaRestartDeclined {
     param([hashtable] $Config)
-    $dir = Split-Path -Parent (Get-WdaRestartRequestPath $Config).Dir
-    $file = Join-Path $dir 'restart-declined.json'
+    $file = Join-Path (Get-WdaDeploymentStateDir $Config) 'restart-declined.json'
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return '' }
     $m = $null
     try { $m = Read-WdaJson $file } catch { }
@@ -23450,9 +23464,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "version": "1.11.0",
   "releaseTag": "app-engine-1.11.0",
   "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-  "sourceCommit": "3425e5c4559230ff3eca030872cf87a70aa0bad7",
+  "sourceCommit": "bf702c397ee24dffc50738f5a5bf6d674b7d7d93",
   "configSchemaVersion": 1,
-  "createdUtc": "2026-12-04T05:10:04Z",
+  "createdUtc": "2026-12-04T05:38:34Z",
   "signer": {
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
@@ -23462,9 +23476,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "name": "ApplicationEngine.ps1",
       "packagePath": "scripts/applications/ApplicationEngine.ps1",
-      "size": 343060,
-      "sha256": "3B2BC4A9C654102F5176601DCB35510A77858F9F153458DC45BFF7B166C986C5",
-      "textSha256": "C5723C6BB81C322173899FABA68DC4C8E26645F6D6CB48E57AC905219974C648",
+      "size": 343676,
+      "sha256": "7BCC5D946886933566BAF0298744AB3616979918386438D9C5175AE2FCAE3F40",
+      "textSha256": "861E0FFABDA6B33EFEF58894076FB134D3E59FC1E151EAB2D4D1960EAEF3B817",
       "required": true
     },
     {
@@ -23498,8 +23512,8 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 -----BEGIN SSH SIGNATURE-----
 U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg64S6CDs0oGXLfVtw5PyPreI9bL
 YW/Z4D8sKOW2tFUbgAAAASd2RiLWVuZ2luZS1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABT
-AAAAC3NzaC1lZDI1NTE5AAAAQGOywJaqKESN/ynVVBlaT51Dwpzadt7BfgRCvNvOp+LYJf
-SeNNBlJ6Lga4NBaniQb1jQ8guNTZQEFQ8B+mhf1AM=
+AAAAC3NzaC1lZDI1NTE5AAAAQJ4i//yM4HVsgmBgj1Tbz/Rcz/evYkQN2wYD8uMp3cT1N8
+zBdzXoSzwAvSgn/Wv2cKV2ZcGvpMjSJ+5Z0W52MwY=
 -----END SSH SIGNATURE-----
 		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\allowed_signers">
@@ -23609,7 +23623,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "0A6AC23CAFC5F5B6",
+  "packageId": "84BB29E8287E2C4F",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -23623,14 +23637,14 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     "version": "1.11.0",
     "releaseTag": "app-engine-1.11.0",
     "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-    "sourceCommit": "3425e5c4559230ff3eca030872cf87a70aa0bad7",
-    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/3425e5c4559230ff3eca030872cf87a70aa0bad7/src/engine/applications/scripts",
+    "sourceCommit": "bf702c397ee24dffc50738f5a5bf6d674b7d7d93",
+    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/bf702c397ee24dffc50738f5a5bf6d674b7d7d93/src/engine/applications/scripts",
     "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.11.0",
     "configSchemaVersion": 1,
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
     "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs",
-    "manifestSha256": "84150CD38A46161B4B95612BB0A75D3B95D5DC471384D6A58ECF5509F938E0EC",
+    "manifestSha256": "317CC7C11DBA2F4F59808E83697C3E671384EF86C5C58A7B3A1B699CDB7B04FC",
     "files": {
       "manifest": "release/wdb-engine-release.json",
       "signature": "release/wdb-engine-release.json.sig",
@@ -24382,9 +24396,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 343060,
-      "sha256": "3B2BC4A9C654102F5176601DCB35510A77858F9F153458DC45BFF7B166C986C5",
-      "textSha256": "C5723C6BB81C322173899FABA68DC4C8E26645F6D6CB48E57AC905219974C648",
+      "size": 343676,
+      "sha256": "7BCC5D946886933566BAF0298744AB3616979918386438D9C5175AE2FCAE3F40",
+      "textSha256": "861E0FFABDA6B33EFEF58894076FB134D3E59FC1E151EAB2D4D1960EAEF3B817",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -24423,16 +24437,16 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
       "path": "release/wdb-engine-release.json",
       "role": "release",
       "size": 1916,
-      "sha256": "84150CD38A46161B4B95612BB0A75D3B95D5DC471384D6A58ECF5509F938E0EC",
-      "textSha256": "84150CD38A46161B4B95612BB0A75D3B95D5DC471384D6A58ECF5509F938E0EC",
+      "sha256": "317CC7C11DBA2F4F59808E83697C3E671384EF86C5C58A7B3A1B699CDB7B04FC",
+      "textSha256": "317CC7C11DBA2F4F59808E83697C3E671384EF86C5C58A7B3A1B699CDB7B04FC",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json"
     },
     {
       "path": "release/wdb-engine-release.json.sig",
       "role": "release",
       "size": 313,
-      "sha256": "1B759721DBD8ACACCA39ED39AF6C16803E25A8C5A242569ED45B189457224AF8",
-      "textSha256": "1B759721DBD8ACACCA39ED39AF6C16803E25A8C5A242569ED45B189457224AF8",
+      "sha256": "AA8D75EE25D9357C153A65AEE109BA2895183919CCCFECDB3CE34A1F15D5B9C0",
+      "textSha256": "AA8D75EE25D9357C153A65AEE109BA2895183919CCCFECDB3CE34A1F15D5B9C0",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json.sig"
     },
     {
