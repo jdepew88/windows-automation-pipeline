@@ -100,6 +100,8 @@ function names(ids: string[] | undefined): string {
 }
 
 export function recommendationOf(e: CatalogEntry): Recommendation | undefined {
+  // The catalog's own recommendation (contracts §6) wins over the website's list.
+  if (e.recommended) return { label: 'WDB Recommended', note: e.recommended.note };
   return WDB_RECOMMENDED[e.id];
 }
 
@@ -108,6 +110,8 @@ export function guidanceBadges(e: CatalogEntry): HTMLElement[] {
   const out: HTMLElement[] = [];
   const r = recommendationOf(e);
   if (r) out.push(h('span', { class: 'badge ok wdb-recommended', title: r.note, 'data-recommended': e.id }, icon('star'), r.label));
+  if (e.availability?.status === 'unavailableUnattended') out.push(h('span', { class: 'badge warn', title: `${e.availability.reason} (checked ${e.availability.checkedAt})`, 'data-unavailable': e.id }, 'not installed unattended at the moment'));
+  if (e.bulkExcluded) out.push(h('span', { class: 'badge muted', title: e.bulkExcluded, 'data-bulk-excluded': e.id }, 'not in Install All'));
   const d = DISCLOSURES[e.id];
   if (d) out.push(h('span', { class: 'badge muted', title: `${d.note}${d.alternatives?.length ? ` Alternatives: ${names(d.alternatives)}.` : ''}`, 'data-disclosure': e.id }, 'account / licence notes'));
   return out;
@@ -116,12 +120,15 @@ export function guidanceBadges(e: CatalogEntry): HTMLElement[] {
 export function guidanceNote(e: CatalogEntry): HTMLElement | null {
   const r = recommendationOf(e);
   const d = DISCLOSURES[e.id];
-  if (!r && !d) return null;
+  const held = e.availability?.status === 'unavailableUnattended' ? e.availability : undefined;
+  if (!r && !d && !held && !e.bulkExcluded) return null;
   return h(
     'span',
     { class: 'choice-desc guidance-note' },
     r ? h('span', {}, h('strong', {}, `${r.label} — ${e.displayName}. `), r.note, ' ') : null,
     d ? h('span', {}, d.note, d.alternatives?.length ? ` Alternatives: ${names(d.alternatives)}.` : '') : null,
+    held ? h('span', {}, ` Not installed unattended at the moment: ${held.reason} The integrity check is never bypassed.`) : null,
+    e.bulkExcluded ? h('span', {}, ` Not selected by Install All: ${e.bulkExcluded}`) : null,
   );
 }
 

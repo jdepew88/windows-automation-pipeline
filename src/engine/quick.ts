@@ -21,7 +21,8 @@ import { NETWORK_READINESS_LABEL, NO_NETWORK_TITLE, NO_NETWORK_WARNING, networkR
 import { officeActive } from './office';
 import { recentActivityExceptions, recentActivityState } from './recent-activity';
 /** Everyday Essentials in their documented installation order (tier 1, priority.ts). */
-export const EVERYDAY_ESSENTIAL_IDS: readonly string[] = ['chrome', '7zip', 'sumatrapdf', 'notepadpp', 'teracopy', 'everything', 'bitwarden'];
+export { ESSENTIAL_ORDER as EVERYDAY_ESSENTIAL_IDS } from './applications/priority';
+import { ESSENTIAL_ORDER as EVERYDAY_ESSENTIAL_IDS } from './applications/priority';
 
 import { PROFILE_FILE_NAME } from './deployment';
 

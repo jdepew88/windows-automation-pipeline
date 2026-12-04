@@ -132,6 +132,22 @@ describe.skipIf(!onWindows)('PowerShell (Windows only)', () => {
     }
   }, 240_000);
 
+  it('schema 16 system readiness scenarios pass: device classes, graphics, security verification, primary report', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wdd-readiness-'));
+    try {
+      writeDeploymentFixture(dir);
+      let out: string;
+      try {
+        out = await psAsync(['-File', script('../powershell/HealthReadiness.Tests.ps1'), '-Fixture', dir]);
+      } catch (e) {
+        throw new Error(`HealthReadiness.Tests.ps1 failed:\n${(e as { stdout?: string }).stdout ?? e}`);
+      }
+      expect(out).toMatch(/\b\d+ passed, 0 failed/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 240_000);
+
   it('schema 16 lifecycle scenarios pass: finalization signal, monitoring, restart requests, primary report before security', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wdd-lifecycle-'));
     try {

@@ -1,4 +1,5 @@
 import ownerDefaultJson from '../../../profiles/owner-default.json';
+import { catalogRemovals, resolveSelection } from '../applications/selection';
 import { ProfileSchema, SCHEMA_VERSION, type Profile } from '../schema/profile';
 import { migrate } from './migrations';
 
@@ -99,6 +100,9 @@ export function importProfile(text: string): ImportResult {
       warnings,
     };
   }
+  // Schema 16: applications that are no longer in the WDB catalog are named (kept, never installed, never substituted).
+  const removed = catalogRemovals(resolveSelection(parsed.data.applications.selection));
+  if (removed.message) warnings.push(removed.message);
   const missing = missingRedactedSecrets(parsed.data);
   if (missing.length) {
     warnings.push(`Passwords were left out of this profile when it was saved: enter ${missing.map((x) => REDACTED_LABEL[x]).join(' and ')} again before generating a package (or choose "no password" or another connection on purpose).`);
