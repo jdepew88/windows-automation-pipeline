@@ -26,7 +26,9 @@ const keys = (r: ReturnType<typeof resolveSelection>) => installable(r).map((p) 
 describe('apps removed from the automated catalog', () => {
   it('every removal has a reason, a date and its former id, and the former id is no longer an entry', () => {
     const removed = CATALOG_EXCLUDED.filter((x) => x.removed);
-    expect(removed.map((x) => x.removed!.formerId).sort()).toEqual(['amazon-music', 'whiteboard']);
+    expect(removed.map((x) => x.removed!.formerId).sort()).toEqual([
+      'amazon-music', 'aomei-backupper', 'blender', 'dotnet-framework-35', 'geforce-now', 'glary-utilities', 'kindle', 'logitech-ghub', 'nzxt-cam', 'psplus', 'termius', 'whiteboard', 'windsurf',
+    ]);
     for (const x of removed) {
       expect(x.reason.length).toBeGreaterThan(20);
       expect(catalogEntryById(x.removed!.formerId)).toBeUndefined();
@@ -41,7 +43,7 @@ describe('apps removed from the automated catalog', () => {
     const r = resolveSelection(base((s) => s.added.push(removedRef, ref('winget', 'Git.Git', 'Git'))));
     const p = r.packages.find((x) => x.key.endsWith(removedRef.packageIdentifier.toLowerCase()))!;
     expect(p.resolution).toBe('unresolved');
-    expect(p.reason).toMatch(/removed from the automated catalog on 2026-11-27: .*not installed; remove it or choose another application/);
+    expect(p.reason).toMatch(/^Microsoft Whiteboard is no longer in the WDB catalog: it was removed from the automated catalog on 2026-11-27\. .*not installed; remove it or choose another application\. Nothing replaces it automatically\.$/);
     expect(keys(r)).not.toContain(p.key);
     expect(keys(r)).toContain('winget:git.git');
     expect(r.notices.some((n) => n.key === p.key && n.kind === 'warning')).toBe(true);
@@ -52,7 +54,7 @@ describe('apps removed from the automated catalog', () => {
     const r = generate(p);
     expect(r.ok).toBe(true);
     expect(r.issues.filter((i) => i.severity === 'error')).toEqual([]);
-    expect(r.issues.some((i) => i.severity === 'warning' && /Microsoft Whiteboard was removed from the automated catalog/.test(i.message))).toBe(true);
+    expect(r.issues.some((i) => i.severity === 'warning' && /Microsoft Whiteboard is no longer in the WDB catalog/.test(i.message))).toBe(true);
     // Not in the engine's install list; reported to it as unresolved (with the reason) instead.
     const cfg = applicationsConfig(p);
     expect(cfg.packages.some((x) => x.packageIdentifier === '9MSPC6MP8FM4')).toBe(false);

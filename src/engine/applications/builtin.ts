@@ -64,9 +64,10 @@ const fileSchema = (version: ProfileRevision) =>
         if (new Set(all).size !== all.length) issue(`${p.id}: an app is listed twice`);
         for (const id of all) {
           const e = catalogEntryById(id);
-          // Revision 1 is frozen: an app removed from the catalog since stays named there; it resolves
-          // to a "removed" warning and is never installed. The current revision must not name one.
-          if (!e && version === 1 && removalForCatalogId(id)) continue;
+          // Earlier revisions are frozen: an app removed from the catalog since stays named there; it
+          // resolves to a "no longer in the WDB catalog" warning (a recommendation of it is dropped) and
+          // is never installed or replaced. The current revision must not name one.
+          if (!e && version !== CURRENT_PROFILE_REVISION && removalForCatalogId(id)) continue;
           if (!e) issue(`${p.id}: unknown catalog id ${id}`);
           else if (!entryKey(e)) issue(`${p.id}: ${id} has no package and cannot be selected`);
         }

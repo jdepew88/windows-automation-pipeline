@@ -12,7 +12,7 @@ import { verifySpec, type VerifySpec } from './catalog';
 import { RESULTS_JSON_SCHEMA } from './results';
 import { migrationConfig, restorePlanText, settingsRestoreActive, settingsRestoreConfig, migrationActive } from '../migration/plan';
 import { DRIVER_STAGE } from '../drivers/contract';
-import { installsLast } from './priority';
+import { TIER_LABELS, installsLast } from './priority';
 
 /**
  * Phase 3 application provisioning: engine configuration, the exact WinGet commands, the plan
@@ -291,7 +291,9 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
     })),
     unresolved: sel.packages
       .filter((x) => !sec && x.resolution === 'unresolved')
-      .map((x) => ({ key: x.key, packageIdentifier: x.ref.packageIdentifier, source: x.ref.source, displayName: x.displayName, reason: x.reason ?? '', ...(x.excludedFromCatalog?.removed ? { removed: true as const } : {}) })),
+      // removed: reported as Skipped, not as a failure. Schema 16: also an entry held back as not
+      // installable unattended (availability), which the deployment deliberately does not install.
+      .map((x) => ({ key: x.key, packageIdentifier: x.ref.packageIdentifier, source: x.ref.source, displayName: x.displayName, reason: x.reason ?? '', ...(x.excludedFromCatalog?.removed || x.unavailable ? { removed: true as const } : {}) })),
     manual: (sec ? [] : manualItems(sel)).map((x) => ({ key: x.key, displayName: x.displayName, instructions: x.catalog?.manual?.instructions ?? 'Install it manually.', url: x.catalog?.manual?.url ?? '' })),
     deselected: sel.removed
       .filter((x) => !sec && x.resolution !== 'unresolved')
@@ -319,7 +321,8 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
 const crlf = (s: string): string => s.replace(/\r?\n/g, '\r\n');
 
 function note(x: PlannedPackage): string {
-  const n: string[] = [];
+  // Schema 16: the installation tier (an order among the selected applications, never a reason to install).
+  const n: string[] = [`tier ${x.tier}: ${TIER_LABELS[`${x.tier}`]}`];
   if (x.resolution === 'unverified') n.push('identifier not verified in the catalog; availability is checked on the device');
   if (x.interaction === 'required') n.push('needs interaction: recorded as RequiresInteraction, not attempted');
   if (x.interaction === 'mayPrompt') n.push('installer may prompt');
@@ -341,7 +344,13 @@ export function planPreview(p: Profile, sel: SelectionResult = resolveSelection(
     'Nothing has been installed. This is what ApplicationEngine.ps1 will do, in this order.',
     '',
     `Runs as:       the signed-in user, elevated (scheduled task ${TASK_PATH}${APP_TASK_NAME})`,
-    `Coordination:  ${a.coordination === 'updatesFirst' ? 'updates first' : a.coordination}${p.windowsUpdate.enabled ? ' - waits for the Windows Update stage to finish' : ' - Windows Update automation is off, so it does not wait'}`,
+    `Coordination:  ${
+      !p.windowsUpdate.enabled
+        ? `${a.coordination === 'updatesFirst' ? 'updates first' : 'concurrent'} - Windows Update automation is off, so it does not wait`
+        : a.coordination === 'updatesFirst'
+          ? 'updates first - waits for the Windows Update stage to finish'
+          : `concurrent - installs once Windows Update has handled its prerequisites and missing drivers (its ready marker), or is final, or after ${a.waitForUpdatesHours} h; downloads and hash checks start at once`
+    }`,
     `WinGet:        checked first; ${a.registerAppInstaller ? 'App Installer registration is attempted if needed' : 'no registration'}${a.onlineRepair ? ', then online repair (Microsoft.WinGet.Client)' : ''}`,
     `Restarts:      ${a.restartPolicy === 'whenRequired' ? `when a package requires one (at most ${a.maxReboots})` : 'never (packages that need one are reported RequiresRestart)'}`,
     `Attempts:      ${a.recovery.automaticRetry ? `up to ${a.maxAttemptsPerPackage} per package for temporary failures (waits ${RETRY_TIMING.baseDelaySeconds} s, then doubling, at most ${RETRY_TIMING.maxDelaySeconds / 60} min)` : '1 per package (automatic retry off; use the recovery tool)'}, ${a.packageTimeoutMinutes} min timeout each`,
@@ -365,14 +374,19 @@ export function planPreview(p: Profile, sel: SelectionResult = resolveSelection(
     if (n) lines.push(`     ${n}`);
     if (x.interaction !== 'required') lines.push(`     winget ${wingetArguments('install', x.ref).join(' ')}`);
   });
-  const unresolved = sel.packages.filter((x) => x.resolution === 'unresolved' && !x.excludedFromCatalog?.removed);
+  const unresolved = sel.packages.filter((x) => x.resolution === 'unresolved' && !x.excludedFromCatalog?.removed && !x.unavailable);
   if (unresolved.length) {
     lines.push('', 'Not installed (unresolved; reported as Unavailable):');
     for (const x of unresolved) lines.push(`  - ${x.displayName} [${x.ref.source}: ${x.ref.packageIdentifier}]: ${x.reason}`);
   }
+  const held = sel.packages.filter((x) => x.resolution === 'unresolved' && x.unavailable);
+  if (held.length) {
+    lines.push('', 'Not installed (not installable unattended at the moment; reported as Skipped):');
+    for (const x of held) lines.push(`  - ${x.displayName} [${x.ref.source}: ${x.ref.packageIdentifier}]: ${x.reason}`);
+  }
   const removed = sel.packages.filter((x) => x.resolution === 'unresolved' && x.excludedFromCatalog?.removed);
   if (removed.length) {
-    lines.push('', 'Not installed (removed from the automated catalog; reported as Skipped):');
+    lines.push('', 'Not installed (no longer in the WDB catalog; reported as Skipped):');
     for (const x of removed) lines.push(`  - ${x.displayName} [${x.ref.source}: ${x.ref.packageIdentifier}]: ${x.reason}`);
   }
   const manual = manualItems(sel);
