@@ -122,13 +122,23 @@ Repeat with `-Mode Categorize -ConfigPath C:\WDB-SMO\start-menu-config.json` if 
 
 ## 5. Restore (elevated)
 
+Restore works like an undo stack: every Apply that changes something makes one backup (an Apply that
+changes nothing makes none); a restored backup is marked `restored` in its manifest.
+
 ```powershell
+# The original layout (before the first Apply): undoes every Apply, newest first.
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\WDB-SMO\scripts\Organize-StartMenu.ps1 -Restore -All -TargetUser S-1-5-21-...-1001 -BackupRoot C:\WDB-SMO\Backups -ReportPath C:\WDB-SMO\restore-all ; $LASTEXITCODE
+# Only the layout before the last change (the newest backup not restored yet). Run again to step further back.
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\WDB-SMO\scripts\Organize-StartMenu.ps1 -Restore -TargetUser S-1-5-21-...-1001 -BackupRoot C:\WDB-SMO\Backups -ReportPath C:\WDB-SMO\restore ; $LASTEXITCODE
 ```
 
-(`-BackupId <id>` restores a specific backup; without it, the latest.) Expected exit 0 and
-`restore\start-menu-organizer-restore.txt` with `Restored: N`. A file that appeared at an original place
-since Apply is never overwritten (exit 10, reported as a collision).
+(`-BackupId <id>` restores that one backup.) Expected exit 0 and `start-menu-organizer-restore.txt` naming
+the backups restored. Shortcuts added since (new applications) are kept where they were added; a file that
+appeared at an original place is never overwritten (exit 10, reported as a collision). With nothing left to
+restore: exit 0, "Nothing to restore".
+
+Test the chain once: Apply (Flatten), install or copy one new shortcut into a new folder, Apply again,
+Apply a third time (no new backup), then `-Restore -All`: the original layout plus the new shortcut.
 
 ## 6. Byte-for-byte comparison (optional)
 
