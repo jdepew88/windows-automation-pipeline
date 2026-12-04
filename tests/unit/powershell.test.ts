@@ -325,6 +325,16 @@ describe.skipIf(!onWindows)('PowerShell (Windows only)', () => {
     expect(out).toMatch(/\b\d+ passed, 0 failed/);
   }, 300_000);
 
+  it('Startup Application Cleanup scenarios pass on a simulated computer (the real registry and Startup folders are never used)', async () => {
+    let out: string;
+    try {
+      out = await psAsync(['-File', script('../powershell/StartupCleanup.Tests.ps1')]);
+    } catch (e) {
+      throw new Error(`StartupCleanup.Tests.ps1 failed:\n${(e as { stdout?: string }).stdout ?? e}`);
+    }
+    expect(out).toMatch(/StartupCleanup: \d+ passed, 0 failed/);
+  }, 300_000);
+
   it('the engine builds exactly the WinGet commands the preview shows', () => {
     const engine = script('../../src/engine/applications/scripts/ApplicationEngine.ps1');
     const cases = [
