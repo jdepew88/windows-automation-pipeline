@@ -138,11 +138,20 @@ Drive, Disk Drill, OSFMount, Autodesk Access, Adobe Creative Cloud, Microsoft 36
 SUPERAntiSpyware. The full machine list is `unversionedInstallerUrl` in the JSON (a heuristic: it also
 lists URLs carrying a build number instead of the version).
 
+## Security products (Agent 3's research, applied 2026-12-03)
+
+From `docs/post-deployment-5/security-products.json` (branch feature/pd5-system-readiness):
+
+- Avira, Avast, AVG, Malwarebytes, SUPERAntiSpyware: Agent 3's descriptions, selection warnings, `availability` records and `securityCenterName` (Avira, Avast, AVG, Malwarebytes). Avira and SUPERAntiSpyware carry `bulkExcluded` (Avira quarantined WDB components on deployment 5; SUPERAntiSpyware code 52 drivers, reported by the owner). Validation records and conflict groups unchanged.
+- **Bitdefender Antivirus Free**: a **manual** entry (no package; `https://www.bitdefender.com/en-us/consumer/free-antivirus`; `Install after the deployment: requires a Bitdefender Central account; WDB keeps Microsoft Defender until then.`), conflict group `realtime-antivirus`, `alternateIds: ['Bitdefender.Bitdefender']` (recognised, never installed). The only WinGet package is the 2022 online agent without a silent mode; the Store listing XP9K931FWBP5V5 is Total Security (a trial) and is never used.
+- ESET NOD32 not added (subscription / trial).
+- `securityCenterName` is a new optional catalog field (brand word shown by Windows Security).
+
 ## Counts
 
 | | Before | After |
 | --- | --- | --- |
-| Catalog entries | 288 | **277** (254 WinGet, 12 Store, 4 portable, 7 manual) |
+| Catalog entries | 288 | **278** (254 WinGet, 12 Store, 4 portable, 8 manual, incl. Bitdefender Antivirus Free) |
 | Install All eligible | 264 | **254** |
-| Held by Install All | 24 | 23: manual 7, hardware 11, conflict 3, unavailable 1 (PowerISO), excluded 1 (SUPERAntiSpyware) |
+| Held by Install All | 24 | 24: manual 8, hardware 11, conflict 3, unavailable 1 (PowerISO), excluded 1 (SUPERAntiSpyware) |
 | Removal records | 2 | 13 |

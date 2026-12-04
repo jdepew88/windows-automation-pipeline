@@ -1,6 +1,6 @@
 # Unified application catalog and profile rebuild (2026-11-26)
 
-> **Update 2026-12-03 (post-deployment 5):** 277 entries (254 WinGet, 12 Store, 4 portable, 7 manual),
+> **Update 2026-12-03 (post-deployment 5):** 278 entries (254 WinGet, 12 Store, 4 portable, 8 manual),
 > 254 eligible for Install All. Owner removals, PowerISO held back, SUPERAntiSpyware out of Install All,
 > .NET Framework 3.5 moved to Windows features and installation tiers: see
 > [../post-deployment-5/catalog-audit.md](../post-deployment-5/catalog-audit.md). The counts below are

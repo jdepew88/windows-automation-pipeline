@@ -66,7 +66,7 @@ describe('post-deployment 5 removals', () => {
       if (id !== 'Termius.Termius') expect(x!.reason, id).toMatch(/^Owner decision .*reported failure "(HTTP 40[34]|installer hash mismatch|installer failed)".*still exists/);
     }
     expect(CATALOG_EXCLUDED.find((e) => e.removed?.formerId === 'termius')!.reason).toMatch(/no verified, straightforward fix.*hash matches/);
-    expect(CATALOG.length).toBe(277);
+    expect(CATALOG.length).toBe(278);
   });
 
   it('an older profile that selects them imports with a "no longer in the WDB catalog" notice; nothing installs or replaces them', () => {
@@ -131,7 +131,7 @@ describe('availability and Install All', () => {
 
   it('SUPERAntiSpyware is never selected by Install All (code 52 drivers), and warns when ticked by hand', () => {
     const plan = bulkCatalogPlan();
-    expect(plan.held.find((x) => x.entry.id === 'superantispyware')).toMatchObject({ reason: 'excluded', detail: expect.stringMatching(/SASKUTIL.*SASDIFSV.*code 52/) });
+    expect(plan.held.find((x) => x.entry.id === 'superantispyware')).toMatchObject({ reason: 'excluded', detail: expect.stringMatching(/signature verification \(code 52\)/) });
     const r = resolveSelection(add('superantispyware'));
     expect(r.notices.some((n) => /code 52/.test(n.message))).toBe(true);
   });
@@ -146,7 +146,7 @@ describe('availability and Install All', () => {
     for (const id of ['poweriso', 'superantispyware', 'avast', 'avg', 'avira']) expect(held.has(id), id).toBe(true);
     for (const p of r.packages) expect(held.has(p.catalog?.id ?? ''), p.displayName).toBe(false);
     const plan = bulkCatalogPlan();
-    expect([plan.eligible.length, CATALOG.length]).toEqual([254, 277]);
+    expect([plan.eligible.length, CATALOG.length]).toEqual([254, 278]);
   });
 });
 
@@ -196,5 +196,28 @@ describe('installation tiers (contracts §6)', () => {
     expect(order.at(-1)).toBe('malwarebytes');
     const p = profile((x) => (x.applications.selection = add('docker-desktop', 'chrome', 'malwarebytes')));
     expect(applicationsConfig(p).packages.map((x) => x.packageIdentifier)).not.toContain('Malwarebytes.Malwarebytes');
+  });
+});
+
+describe('security products (Agent 3 research, 2026-12-03)', () => {
+  it('Bitdefender Antivirus Free is a manual entry in the antivirus group, never a package, never the Store Total Security trial', () => {
+    const e = catalogEntryById('bitdefender-free')!;
+    expect(e).toMatchObject({ packageIdentifier: null, source: 'none', method: 'manual', interaction: 'required', conflictGroup: 'realtime-antivirus', securityCenterName: 'Bitdefender', manual: { url: 'https://www.bitdefender.com/en-us/consumer/free-antivirus' } });
+    expect(e.manual!.instructions).toBe('Install after the deployment: requires a Bitdefender Central account; WDB keeps Microsoft Defender until then.');
+    expect(CATALOG.some((x) => x.packageIdentifier === 'XP9K931FWBP5V5')).toBe(false);
+    expect(bulkCatalogPlan().held.find((x) => x.entry.id === 'bitdefender-free')).toMatchObject({ reason: 'manual' });
+    const r = resolveSelection(add('bitdefender-free'));
+    expect(installable(r)).toEqual([]);
+    // Two real-time products selected by hand are a conflict, also when one of them is manual.
+    expect(resolveSelection(add('bitdefender-free', 'avira')).groupConflicts).toHaveLength(1);
+  });
+
+  it('no ESET (paid / trial); Avira, Avast, AVG, Malwarebytes and SUPERAntiSpyware carry the researched warnings and Security Center names', () => {
+    expect(CATALOG.some((x) => /eset/i.test(`${x.displayName} ${x.packageIdentifier ?? ''}`))).toBe(false);
+    expect(catalogEntryById('avira')!.selectionWarning).toMatch(/quarantined Windows Deployment Builder components.*never adds antivirus exclusions/);
+    expect(catalogEntryById('avira')!.bulkExcluded).toMatch(/quarantined/);
+    expect(catalogEntryById('superantispyware')!.selectionWarning).toMatch(/never turns off driver signature enforcement/);
+    expect(['avira', 'avast', 'avg', 'malwarebytes'].map((id) => catalogEntryById(id)!.securityCenterName)).toEqual(['Avira', 'Avast', 'AVG', 'Malwarebytes']);
+    expect(['avira', 'avast', 'avg', 'malwarebytes', 'superantispyware'].every((id) => catalogEntryById(id)!.availability?.status === 'available')).toBe(true);
   });
 });

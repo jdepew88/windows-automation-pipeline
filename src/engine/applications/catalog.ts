@@ -149,7 +149,7 @@ const CatalogEntrySchema = z
     reboot: z.enum(['none', 'mayRequire', 'unknown']),
     notes: z.string().max(400).optional(),
     /** Shown as a warning whenever the app is selected (for example overlapping real-time protection). */
-    selectionWarning: z.string().max(500).optional(),
+    selectionWarning: z.string().max(800).optional(),
     /** At most one app of a conflict group can be selected. */
     conflictGroup: z.enum(Object.keys(CONFLICT_GROUPS) as [ConflictGroup, ...ConflictGroup[]]).optional(),
     portable: z.object({ executable: z.string().regex(PORTABLE_EXE), shortcut: z.string().regex(SHORTCUT_NAME) }).strict().optional(),
@@ -196,6 +196,11 @@ const CatalogEntrySchema = z
      *       installed unattended (not by Install All, not by a deployment): reported as skipped.
      */
     tags: z.array(z.enum(['essential'])).max(5).optional(),
+    /**
+     * Post-deployment 5 (Agent 3's security research): the brand word Windows Security shows for this
+     * product (root\SecurityCenter2 AntiVirusProduct displayName), for the security verification and panel.
+     */
+    securityCenterName: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 .+-]{0,39}$/).optional(),
     recommended: z.object({ by: z.literal('wdb'), note: z.string().min(1).max(300) }).strict().optional(),
     bulkExcluded: z.string().min(10).max(400).optional(),
     availability: z

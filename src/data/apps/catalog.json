@@ -2539,7 +2539,7 @@
       "packageIdentifier": "Malwarebytes.Malwarebytes",
       "source": "winget",
       "category": "security",
-      "description": "Anti-malware scanner. The free edition scans on demand next to Microsoft Defender or another antivirus.",
+      "description": "Anti-malware scanner. The free edition removes infections on demand next to Microsoft Defender or another antivirus; real-time protection is a Premium feature.",
       "architectures": [
         "x64",
         "x86"
@@ -2560,7 +2560,13 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget-pkgs a549889c manifests/m/Malwarebytes/Malwarebytes/5.7.3.376 (installer + Malwarebytes.Malwarebytes.locale.en-US.yaml): Malwarebytes 5.7.3.376, publisher Malwarebytes; exe; InstallModes lists silent; scope machine"
-      }
+      },
+      "availability": {
+        "status": "available",
+        "reason": "winget-pkgs Malwarebytes.Malwarebytes 5.8.2.430 (2026-12-02): offline installer, InstallModes silent (/VERYSILENT /NORESTART), scope machine. Vendor page: the free version is a cleanup tool; real-time protection is Premium. Whether a fresh installation starts a Premium trial is not stated on the page (not verified).",
+        "checkedAt": "2026-12-03"
+      },
+      "securityCenterName": "Malwarebytes"
     },
     {
       "id": "avast",
@@ -2568,7 +2574,7 @@
       "packageIdentifier": "XPDNZJFNCR1B07",
       "source": "msstore",
       "category": "security",
-      "description": "Real-time antivirus (Microsoft Store listing of the Avast installer, publisher AVAST Software).",
+      "description": "Real-time antivirus (free edition; Microsoft Store listing of Avast's offline installer, publisher AVAST Software). Avast Premium Security is offered inside the app; WDB never subscribes.",
       "architectures": [],
       "scope": "unknown",
       "installerType": "msstore (exe)",
@@ -2587,7 +2593,13 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget show --id XPDNZJFNCR1B07 --exact --source msstore (2026-11-27): Avast Free Antivirus, publisher AVAST  Software, installer type exe, offline distribution supported"
-      }
+      },
+      "availability": {
+        "status": "available",
+        "reason": "Microsoft Store listing XPDNZJFNCR1B07: Avast Free Antivirus 26.11.11250.3915, avast_free_antivirus_offline_setup.exe, Freemium, 'Free Trial: No'. Unattended reliability depends on the Store's installer switches and is verified only after installation (Windows Security registration).",
+        "checkedAt": "2026-12-03"
+      },
+      "securityCenterName": "Avast"
     },
     {
       "id": "avg",
@@ -2595,7 +2607,7 @@
       "packageIdentifier": "XP8BX2DWV7TF50",
       "source": "msstore",
       "category": "security",
-      "description": "Real-time antivirus (Microsoft Store listing of the AVG installer, publisher AVG Technologies).",
+      "description": "Real-time antivirus (free edition; Microsoft Store listing of AVG's offline installer, publisher AVG Technologies).",
       "architectures": [],
       "scope": "unknown",
       "installerType": "msstore (exe)",
@@ -2614,7 +2626,13 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget show --id XP8BX2DWV7TF50 --exact --source msstore (2026-11-27): AVG AntiVirus Free, publisher AVG Technologies, installer type exe, offline distribution supported"
-      }
+      },
+      "availability": {
+        "status": "available",
+        "reason": "Microsoft Store listing XP8BX2DWV7TF50: AVG AntiVirus Free 26.1.10738.3403, avg_antivirus_free_offline_setup.exe, Freemium, 'Free Trial: No'. Unattended reliability is verified only after installation (Windows Security registration).",
+        "checkedAt": "2026-12-03"
+      },
+      "securityCenterName": "AVG"
     },
     {
       "id": "avira",
@@ -2622,7 +2640,7 @@
       "packageIdentifier": "XPFD23M0L795KD",
       "source": "msstore",
       "category": "security",
-      "description": "Real-time antivirus (Microsoft Store listing of the Avira bootstrapper, publisher Avira).",
+      "description": "Real-time antivirus (free edition, Microsoft Store listing of the Avira bootstrapper, publisher Avira). The small installer downloads the product during installation.",
       "architectures": [],
       "scope": "unknown",
       "installerType": "msstore (exe)",
@@ -2631,7 +2649,7 @@
       "interaction": "mayPrompt",
       "accountSignIn": false,
       "reboot": "unknown",
-      "selectionWarning": "A third-party real-time antivirus makes Microsoft Defender Antivirus switch itself to passive mode; this deployment does not change Defender or Windows Firewall settings. The Avira bootstrapper downloads the product during installation.",
+      "selectionWarning": "A third-party real-time antivirus makes Microsoft Defender Antivirus switch itself to passive mode; this deployment does not change Defender or Windows Firewall settings. The Avira bootstrapper downloads the product during installation. Compatibility warning: on the fifth physical test deployment Avira Security quarantined Windows Deployment Builder components, which interfered with recovery and access to the reports (reported by the owner; the logs were not available to re-verify it). WDB installs it last, after its primary report is written, but the recovery tool and later health checks may be blocked by Avira afterwards. WDB never adds antivirus exclusions.",
       "conflictGroup": "realtime-antivirus",
       "publisher": "Avira",
       "kind": "application",
@@ -2641,6 +2659,51 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget show --id XPFD23M0L795KD --exact --source msstore (2026-11-27): Avira Security, publisher Avira, installer type exe, offline distribution supported"
+      },
+      "bulkExcluded": "Excluded from Install All: it quarantined Windows Deployment Builder components on the fifth test deployment (reported by the owner); select it individually only if it is specifically wanted.",
+      "availability": {
+        "status": "available",
+        "reason": "Microsoft Store listing XPFD23M0L795KD (Avira Security, Freemium, 'Free Trial: No', bootstrapper avira_____winstore_1.0.54.913.exe, version Unknown). Whether an Avira account is required was not verified (vendor page refused automated access).",
+        "checkedAt": "2026-12-03"
+      },
+      "securityCenterName": "Avira"
+    },
+    {
+      "id": "bitdefender-free",
+      "displayName": "Bitdefender Antivirus Free",
+      "packageIdentifier": null,
+      "source": "none",
+      "method": "manual",
+      "category": "security",
+      "description": "Real-time antivirus (free edition). Not installable unattended: install it by hand after the deployment, with the customer (a Bitdefender Central account is required). Microsoft Defender protects the computer until then.",
+      "website": "https://www.bitdefender.com/en-us/consumer/free-antivirus",
+      "architectures": [],
+      "scope": "unknown",
+      "installerType": "exe (online agent)",
+      "license": "Proprietary (free edition)",
+      "requires": [],
+      "interaction": "required",
+      "accountSignIn": true,
+      "reboot": "unknown",
+      "selectionWarning": "Not installed by WDB: the WinGet package is Bitdefender's online agent (bitdefender_online.exe, manifest from 2022) without a documented silent mode, and the free edition needs a Bitdefender Central account. The Microsoft Store listing is Bitdefender Total Security (a trial), a different edition that WDB never installs in its place. Microsoft Defender stays on.",
+      "conflictGroup": "realtime-antivirus",
+      "securityCenterName": "Bitdefender",
+      "manual": {
+        "reason": "The only WinGet package (Bitdefender.Bitdefender, 2022) is the online agent without a documented silent mode, and the free edition is installed by creating a Bitdefender Central account (vendor page, 2026-12-03).",
+        "instructions": "Install after the deployment: requires a Bitdefender Central account; WDB keeps Microsoft Defender until then.",
+        "url": "https://www.bitdefender.com/en-us/consumer/free-antivirus"
+      },
+      "publisher": "Bitdefender",
+      "kind": "application",
+      "removal": "caution",
+      "upgrade": "manual",
+      "alternateIds": [
+        "Bitdefender.Bitdefender"
+      ],
+      "validation": {
+        "status": "manual",
+        "checkedAt": "2026-12-03",
+        "method": "winget show --id Bitdefender.Bitdefender --exact; winget-pkgs b8ee5a3c manifests/b/Bitdefender/Bitdefender/26.0.1.233 installer manifest; vendor page"
       }
     },
     {
@@ -2649,7 +2712,7 @@
       "packageIdentifier": "SUPERAntiSpyware.SUPERAntiSpyware",
       "source": "winget",
       "category": "security",
-      "description": "On-demand anti-spyware scanner (free edition; real-time protection is a paid feature).",
+      "description": "On-demand anti-spyware scanner (free edition; real-time protection is a paid feature). Installs its own kernel drivers.",
       "architectures": [],
       "scope": "machine",
       "installerType": "exe",
@@ -2667,8 +2730,13 @@
         "checkedAt": "2026-11-27",
         "method": "winget-pkgs a549889c manifests/s/SUPERAntiSpyware/SUPERAntiSpyware/27.0.0.1292 (installer + SUPERAntiSpyware.SUPERAntiSpyware.locale.en-US.yaml): SUPERAntiSpyware 27.0.0.1292, publisher SUPERAntiSpyware.com; exe; InstallModes lists silent; scope machine"
       },
-      "bulkExcluded": "Not selected by Install All: after the fifth physical deployment its drivers (SASKUTIL, SASDIFSV) were reported with Device Manager code 52 (Windows cannot verify the driver signature), unresolved. Tick it by hand only if you need it.",
-      "selectionWarning": "Reported on the fifth physical deployment: its drivers SASKUTIL and SASDIFSV showed Device Manager code 52 (driver signature not verified), unresolved. Check Device Manager after installation."
+      "bulkExcluded": "Excluded from Install All: its kernel drivers failed Windows' signature verification (code 52) on the fifth test deployment; select it individually only if it is specifically wanted.",
+      "selectionWarning": "SUPERAntiSpyware installs kernel drivers (SASKUTIL, SASDIFSV). On the fifth physical test deployment Windows reported that their digital signatures could not be verified (Device Manager code 52), so they were not loaded (reported by the owner; logs not re-verified). WDB never turns off driver signature enforcement, Secure Boot or memory integrity. Select it only if it is specifically wanted.",
+      "availability": {
+        "status": "available",
+        "reason": "winget-pkgs SUPERAntiSpyware.SUPERAntiSpyware 27.0.0.1292 (release 2025-09-08): exe, InstallModes silent (/SILENT), scope machine.",
+        "checkedAt": "2026-12-03"
+      }
     },
     {
       "id": "vcredist-x64",

@@ -24,7 +24,7 @@ WinGetBootstrap.ps1, Install-ApplicationEngine.ps1 or WdbMigration.ps1 needs re-
 
 ## Catalog
 
-- **277 entries** (254 WinGet, 12 Store, 4 portable, 7 manual); **Install All eligible: 254** (was 288 / 264).
+- **278 entries** (254 WinGet, 12 Store, 4 portable, 8 manual); **Install All eligible: 254** (was 288 / 264).
 - Removed to `excluded` with `removed.date = 2026-12-03`: PlayStation Plus, Windsurf, Blender, Amazon Kindle,
   Glary Utilities, GeForce NOW, NZXT CAM, Logitech G HUB, AOMEI Backupper Standard (owner decision with
   the reported failure; the WinGet packages still exist), Termius (installer failure, hash verified OK, no
@@ -34,6 +34,7 @@ WinGetBootstrap.ps1, Install-ApplicationEngine.ps1 or WdbMigration.ps1 needs re-
 - Profiles: revisions 1 and 2 frozen and still name removed apps (resolved as removed, never recommended);
   revision 3 (current) only lost **optional** references (kindle, geforce-now, psplus, blender, windsurf,
   termius, logitech-ghub, nzxt-cam); defaults unchanged, so **no revision bump**.
+- Security products (Agent 3's security-products.json, applied at the lead's request): Avira/Avast/AVG/Malwarebytes/SUPERAntiSpyware descriptions, warnings, availability records and `securityCenterName`; `bulkExcluded` for Avira (quarantined WDB components) and SUPERAntiSpyware. **Bitdefender Antivirus Free** added as a **manual** entry with `conflictGroup: 'realtime-antivirus'` (no package; never the Store Total Security trial XP9K931FWBP5V5). ESET NOD32 not added (paid/trial). New optional field `securityCenterName` (catalog.ts). Install All honours `bulkExcluded` and never selects a primary real-time antivirus.
 - Ubuntu 24.04 is `silent` (first-start user name/password is setup, never a failure; never auto-started).
 - Evidence: see [catalog-audit.md](catalog-audit.md); bundled software: [bundled-software-audit.md](bundled-software-audit.md).
 
@@ -45,6 +46,7 @@ WinGetBootstrap.ps1, Install-ApplicationEngine.ps1 or WdbMigration.ps1 needs re-
 | `availability?: { status, reason, checkedAt }` | `CatalogEntry.availability`; helper `unavailableUnattended(entry)` | when `unavailableUnattended`: visible, not installable unattended, show reason + date (PowerISO) |
 | `bulkExcluded?: string` | `CatalogEntry.bulkExcluded` | "Not included in Install All" with the reason (SUPERAntiSpyware) |
 | `tags?: ['essential']` | `CatalogEntry.tags` | optional "Everyday Essential" marker |
+| `securityCenterName?: string` | `CatalogEntry.securityCenterName` | security panel / verification: the brand word Windows Security shows (Avira, Avast, AVG, Malwarebytes, Bitdefender) |
 | Install tier | `installTier(entry)` → `0..6 \| 'security'`; `TIER_LABELS`, `TIER_ORDER`, `ESSENTIAL_ORDER`; `PlannedPackage.tier` | tier label in plan/review; never a selection |
 | Install All held reasons | `bulk.ts` `HeldReason` adds `'unavailable'` and `'excluded'`; `HELD_LABEL` has their labels | the held list must show both new reasons |
 | Planned package | `PlannedPackage.unavailable?: { reason, checkedAt }` | resolution is `unresolved`; reported as Skipped |
@@ -97,7 +99,7 @@ WinGetBootstrap.ps1, Install-ApplicationEngine.ps1 or WdbMigration.ps1 needs re-
   (engine 1.11.0), `tests/powershell/Deployment.Tests.ps1` (engine 1.11.0), `applications-generate.test.ts`
   (owner default `concurrent`; Phase-2 profile keeps `singleRun`).
 - Not touched, lead must update: e2e constants (`tests/e2e/final-defaults.spec.ts` ELIGIBLE 264 → **254**,
-  `quick.spec.ts` and `unified-catalog.spec.ts` 288 → **277**); snapshots `generate`/`components`
+  `quick.spec.ts` and `unified-catalog.spec.ts` 288 → **278**); snapshots `generate`/`components`
   (engine text, release pin 1.11.0); `tests/unit/profiles.test.ts` expects `coordination: 'updatesFirst'`
   for owner defaults (now `concurrent`). The lead's manifest should carry
   `failureHandling.orchestrator.restartOwner = 'orchestrator'` and the coordinator must honour

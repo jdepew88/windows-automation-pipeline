@@ -19,8 +19,10 @@ type Rec = {
 };
 const RECORDS = audit.entries as unknown as Rec[];
 const record = (id: string) => RECORDS.find((r) => r.id === id);
+/** Post-deployment 5 (2026-12-03): a manual entry added after the audit (Agent 3's security research, docs/post-deployment-5/security-products.json). */
+const POST_AUDIT_MANUAL = ['bitdefender-free'];
 /** Schema 14: entries added after the audit carry their own record (catalog-additions.json). */
-const ADDED_IDS = new Set(additions.entries.map((r) => r.id));
+const ADDED_IDS = new Set([...additions.entries.map((r) => r.id), ...POST_AUDIT_MANUAL]);
 const AUDITED = CATALOG.filter((e) => !ADDED_IDS.has(e.id));
 const automated = AUDITED.filter((e) => !isManual(e));
 const lower = (s: string) => s.toLowerCase();

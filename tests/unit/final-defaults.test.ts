@@ -259,7 +259,7 @@ describe('Install All and Clear All', () => {
     expect(new Set(plan.eligible.map((x) => x.key)).size).toBe(plan.eligible.length);
     expect(plan.eligible.every((x) => !isManual(x.entry) && !x.entry.conflictGroup && !(x.entry.hardware?.vendors.length))).toBe(true);
     const by = (r: string) => plan.held.filter((h) => h.reason === r).map((h) => h.entry.id).sort();
-    expect(by('manual')).toEqual(['battlenet', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
+    expect(by('manual')).toEqual(['battlenet', 'bitdefender-free', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
     expect(by('conflict')).toEqual(['avast', 'avg', 'avira']);
     // Schema 16: held back with their reasons (hash mismatch; code 52 drivers).
     expect(by('unavailable')).toEqual(['poweriso']);
