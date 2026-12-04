@@ -293,3 +293,46 @@ Not run:
   That is read-only and takes a few seconds; it is not a WUA search.
 - **Real timing:** the startup trigger delay (2 min) and the hourly cadence were not exercised with
   real Task Scheduler timing.
+
+## Integration review fixes (engine side, on top of 16daf6a)
+
+- **The restart wait is bounded.** A restart request that is still pending in the same boot ends the
+  wait in three cases:
+  - `state\restart-declined.json` of this boot exists;
+  - 120 min have passed (`restartRequestWaitMinutes`);
+  - 30 min have passed once finalization runs (`restartRequestFinalizeWaitMinutes`). Set it to 0 to
+    end the wait at once.
+
+  The engine then searches once more and verifies, without installing. It finishes
+  `CompletedWithFollowUp` (lifecycle `CompletedWithWarnings`) with `updateState = RestartRequired`
+  and `result.restartRequired { reason, request, remainingAfterRestart }`. It never restarts itself.
+  The request file stays.
+- **Finalize signal while waiting:** it is recorded at once (`finalization.status = Running`,
+  `finalVerification = Running`).
+  - Deviation from "end the wait at once when the signal exists": a restart requested during
+    finalization is contract step 3, so the engine still waits up to 30 min for the orchestrator.
+    The orchestrator restarts within one or two monitor passes. Set
+    `restartRequestFinalizeWaitMinutes = 0` to end the wait at once instead.
+- **Boot comparisons:** `Test-WduSameBoot` compares parsed dates with 240 s tolerance; values that
+  are not dates are compared as text. It is used for:
+  - the pending restart;
+  - its own stale request;
+  - `afterRestart` detection;
+  - the restart chance of a failed update;
+  - `restart-declined.json`.
+
+  The shared `Test-WdbRestartPending` in the coordination region is unchanged, because both engines
+  must keep identical copies of that region. Agent 2 and the lead should change it in both together
+  if wanted.
+- **Lock fairness:** `Enter-WduInstallLockFair` first tries the lock at once. While it waits, it
+  writes `state\install-lock.waiting\windowsUpdate.json` `{ owner, sinceUtc, bootTimeUtc }`, and
+  deletes the file when it gets the lock or stops waiting. Lock-wait time is subtracted from the
+  active runtime (`maxRuntimeHours`).
+- **Tests:**
+
+  | Suite | Result |
+  | --- | --- |
+  | `WindowsUpdateLifecycle.Tests.ps1` | 24/24, 6 new |
+  | `Engine.Tests.ps1` | 67/67 |
+  | `UpdateRetry.Tests.ps1` | 18/18 |
+  | vitest `windows-update` and `windows-update-recovery` | passed |
