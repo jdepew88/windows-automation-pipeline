@@ -10,24 +10,24 @@ the real preview must run on the test PC (see `physical-test.md`).
 
 | Count | Value |
 | --- | --- |
-| inspected | 243 |
+| inspected | 252 |
 | uninstallers | 25 |
 | documentation | 39 |
 | websites | 14 |
 | promotional | 1 |
 | duplicates | 7 |
-| flattened | 47 |
-| emptyFolders | 55 |
+| flattened | 49 |
+| emptyFolders | 57 |
 | renamed | 27 |
 | categorized | 0 |
-| collectionsPreserved | 15 |
+| collectionsPreserved | 17 |
 | protected | 17 |
 | unresolved | 1 |
 | systemProfileTargets | 1 |
 | errors | 0 |
 | alternateLaunch | 20 |
 | removed | 106 |
-| moved | 47 |
+| moved | 49 |
 | collisions | 1 |
 | reparsePoints | 1 |
 | outsidePrograms | 1 |
@@ -43,6 +43,7 @@ Programs\7-Zip\7-Zip Help.lnk
 Programs\Accessibility\Magnify.lnk
 Programs\Accessibility\Narrator.lnk
 Programs\Accessories\Remote Desktop Connection.lnk
+Programs\Acme Uninstaller.lnk
 Programs\Administrative Tools\Event Viewer.lnk
 Programs\Administrative Tools\ODBC Data Sources (32-bit).lnk
 Programs\Administrative Tools\ODBC Data Sources (64-bit).lnk
@@ -72,6 +73,8 @@ Programs\calibre 64bit - E-book management\LRF viewer.lnk
 Programs\calibre 64bit - E-book management\User Manual.url
 Programs\CMake\CMake (cmake-gui).lnk
 Programs\CMake\CMake Documentation.lnk
+Programs\Contoso Suite\Contoso Editor.lnk
+Programs\Contoso Suite\Contoso Viewer.lnk
 Programs\CPUID\CPU-Z\CPU-Z Edit Config File.lnk
 Programs\CPUID\CPU-Z\CPU-Z.lnk
 Programs\CPUID\CPU-Z\Uninstall CPU-Z.lnk
@@ -95,6 +98,7 @@ Programs\Google Chrome.lnk
 Programs\Google Drive.lnk
 Programs\Google Earth Pro.lnk
 Programs\HandBrake\HandBrake 1.8.2.lnk
+Programs\HiBit Uninstaller.lnk
 Programs\HWiNFO64\HWiNFO Manual.lnk
 Programs\HWiNFO64\HWiNFO® 64.lnk
 Programs\HWiNFO64\Uninstall HWiNFO64.lnk
@@ -105,6 +109,7 @@ Programs\ImgBurn\ImgBurn.lnk
 Programs\ImgBurn\Uninstall ImgBurn.lnk
 Programs\Inkscape\Inkscape.lnk
 Programs\Inkscape\Inkview.lnk
+Programs\IObit Uninstaller\IObit Uninstaller.lnk
 Programs\KDE Connect\KDE Connect.lnk
 Programs\KeePassXC\KeePassXC Getting Started.lnk
 Programs\KeePassXC\KeePassXC User Guide.lnk
@@ -255,6 +260,7 @@ Programs\WinRAR\Console RAR manual.lnk
 Programs\WinRAR\What is new in the latest version.lnk
 Programs\WinRAR\WinRAR help.lnk
 Programs\WinRAR\WinRAR.lnk
+Programs\Wise Program Uninstaller\Wise Program Uninstaller.lnk
 Programs\XnView MP\XnView MP Help.lnk
 Programs\XnView MP\XnView MP Homepage.url
 Programs\XnView MP\XnView MP.lnk
@@ -268,6 +274,7 @@ Programs\7-Zip.lnk
 Programs\Accessibility\Magnify.lnk
 Programs\Accessibility\Narrator.lnk
 Programs\Accessories\Remote Desktop Connection.lnk
+Programs\Acme Uninstaller.lnk
 Programs\Acrobat Reader.lnk
 Programs\Administrative Tools\Event Viewer.lnk
 Programs\Administrative Tools\ODBC Data Sources (32-bit).lnk
@@ -286,6 +293,8 @@ Programs\calibre 64bit - E-book management\E-book viewer.lnk
 Programs\calibre 64bit - E-book management\LRF viewer.lnk
 Programs\Chrome.lnk
 Programs\CMake (cmake-gui).lnk
+Programs\Contoso Suite\Contoso Editor.lnk
+Programs\Contoso Suite\Contoso Viewer.lnk
 Programs\CPU-Z.lnk
 Programs\Creative Cloud.lnk
 Programs\Discord.lnk
@@ -300,11 +309,13 @@ Programs\Git\Git GUI.lnk
 Programs\Google Earth Pro.lnk
 Programs\GPU-Z.lnk
 Programs\HandBrake.lnk
+Programs\HiBit Uninstaller.lnk
 Programs\HWiNFO.lnk
 Programs\HWMonitor.lnk
 Programs\ImgBurn.lnk
 Programs\Inkscape\Inkscape.lnk
 Programs\Inkscape\Inkview.lnk
+Programs\IObit Uninstaller.lnk
 Programs\KDE Connect.lnk
 Programs\KeePassXC.lnk
 Programs\K-Lite Codec Pack\Codec Tweak Tool.lnk
@@ -384,6 +395,7 @@ Programs\Windows Deployment Builder\WDB Deployment Status.lnk
 Programs\Windows Deployment Builder\WDB Start Menu Organizer.lnk
 Programs\WinMerge.lnk
 Programs\WinRAR.lnk
+Programs\Wise Program Uninstaller.lnk
 Programs\Word.lnk
 Programs\XnView MP.lnk
 Stray Shortcut.lnk
@@ -457,6 +469,7 @@ Stray Shortcut.lnk
 | Programs\Google Drive.lnk | app | rename | Programs\Drive.lnk | Renamed to 'Drive'. |
 | Programs\HandBrake | emptyFolder | remove |  | Empty after the plan: removed. |
 | Programs\HandBrake\HandBrake 1.8.2.lnk | app | move | Programs\HandBrake.lnk | Single-application folder flattened to the top of Programs; renamed to 'HandBrake'. |
+| Programs\HiBit Uninstaller.lnk | app | keep |  | Application-management tool: never treated as an uninstaller. |
 | Programs\HWiNFO64 | emptyFolder | remove |  | Empty after the plan: removed. |
 | Programs\HWiNFO64\HWiNFO Manual.lnk | documentation | remove |  | Documentation or help file shortcut; the file stays in the application folder. |
 | Programs\HWiNFO64\HWiNFO® 64.lnk | app | move | Programs\HWiNFO.lnk | Single-application folder flattened to the top of Programs; renamed to 'HWiNFO'. |
@@ -468,6 +481,8 @@ Stray Shortcut.lnk
 | Programs\ImgBurn\ImgBurn Read Me.lnk | licenseReadme | remove |  | Readme or license file shortcut; the file stays in the application folder. |
 | Programs\ImgBurn\ImgBurn.lnk | app | move | Programs\ImgBurn.lnk | Single-application folder flattened to the top of Programs. |
 | Programs\ImgBurn\Uninstall ImgBurn.lnk | uninstaller | remove |  | Uninstaller shortcut: Settings > Apps uninstalls the application; the uninstaller itself and its registration stay. |
+| Programs\IObit Uninstaller | emptyFolder | remove |  | Empty after the plan: removed. |
+| Programs\IObit Uninstaller\IObit Uninstaller.lnk | app | move | Programs\IObit Uninstaller.lnk | Application-management tool: never treated as an uninstaller. Single-application folder flattened to the top of Programs. |
 | Programs\KDE Connect | emptyFolder | remove |  | Empty after the plan: removed. |
 | Programs\KDE Connect\KDE Connect.lnk | app | move | Programs\KDE Connect.lnk | Single-application folder flattened to the top of Programs. |
 | Programs\KeePassXC | emptyFolder | remove |  | Empty after the plan: removed. |
@@ -615,6 +630,8 @@ Stray Shortcut.lnk
 | Programs\WinRAR\What is new in the latest version.lnk | releaseNotes | remove |  | Release notes or change log shortcut; the file stays in the application folder. |
 | Programs\WinRAR\WinRAR help.lnk | documentation | remove |  | Documentation or help file shortcut; the file stays in the application folder. |
 | Programs\WinRAR\WinRAR.lnk | app | move | Programs\WinRAR.lnk | Single-application folder flattened to the top of Programs. |
+| Programs\Wise Program Uninstaller | emptyFolder | remove |  | Empty after the plan: removed. |
+| Programs\Wise Program Uninstaller\Wise Program Uninstaller.lnk | app | move | Programs\Wise Program Uninstaller.lnk | Application-management tool: never treated as an uninstaller. Single-application folder flattened to the top of Programs. |
 | Programs\XnView MP | emptyFolder | remove |  | Empty after the plan: removed. |
 | Programs\XnView MP\XnView MP Help.lnk | documentation | remove |  | Documentation or help file shortcut; the file stays in the application folder. |
 | Programs\XnView MP\XnView MP Homepage.url | website | remove |  | Publisher website link (xnview.com). |
@@ -627,6 +644,8 @@ Stray Shortcut.lnk
 
 ```
 Programs\Chrome Apps\YouTube.lnk
+Programs\Dev links\MDN Web Docs.url
+Programs\Dev links\Stack Overflow.url
 Programs\Discord Inc\Discord.lnk
 Programs\File Explorer.lnk
 Programs\Google Chrome (Profile 2).lnk
@@ -636,6 +655,7 @@ Programs\ImgBurn.lnk
 Programs\KDE Connect.lnk
 Programs\My Bank.url
 Programs\Ollama\Ollama.lnk
+Programs\Social\My Discord Server.url
 Programs\Some MSI App\Some MSI App.lnk
 Programs\Some MSI App\Uninstall Some MSI App.lnk
 Programs\Startup\User Startup App.lnk
@@ -657,10 +677,13 @@ Programs\Zoom\Zoom Workplace.lnk
 Programs\Chrome (Profile 2).lnk
 Programs\Chrome Apps\YouTube.lnk
 Programs\Chrome Canary.lnk
+Programs\Dev links\MDN Web Docs.url
+Programs\Dev links\Stack Overflow.url
 Programs\File Explorer.lnk
 Programs\My Bank.url
 Programs\Ollama.lnk
 Programs\Quick Share.lnk
+Programs\Social\My Discord Server.url
 Programs\Some MSI App.lnk
 Programs\Startup\User Startup App.lnk
 Programs\System Tools\Command Prompt.lnk
@@ -676,6 +699,8 @@ Programs\Zoom Workplace.lnk
 | Shortcut | Kind | Action | Destination | Reason |
 | --- | --- | --- | --- | --- |
 | Programs\Chrome Apps\YouTube.lnk | pwa | keep |  | Installed web app (PWA): kept in place; the browser manages it. |
+| Programs\Dev links\MDN Web Docs.url | userUrl | keep |  | Web link not provided by an application's publisher (developer.mozilla.org): kept. |
+| Programs\Dev links\Stack Overflow.url | userUrl | keep |  | Web link not provided by an application's publisher (stackoverflow.com): kept. |
 | Programs\Discord Inc | emptyFolder | remove |  | Empty after the plan: removed. |
 | Programs\Discord Inc\Discord.lnk | duplicate | remove |  | Also in the all-users Start menu (Programs\Discord.lnk), which every user sees. |
 | Programs\File Explorer.lnk | protected | protect |  | Windows shortcut protected by name. |
@@ -687,6 +712,7 @@ Programs\Zoom Workplace.lnk
 | Programs\My Bank.url | userUrl | keep |  | Web link not provided by an application's publisher (bank.example.com): kept. |
 | Programs\Ollama | emptyFolder | remove |  | Empty after the plan: removed. |
 | Programs\Ollama\Ollama.lnk | app | move | Programs\Ollama.lnk | Single-application folder flattened to the top of Programs. |
+| Programs\Social\My Discord Server.url | userUrl | keep |  | Web link not provided by an application's publisher (discord.com): kept. |
 | Programs\Some MSI App | emptyFolder | remove |  | Empty after the plan: removed. |
 | Programs\Some MSI App\Some MSI App.lnk | app | move | Programs\Some MSI App.lnk | Single-application folder flattened to the top of Programs. |
 | Programs\Some MSI App\Uninstall Some MSI App.lnk | uninstaller | remove |  | Uninstaller shortcut: Settings > Apps uninstalls the application; the uninstaller itself and its registration stay. |

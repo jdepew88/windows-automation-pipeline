@@ -361,6 +361,23 @@ Test-Scenario 'web .lnk read from its item list; folder links and context-less h
     Assert-True (-not @($script:P.actions | Where-Object { $_.relativePath -eq 'Programs\Retro Racer [GOG.com]' }).Count) 'game folder stays'
 }
 
+Test-Scenario 'review regressions: advertised shortcuts are never duplicates; uninstall managers stay; user bookmarks in their own folders stay' {
+    foreach ($r in 'Contoso Suite\Contoso Editor.lnk', 'Contoso Suite\Contoso Viewer.lnk') {
+        $a = Find-Act $script:P $r
+        Assert-Equal "$($a.kind) $($a.action) $($a.targetExists)" 'app keep advertised' "$r (shared MSI product icon is not a target)"
+    }
+    foreach ($r in 'IObit Uninstaller\IObit Uninstaller.lnk', 'HiBit Uninstaller.lnk', 'Wise Program Uninstaller\Wise Program Uninstaller.lnk') {
+        $a = Find-Act $script:P $r
+        Assert-True ($a.kind -eq 'app' -and $a.action -ne 'remove' -and $a.rule -like 'appManagement:*') "$r kept ($($a.kind) $($a.action) $($a.rule))"
+    }
+    $a = Find-Act $script:P 'Acme Uninstaller.lnk'
+    Assert-Equal "$($a.kind) $($a.action)" 'app keep' 'a name ending in the noun Uninstaller never counts'
+    foreach ($r in 'Dev links\MDN Web Docs.url', 'Dev links\Stack Overflow.url', 'Social\My Discord Server.url') {
+        $a = Find-Act $script:P $r 'user'
+        Assert-Equal "$($a.kind) $($a.action)" 'userUrl keep' "$r is a user bookmark"
+    }
+}
+
 Test-Scenario 'naming collision: the original name is kept and the collision reported' {
     $a = Find-Act $script:P 'Audacity\Audacity.lnk'
     Assert-Equal "$($a.action) <$($a.destination)>" 'keep <>' 'Audacity stays in its folder'
@@ -390,6 +407,10 @@ Test-Scenario 'apply: backup first (bytes, SHA-256, manifest), changes as planne
         Assert-Equal (@(Get-Changes $r).Count) (@(Get-Changes $plan).Count) 'same plan as the preview'
         Assert-Equal $r.counts.errors 0 'no errors'
         Assert-True (-not @($r.actions | Where-Object { $_.result -eq 'failed' }).Count) 'nothing failed'
+        foreach ($a in @($r.actions | Where-Object { $_.action -in 'remove', 'move', 'rename' })) {
+            $want = @{ remove = 'removed'; move = 'moved'; rename = 'renamed' }[$a.action]
+            Assert-Equal $a.result $want "stable result string for $($a.relativePath)"
+        }
         $m = ConvertFrom-Json ([IO.File]::ReadAllText($r.backup.manifest))
         Assert-Equal $m.status 'applied' 'manifest applied'
         Assert-Equal @($m.files).Count @($r.actions | Where-Object { $_.type -ne 'folder' -and $_.action -in 'remove', 'move', 'rename' }).Count 'every affected shortcut backed up'
@@ -690,6 +711,41 @@ Test-Scenario 'restore chain: no-change Apply makes no backup; Restore -All undo
         Assert-Equal $u.report.backupId $a2.backup.id 'single -Restore = the last change'
         Assert-SameState $s1 (Get-FxState $fx) 'undo of the last run'
     } finally { Remove-StartMenuFixture $fx.base }
+}
+
+Test-Scenario 'shared backup root: backups of another Start menu are skipped by -Restore and -Restore -All, never an error' {
+    $fx = New-Fx
+    $other = Join-Path $script:Work ('other-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+    try {
+        $bk = Join-Path $fx.base 'Backups'
+        $before = Get-FxState $fx
+        $ra = (Invoke-Org $fx @{ Mode = 'Flatten'; Apply = $true; ReportPath = (Join-Path $fx.base 'R1') }).report
+        $ofx = New-StartMenuLargeFixture $other 3
+        $rb = Invoke-WsmOrganizer -InputRoot $ofx.inputRoot -ReportPath (Join-Path $other 'R') -BackupRoot $bk -RulesPath $script:RulesFile -Mode Flatten -Apply
+        Assert-True ($rb.report.backup -and $rb.report.backup.id -gt $ra.backup.id) 'the other Start menu made the newest backup'
+        $rs = Invoke-Org $fx @{ Restore = $true; ReportPath = (Join-Path $fx.base 'R2') }
+        Assert-Equal $rs.exitCode 0 "restore skips the other Start menu's backup ($($rs.message))"
+        Assert-Equal $rs.report.backupId $ra.backup.id 'this Start menu''s backup restored'
+        Assert-Equal $rs.report.skippedOtherStartMenus 1 'other backup skipped and counted'
+        Assert-SameState $before (Get-FxState $fx) 'restored'
+        $rs2 = Invoke-Org $fx @{ Restore = $true; All = $true; ReportPath = (Join-Path $fx.base 'R3') }
+        Assert-Equal "$($rs2.exitCode) $($rs2.report.restored)" '0 0' '-All with only foreign backups left: nothing to do, no error'
+        $ro = Invoke-WsmOrganizer -InputRoot $ofx.inputRoot -ReportPath (Join-Path $other 'R2') -BackupRoot $bk -RulesPath $script:RulesFile -Restore -All
+        Assert-Equal "$($ro.exitCode) $($ro.report.backupId)" "0 $($rb.report.backup.id)" 'the other Start menu restores its own backup'
+        Assert-Equal (Invoke-Org $fx @{ Restore = $true; BackupId = $rb.report.backup.id; ReportPath = (Join-Path $fx.base 'R4') }).exitCode 20 'an explicit foreign -BackupId is refused'
+    } finally { Remove-StartMenuFixture $fx.base; Remove-StartMenuFixture $other }
+}
+
+Test-Scenario 'backup trust: ACL check (owner and writers), skipped for -InputRoot fixtures and non-elevated runs' {
+    $tmp = Join-Path $script:Work ('acl-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+    [void] [IO.Directory]::CreateDirectory($tmp)
+    try {
+        Assert-True ((Test-WsmTrustedAcl $tmp) -match 'owned by|writable by') 'a folder owned and writable by a standard user is not trusted'
+        Assert-Equal (Test-WsmTrustedAcl $env:SystemRoot) '' 'the Windows folder (TrustedInstaller, administrators) is trusted'
+        Assert-True ((Test-WsmBackupTrust @{ inputRoot = ''; elevated = $true; backupRoot = $tmp } $tmp) -match 'Backup not trusted') 'a real elevated restore refuses it'
+        Assert-Equal (Test-WsmBackupTrust @{ inputRoot = $tmp; elevated = $true; backupRoot = $tmp } $tmp) '' 'fixture runs (-InputRoot) skip the check'
+        Assert-Equal (Test-WsmBackupTrust @{ inputRoot = ''; elevated = $false; backupRoot = $tmp } $tmp) '' 'non-elevated runs skip the check'
+    } finally { Remove-StartMenuFixture $tmp }
 }
 
 Test-Scenario 'large Start menu (~500 generated shortcuts): one inventory, one plan; apply and restore timed' {

@@ -21,9 +21,9 @@
     "targetFilePattern": "^(unins\\d{0,3}|uninst|uninst\\d+|uninstall|uninstaller|uninstal|unwise(32)?|uninstall[-_][\\w.-]*|[\\w.-]*[-_]uninstall(er)?|[\\w.-]*[-_]uninst)\\.exe$",
     "msiexecPattern": "^msiexec(\\.exe)?$",
     "msiexecUninstallArguments": "(^|\\s)[/-](x|uninstall)(\\s|$|\\{)",
-    "namePattern": "^(uninstall|uninstal|deinstall|remove|uninstall or repair|repair or uninstall|modify or uninstall|change or remove)\\b|\\b(uninstall|uninstaller)$",
+    "namePattern": "^(uninstall|uninstal|deinstall|remove|uninstall or repair|repair or uninstall|modify or uninstall|change or remove)\\b|\\buninstall$",
     "argumentEvidence": "(^|\\s)(/u|/uninstall|--uninstall|-uninstall|/remove|--remove|/x|-x)(\\s|$|=|:)",
-    "targetEvidence": "unin|setup|maintenancetool|remove"
+    "targetEvidence": "^unins?t?|uninst|setup|^maintenancetool|^remove|[-_ ]remove"
   },
   "documentation": {
     "extensions": [".chm", ".pdf", ".html", ".htm", ".txt", ".rtf", ".hlp", ".md", ".xps", ".mht", ".mhtml", ".doc", ".docx"],
@@ -110,6 +110,9 @@
       "variants": [ { "id": "superantispyware-alternate", "name": "alternate|alternative", "action": "keep", "reason": "Kept on purpose: the alternate start runs a renamed copy that malware cannot block; there is no other launcher for it." } ] },
     "revo": { "displayName": "Revo Uninstaller", "publisher": "VS Revo Group", "category": "utilities", "wingetIds": ["RevoUninstaller.RevoUninstaller", "RevoUninstaller.RevoUninstallerPro"], "appManagement": true, "match": { "targets": ["RevoUnin.exe", "RevoUninPro.exe", "RevoUPort.exe"], "folders": ["^Revo Uninstaller( Pro)?$"] }, "websites": ["revouninstaller.com"] },
     "bcuninstaller": { "displayName": "BCUninstaller", "publisher": "Marcin Szeniak", "category": "utilities", "wingetIds": ["Klocman.BulkCrapUninstaller"], "appManagement": true, "match": { "targets": ["BCUninstaller.exe"], "folders": ["^BCUninstaller$", "^Bulk Crap Uninstaller$"] }, "websites": ["bcuninstaller.com"] },
+    "iobituninstaller": { "displayName": "IObit Uninstaller", "publisher": "IObit", "category": "utilities", "wingetIds": ["IObit.Uninstaller"], "appManagement": true, "match": { "targets": ["IObitUninstaler.exe", "IObitUninstaller.exe"], "folders": ["^IObit Uninstaller$"] }, "websites": ["iobit.com"] },
+    "hibituninstaller": { "displayName": "HiBit Uninstaller", "publisher": "HiBitSoftware", "category": "utilities", "wingetIds": ["HiBitSoftware.HiBitUninstaller"], "appManagement": true, "match": { "targets": ["HiBitUninstaller.exe"], "folders": ["^HiBit Uninstaller$"] }, "websites": ["hibitsoft.ir"] },
+    "wiseprogramuninstaller": { "displayName": "Wise Program Uninstaller", "publisher": "WiseCleaner", "category": "utilities", "wingetIds": ["WiseCleaner.WiseProgramUninstaller"], "appManagement": true, "match": { "targets": ["WiseProgramUninstaller.exe"], "folders": ["^Wise Program Uninstaller$"] }, "websites": ["wisecleaner.com"] },
     "geekuninstaller": { "displayName": "Geek Uninstaller", "publisher": "Geek Uninstaller", "category": "utilities", "wingetIds": ["GeekUninstaller.GeekUninstaller"], "appManagement": true, "match": { "targets": ["geek.exe"], "folders": ["^Geek Uninstaller$"] }, "websites": ["geekuninstaller.com"] },
     "bleachbit": { "displayName": "BleachBit", "publisher": "BleachBit", "category": "utilities", "wingetIds": ["BleachBit.BleachBit"], "match": { "targets": ["bleachbit.exe", "bleachbit_console.exe"], "folders": ["^BleachBit$"] }, "websites": ["bleachbit.org"],
       "variants": [ { "id": "bleachbit-debug", "name": "debug|console|terminal", "action": "remove", "reason": "Debugging terminal variant (bleachbit_console.exe); the normal BleachBit launcher stays." } ] },

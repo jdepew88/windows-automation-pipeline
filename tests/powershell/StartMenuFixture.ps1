@@ -115,6 +115,16 @@ function Get-SmfSpec {
         @('m', 'Audacity\Audacity.lnk', '{PF}\Audacity 2\Audacity.exe', ''),
         @('m', 'Advertised\Advertised Tool.lnk', 'C:\Windows\Installer\{6F2B5A10-1C3D-4E5F-8A9B-0C1D2E3F4A5B}\tool.exe', ''),
         @('m', 'Old Tool\Old Tool.lnk', '!{PF}\Old Tool\oldtool.exe', ''),
+        # Review regressions: advertised shortcuts sharing one product icon; uninstall managers; user bookmarks.
+        @('m', 'Contoso Suite\Contoso Editor.lnk', 'C:\Windows\Installer\{11111111-2222-3333-4444-555555555555}\ProductIcon.exe', ''),
+        @('m', 'Contoso Suite\Contoso Viewer.lnk', 'C:\Windows\Installer\{11111111-2222-3333-4444-555555555555}\ProductIcon.exe', ''),
+        @('m', 'IObit Uninstaller\IObit Uninstaller.lnk', '{PF}\IObit\IObit Uninstaller\IObitUninstaler.exe', ''),
+        @('m', 'HiBit Uninstaller.lnk', '{PF}\HiBit Uninstaller\HiBitUninstaller.exe', ''),
+        @('m', 'Wise Program Uninstaller\Wise Program Uninstaller.lnk', '{PF}\Wise\Wise Program Uninstaller\WiseProgramUninstaller.exe', ''),
+        @('m', 'Acme Uninstaller.lnk', '{PF}\Acme\AcmeUninstaller.exe', ''),
+        @('u', 'Dev links\MDN Web Docs.url', 'https://developer.mozilla.org/', ''),
+        @('u', 'Dev links\Stack Overflow.url', 'https://stackoverflow.com/', ''),
+        @('u', 'Social\My Discord Server.url', 'https://discord.com/invite/abcdef', ''),
         # --- Uninstallers and app-management tools ---
         @('m', 'Revo Uninstaller Pro\Revo Uninstaller Pro.lnk', '{PF}\VS Revo Group\Revo Uninstaller Pro\RevoUninPro.exe', ''),
         @('m', 'Revo Uninstaller Pro\Revo Uninstaller Help.lnk', '{PF}\VS Revo Group\Revo Uninstaller Pro\RevoUninProHelp.pdf', ''),

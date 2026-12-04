@@ -97,6 +97,59 @@ function Get-WsmUserStartMenuPath {
     } catch { return $default }
 }
 
+<# TRUE for SYSTEM or an elevated administrator. #>
+function Test-WsmElevated {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($id.User.Value -eq 'S-1-5-18') { return $true }
+    return (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+<# SYSTEM and Administrators only, inheritance off, owner Administrators (the backup root the organizer creates). #>
+function Set-WsmProtectedAcl {
+    param([string] $Path)
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    }
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+    [IO.Directory]::SetAccessControl($Path, $acl)
+}
+
+<# '' when only SYSTEM, Administrators or TrustedInstaller own and can write $Path; else the problem. #>
+function Test-WsmTrustedAcl {
+    param([string] $Path)
+    $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    $acl = $(if ([IO.Directory]::Exists($Path)) { [IO.Directory]::GetAccessControl($Path) } else { [IO.File]::GetAccessControl($Path) })
+    $owner = [string] $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin $trusted) { return "owned by $owner, not by SYSTEM or Administrators" }
+    $writeMask = 2 -bor 4 -bor 16 -bor 64 -bor 256 -bor 65536 -bor 262144 -bor 524288 -bor 0x40000000 -bor 0x10000000
+    foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($r.AccessControlType -ne 'Allow') { continue }
+        $sid = [string] $r.IdentityReference.Value
+        if ($sid -in $trusted -or $sid -eq 'S-1-3-0') { continue }
+        if (([int64] $r.FileSystemRights -band $writeMask) -ne 0) { return "writable by $sid" }
+    }
+    return ''
+}
+
+<#
+    Restore trusts only backups that non-administrators cannot have written: in a real (not -InputRoot) run
+    by SYSTEM or an elevated administrator, the backup root, the backup folder and its manifest must be
+    owned and writable only by SYSTEM / Administrators / TrustedInstaller. Fixture runs (-InputRoot, the
+    tests' temporary roots) and non-elevated runs (which can only write where the user can write anyway)
+    skip this check.
+#>
+function Test-WsmBackupTrust {
+    param($Ctx, [string] $Dir)
+    if ($Ctx.inputRoot -or -not $Ctx.elevated) { return '' }
+    foreach ($p in @($Ctx.backupRoot, $Dir, (Join-Path $Dir 'backup-manifest.json'))) {
+        $why = Test-WsmTrustedAcl $p
+        if ($why) { return "Backup not trusted, not restored: $p is $why." }
+    }
+    return ''
+}
+
 function Get-WsmCommonStartMenuPath { return [Environment]::GetFolderPath('CommonStartMenu') }
 function Get-WsmCurrentUserStartMenuPath { return [Environment]::GetFolderPath('StartMenu') }
 
@@ -718,9 +771,11 @@ function Invoke-WsmClassify {
         $provided = ''
         if ($hostApp) {
             $mentions = ($hostApp.displayName -and $E.name.IndexOf($hostApp.displayName, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($hostApp.publisher -and $E.name.IndexOf((Get-WsmNormalPublisher $hostApp.publisher $R), [StringComparison]::OrdinalIgnoreCase) -ge 0)
-            if ($E.folder -or $mentions -or ($FolderApp -and $FolderApp.id -eq $hostApp.id)) { $provided = "website.host:$($hostApp.id)" }
+            $linkName = (Test-WsmRx $R.linkNameRx $E.name) -or (Test-WsmRx $R.manualRx $E.name) -or (Test-WsmRx $R.promoRx $E.name)
+            if (($FolderApp -and $FolderApp.id -eq $hostApp.id) -or ($mentions -and $linkName)) { $provided = "website.host:$($hostApp.id)" }
         }
-        if (-not $provided -and $E.folder -and ((Test-WsmRx $R.linkNameRx $E.name) -or (Test-WsmRx $R.manualRx $E.name) -or (Test-WsmRx $R.promoRx $E.name))) { $provided = 'website.name' }
+        $appFolder = $E.folder -and ($FolderApp -or ($Ctx.appFolders -and $Ctx.appFolders.Contains("$($E.scope)|$($E.folder.Split('\')[0])")))
+        if (-not $provided -and $appFolder -and ((Test-WsmRx $R.linkNameRx $E.name) -or (Test-WsmRx $R.manualRx $E.name) -or (Test-WsmRx $R.promoRx $E.name))) { $provided = 'website.name' }
         if (-not $provided) { $E.kind = 'userUrl'; $E.rule = 'website.unknown'; $E.reason = "Web link not provided by an application's publisher ($h): kept."; return }
         if (Test-WsmRx $R.promoRx $E.name) { Set-WsmKind $E 'promotional' $provided "Publisher promotional link ($h)." 'removePromotional' $O; return }
         if (Test-WsmRx $R.manualRx $E.name) { Set-WsmKind $E 'documentation' $provided "Publisher online documentation ($h)." 'removeDocumentation' $O; return }
@@ -867,6 +922,11 @@ function New-WsmPlan {
         } else { foreach ($k in @($R.categoryNames.Keys)) { [void] $managed.Add((Get-WsmCategoryFolder $k $Ctx)) } }
     }
     $Ctx.managedFolders = $managed
+    $appFolders = New-WsmSet @()
+    foreach ($e in $entries) {
+        if ($e.inPrograms -and $e.folder -and $e.type -eq 'lnk' -and $e.targetExists -in 'yes', 'advertised' -and ([IO.Path]::GetExtension($e.target)) -match '(?i)^\.(exe|com|bat|cmd|msc|cpl)$') { [void] $appFolders.Add("$($e.scope)|$($e.folder.Split('\')[0])") }
+    }
+    $Ctx.appFolders = $appFolders
     # 1. Identity, folder identity, classification.
     foreach ($e in $entries) { if ($e.type -ne 'other') { Set-WsmIdentity $e $R } }
     $folderIdentity = @{}
@@ -881,7 +941,7 @@ function New-WsmPlan {
     # 2. Duplicates: same target, arguments and working folder (never by name).
     $groups = @{}
     foreach ($e in $entries) {
-        if ($e.action -eq 'remove' -or $e.kind -notin 'app', 'protected' -or $e.targetExists -notin 'yes', 'advertised', 'url' -or -not $e.target) { continue }
+        if ($e.action -eq 'remove' -or $e.kind -notin 'app', 'protected' -or $e.targetExists -notin 'yes', 'url' -or -not $e.target) { continue }
         $k = ([Environment]::ExpandEnvironmentVariables($e.target).TrimEnd('\').ToLowerInvariant()) + '|' + (($e.arguments -replace '\s+', ' ').Trim().ToLowerInvariant()) + '|' + ([Environment]::ExpandEnvironmentVariables($e.workingDirectory).TrimEnd('\').ToLowerInvariant())
         if (-not $groups.Contains($k)) { $groups[$k] = New-Object Collections.Generic.List[object] }
         $groups[$k].Add($e)
@@ -1124,6 +1184,14 @@ function New-WsmBackup {
     $created = $false
     try {
         if ([IO.File]::Exists($Ctx.backupRoot)) { throw "The backup folder is a file: $($Ctx.backupRoot)" }
+        if (-not [IO.Directory]::Exists($Ctx.backupRoot)) {
+            [void] [IO.Directory]::CreateDirectory($Ctx.backupRoot)
+            # Real runs as SYSTEM / elevated administrator: the new backup root is SYSTEM + Administrators only.
+            if (-not $Ctx.inputRoot -and $Ctx.elevated) { Set-WsmProtectedAcl $Ctx.backupRoot }
+        } elseif (-not $Ctx.inputRoot -and $Ctx.elevated) {
+            $why = Test-WsmTrustedAcl $Ctx.backupRoot
+            if ($why) { $Ctx.warnings.Add("The backup folder $($Ctx.backupRoot) is $why; Restore will refuse backups there.") }
+        }
         [void] [IO.Directory]::CreateDirectory($dir)
         $created = $true
         $files = New-Object Collections.Generic.List[object]
@@ -1261,8 +1329,9 @@ function Invoke-WsmApply {
 function Invoke-WsmRestore {
     param($Ctx, [string] $Id, [bool] $All)
     $res = @{ id = ''; path = ''; restored = 0; alreadyPresent = 0; collisions = (New-Object Collections.Generic.List[object]); errors = (New-Object Collections.Generic.List[string]); removedCopies = 0; foldersRecreated = 0; foldersRemoved = 0
-              items = (New-Object Collections.Generic.List[object]); backups = (New-Object Collections.Generic.List[object]); note = '' }
+              items = (New-Object Collections.Generic.List[object]); backups = (New-Object Collections.Generic.List[object]); note = ''; skipped = 0 }
     if (-not [IO.Directory]::Exists($Ctx.backupRoot)) { throw (New-WsmRefusal "No backups in $($Ctx.backupRoot).") }
+    if (-not $Ctx.inputRoot -and $Ctx.elevated) { $why = Test-WsmTrustedAcl $Ctx.backupRoot; if ($why) { throw (New-WsmRefusal "The backup folder $($Ctx.backupRoot) is ${why}: nothing restored.") } }
     if ($Id) {
         if ($Id -notmatch '^[A-Za-z0-9_-]+$') { throw (New-WsmRefusal "Invalid backup id '$Id'.") }
         $dirs = @(Join-Path $Ctx.backupRoot $Id)
@@ -1270,8 +1339,13 @@ function Invoke-WsmRestore {
     } else {
         $cand = @([IO.Directory]::GetDirectories($Ctx.backupRoot) | Where-Object { [IO.File]::Exists((Join-Path $_ 'backup-manifest.json')) } | Sort-Object -Descending)
         if (-not $cand.Count) { throw (New-WsmRefusal "No backups in $($Ctx.backupRoot).") }
-        $open = @($cand | Where-Object { (Get-WsmText (Read-WsmJsonFile (Join-Path $_ 'backup-manifest.json')) 'status') -ne 'restored' })
-        $dirs = @($open | Select-Object -First $(if ($All) { $open.Count } else { 1 }))
+        $open = New-Object Collections.Generic.List[string]
+        foreach ($c in $cand) {
+            try { $m = Read-WsmJsonFile (Join-Path $c 'backup-manifest.json') } catch { $res.errors.Add("$c : manifest not readable: skipped."); continue }
+            if (-not (Test-WsmManifestRoots $Ctx $m)) { $res.skipped++; continue }
+            if ((Get-WsmText $m 'status') -ne 'restored') { $open.Add($c) }
+        }
+        $dirs = @($open | Select-Object -First $(if ($All) { [Math]::Max(1, $open.Count) } else { 1 }))
         if (-not $dirs.Count) { $res.note = 'Nothing to restore: every backup was already restored (the layout is the original one).' }
     }
     foreach ($dir in $dirs) {
@@ -1283,6 +1357,18 @@ function Invoke-WsmRestore {
     return $res
 }
 
+<# TRUE when every root recorded in a manifest that this run also handles is the same folder. #>
+function Test-WsmManifestRoots {
+    param($Ctx, $Manifest)
+    foreach ($mr in @(Get-WsmList $Manifest 'roots')) {
+        $cur = Get-WsmRootByScope $Ctx (Get-WsmText $mr 'scope')
+        if (-not $cur) { continue }
+        try { $mp = [IO.Path]::GetFullPath((Get-WsmText $mr 'path')).TrimEnd('\') } catch { return $false }
+        if (-not $mp.Equals([IO.Path]::GetFullPath($cur.path).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+    return $true
+}
+
 <# Puts one backup back (see Invoke-WsmRestore). A 'prepared' manifest (Apply interrupted) is restored from its proposed actions, guarded by the hashes. #>
 function Restore-WsmBackup {
     param($Ctx, [string] $Dir, $Res)
@@ -1291,13 +1377,9 @@ function Restore-WsmBackup {
     $man = Read-WsmJsonFile $mPath
     $prepared = ((Get-WsmText $man 'status') -eq 'prepared')
     $errorsBefore = $res.errors.Count
-    foreach ($mr in @(Get-WsmList $man 'roots')) {
-        $cur = Get-WsmRootByScope $Ctx (Get-WsmText $mr 'scope')
-        if (-not $cur) { continue }
-        if (-not ([IO.Path]::GetFullPath((Get-WsmText $mr 'path')).TrimEnd('\')).Equals([IO.Path]::GetFullPath($cur.path).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
-            throw (New-WsmRefusal "The backup belongs to another Start menu ($(Get-WsmText $mr 'path')); use the same -TargetUser / -InputRoot.")
-        }
-    }
+    if (-not (Test-WsmManifestRoots $Ctx $man)) { throw (New-WsmRefusal "Backup $(Split-Path -Leaf $dir) belongs to another Start menu; use the same -TargetUser / -InputRoot.") }
+    $trust = Test-WsmBackupTrust $Ctx $dir
+    if ($trust) { $res.errors.Add("$dir : $trust"); return @{ id = (Get-WsmText $man 'id') } }
     # 1. Folders that were removed.
     foreach ($f in @(@(Get-WsmList $man 'folders') | Sort-Object { ([string] $_['relativePath']).Split('\').Count })) {
         if ((Get-WsmText $f 'appliedAction') -ne 'remove' -and -not $prepared) { continue }
@@ -1527,7 +1609,7 @@ function Initialize-WsmContext {
     }
     return @{
         mode = $mode; options = $config.options; config = $config; rules = $rules; roots = $roots; targetUser = $tu; identity = $identity
-        backupRoot = $backupFull; reportPath = $reportFull; inputRoot = $inputFull; warnings = $warnings; catalogIndex = $catalogIndex; archTwins = @{}; inventory = $null; managedFolders = $null
+        backupRoot = $backupFull; reportPath = $reportFull; inputRoot = $inputFull; warnings = $warnings; catalogIndex = $catalogIndex; archTwins = @{}; inventory = $null; managedFolders = $null; appFolders = $null; elevated = $(if ($inputFull) { $false } else { Test-WsmElevated })
     }
 }
 
@@ -1560,7 +1642,7 @@ function Invoke-WsmOrganizer {
             $rep = [ordered]@{
                 version = $script:WsmVersion; operation = 'restore'; startedUtc = $started; durationMs = [int] $sw.ElapsedMilliseconds; backupId = $r.id; backupPath = $r.path
                 restored = $r.restored; alreadyPresent = $r.alreadyPresent; removedCopies = $r.removedCopies; foldersRecreated = $r.foldersRecreated; foldersRemoved = $r.foldersRemoved
-                all = [bool] $All; backups = $r.backups.ToArray(); note = $r.note
+                all = [bool] $All; backups = $r.backups.ToArray(); note = $r.note; skippedOtherStartMenus = $r.skipped
                 collisions = $r.collisions.ToArray(); errors = $r.errors.ToArray(); items = $r.items.ToArray()
                 exitCode = $(if ($r.errors.Count) { 20 } elseif ($r.collisions.Count) { 10 } else { 0 })
             }
