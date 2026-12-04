@@ -133,7 +133,7 @@ describe('OOBE network page (preserved from schema 14)', () => {
     const ethernet = named((p) => setConnection(p, 'ethernet'));
     const wifi = named((p) => {
       setConnection(p, 'wifi');
-      Object.assign(p.wifi, { ssid: 'Home', password: 'correct horse battery', authentication: 'WPA2PSK' });
+      Object.assign(p.wifi, { ssid: 'Home', password: 'correct horse battery', passwordConfirm: 'correct horse battery', authentication: 'WPA2PSK' });
     });
     const offline = named((p) => setConnection(p, 'offline'));
     for (const p of [ethernet, wifi, offline]) {
@@ -200,19 +200,19 @@ describe('installation priority and security software last', () => {
     expect('mutexName' in applicationsConfig(p)).toBe(false);
   });
 
-  it('Install All: competing real-time antivirus stays held; Malwarebytes installs last; counts are computed, not fixed', () => {
+  it('Install All: competing real-time antivirus and Malwarebytes stay held (schema 18); counts are computed, not fixed', () => {
     const plan = bulkCatalogPlan();
     const p = named((q) => void selectAllEligible(q.applications.selection, plan));
     const sel = resolveSelection(p.applications.selection);
     const last = securityPackages(sel).map((x) => x.catalog!.id);
-    expect(last).toEqual(['malwarebytes']);
+    expect(last).toEqual([]);
     expect(plan.held.filter((h) => h.reason === 'conflict' && h.entry.conflictGroup === 'realtime-antivirus').length).toBeGreaterThanOrEqual(3);
     // Every installable package is in exactly one of the two queues.
     const main = applicationsConfig(p, sel).packages.map((x) => x.key);
     const sec = applicationsConfig(p, sel, 'security').packages.map((x) => x.key);
     expect(new Set([...main, ...sec]).size).toBe(main.length + sec.length);
     expect(main.length + sec.length).toBe(sel.packages.filter((x) => x.resolution !== 'unresolved' && x.resolution !== 'manual').length);
-    expect(reviewSummary(p).software.securityLast).toMatch(/Malwarebytes: installed last/);
+    expect(reviewSummary(p).software.securityLast).toBe('None selected'); // Install All selects no security software
   });
 });
 

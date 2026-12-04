@@ -459,6 +459,7 @@ describe('browser persistence (library)', () => {
     const p = profile((x) => {
       x.accounts.password = 'S3cret!';
       x.wifi.password = 'wifi-secret';
+      x.wifi.passwordConfirm = 'wifi-secret';
     });
     saveAsNewProfile(p.applications.selection, 'Office');
     new ProfileLibrary(storage).saveFrom(p.applications.selection);

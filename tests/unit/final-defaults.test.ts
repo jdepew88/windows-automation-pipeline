@@ -212,7 +212,7 @@ describe('OOBE: no network page', () => {
     for (const c of ['ethernet', 'offline'] as const) expect(oobe(named((q) => setConnection(q, c)), 'HideWirelessSetupInOOBE'), c).toBe('true');
     const wifi = named((q) => {
       setConnection(q, 'wifi');
-      Object.assign(q.wifi, { ssid: 'Home', password: 'correct horse battery' });
+      Object.assign(q.wifi, { ssid: 'Home', password: 'correct horse battery', passwordConfirm: 'correct horse battery' });
     });
     expect(oobe(wifi, 'HideWirelessSetupInOOBE')).toBe('true');
     expect(files(wifi).has('Wifi.xml')).toBe(true);
@@ -265,7 +265,8 @@ describe('Install All and Clear All', () => {
     expect(by('conflict')).toEqual(['avast', 'avg', 'avira']);
     // Schema 16: held back with their reasons (hash mismatch; code 52 drivers).
     expect(by('unavailable')).toEqual(['poweriso']);
-    expect(by('excluded')).toEqual(['superantispyware']);
+    // Schema 18: Malwarebytes (security software) and MSI Afterburner (overclocking) are never selected by Install All.
+    expect(by('excluded')).toEqual(['malwarebytes', 'msi-afterburner', 'superantispyware']);
     expect(by('hardware')).toEqual(expect.arrayContaining(['dell-command-update', 'lenovo-vantage', 'intel-xtu', 'corsair-icue', 'openrgb']));
     expect(plan.eligible.length).toBe(CATALOG.length - plan.held.length);
   });
@@ -310,8 +311,8 @@ describe('Install All and Clear All', () => {
     selectAllEligible(p.applications.selection, plan);
     const s = bulkSummary(p.applications.selection);
     expect(s.unique).toBe(plan.eligible.length);
-    expect(s.mayNeedInteraction).toEqual(expect.arrayContaining(['Malwarebytes']));
-    expect(s.securitySoftware).toEqual(expect.arrayContaining(['Malwarebytes']));
+    // Schema 18: Install All never selects third-party antivirus (Malwarebytes included).
+    expect(s.securitySoftware).toEqual([]);
     expect(s.conflicts).toEqual([]);
     expect(s.runtimeHours).toBeGreaterThan(p.applications.maxRuntimeHours);
     expect(p.applications.maxRuntimeHours).toBe(ownerDefaults().applications.maxRuntimeHours);

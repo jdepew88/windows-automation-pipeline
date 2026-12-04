@@ -77,6 +77,7 @@ describe('cross-field validation (field-level messages, no output)', () => {
       p.wifi.mode = 'parameters';
       p.wifi.ssid = '';
       p.wifi.password = 'short';
+      p.wifi.passwordConfirm = 'short';
     })))).toEqual(expect.arrayContaining(['wifi.ssid', 'wifi.password']));
     expect(paths(errorsOf(profile((p) => {
       p.wifi.mode = 'profileXml';
@@ -118,6 +119,7 @@ describe('cross-field validation (field-level messages, no output)', () => {
       p.wifi.mode = 'parameters';
       p.wifi.ssid = 'Home';
       p.wifi.password = 'longenough';
+      p.wifi.passwordConfirm = 'longenough';
     }));
     expect(issues.filter((i) => i.path !== 'applications.selection')).toEqual([expect.objectContaining({ severity: 'warning', path: 'wifi.mode' })]);
   });
