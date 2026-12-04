@@ -3079,14 +3079,15 @@ $tests['engine 1.11.0: the orchestrator declines further restarts: the request i
     Assert-False (Test-Path -LiteralPath (Join-Path $c.dataRoot 'state\restart-requests\applications.json')) 'no new request after the refusal'
 }
 
-$tests['engine 1.11.0: the security run reads the refusal from the main state folder and requests in the main request folder'] = {
+$tests['engine 1.11.0: the security run reads the refusal from the main state folder and requests below its own data folder'] = {
     Reset-Sim @((New-SimPackage 'Vendor.Av' 'reboot-now'))
     $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ restartOwner = 'orchestrator'; taskName = 'SecuritySoftware' }
     $main = $c.dataRoot
     $c.dataRoot = Join-Path $main 'Security'
-    $c.restartRequestsDir = Join-Path $main 'state\restart-requests'
+    $c.restartRequestsDir = 'C:\ProgramData\WindowsDeploymentBuilder\state\restart-requests' # informational only: never used
     Assert-Equal (Invoke-WdaMain $c) 'WaitingForRestart' 'requested'
-    Assert-True (Test-Path -LiteralPath (Join-Path $main 'state\restart-requests\securitySoftware.json')) 'request in the main folder, owner securitySoftware'
+    Assert-True (Test-Path -LiteralPath (Join-Path $main 'Security\state\restart-requests\securitySoftware.json')) 'request in its own data folder (the orchestrator reads it), owner securitySoftware'
+    Assert-False (Test-Path -LiteralPath (Join-Path $main 'state\restart-requests')) 'never the absolute configured folder'
     Set-SimDeclined (Join-Path $main 'state') 'boot-0'
     Assert-Equal (Invoke-WdaMain $c) 'Finished:CompletedWithFollowUp' 'continues after the refusal'
     Assert-Equal (Get-Pkg (Get-Result $c) 'Vendor.Av').status 'RequiresRestart' 'a restart follow-up'
