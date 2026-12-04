@@ -72,10 +72,10 @@ describe('catalog (Phase 4.2)', () => {
     }
   });
 
-  it('counts: 288 entries (264 WinGet, 12 Store, 4 portable, 8 manual): the 287 of the 2026-11-27 audit plus Intel XTU (schema 14), every automated entry checked', () => {
+  it('counts: 278 entries (254 WinGet, 12 Store, 4 portable, 8 manual): the 287 of the 2026-11-27 audit plus Intel XTU (schema 14), minus the 11 removals of 2026-12-03, plus the manual Bitdefender Antivirus Free, every automated entry checked', () => {
     const by = (m: string) => CATALOG.filter((e) => methodOf(e) === m).length;
-    expect([CATALOG.length, by('winget'), by('msstore'), by('portable'), by('manual'), by('vendor')]).toEqual([288, 264, 12, 4, 8, 0]);
-    expect(CATALOG.filter((e) => methodOf(e) === 'manual').map((e) => e.id).sort()).toEqual(['battlenet', 'dotnet-framework-35', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
+    expect([CATALOG.length, by('winget'), by('msstore'), by('portable'), by('manual'), by('vendor')]).toEqual([278, 254, 12, 4, 8, 0]);
+    expect(CATALOG.filter((e) => methodOf(e) === 'manual').map((e) => e.id).sort()).toEqual(['battlenet', 'bitdefender-free', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
     expect(CATALOG.filter((e) => methodOf(e) !== 'manual' && e.validation.checkedAt !== '2026-11-27').map((e) => e.id)).toEqual(['intel-xtu']);
   });
 
@@ -122,8 +122,9 @@ describe('catalog (Phase 4.2)', () => {
 
   it('manual entries carry a reason, instructions and an official https download, and are never WinGet packages', () => {
     const manual = CATALOG.filter((e) => methodOf(e) === 'manual');
-    // Battle.net became manual in the 2026-11-27 audit (its setup has no silent mode).
-    expect(manual.map((e) => e.id).sort()).toEqual(['battlenet', 'dotnet-framework-35', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
+    // Battle.net became manual in the 2026-11-27 audit (its setup has no silent mode); .NET Framework 3.5
+    // left the catalog on 2026-12-03 (it is the Windows feature NetFx3, under Windows optional features).
+    expect(manual.map((e) => e.id).sort()).toEqual(['battlenet', 'bitdefender-free', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
     for (const e of manual) {
       expect(e).toMatchObject({ packageIdentifier: null, source: 'none', interaction: 'required', validation: { status: 'manual' } });
       expect(e.manual!.url, e.id).toMatch(/^https:\/\//);
@@ -525,7 +526,7 @@ describe('antivirus and security selections', () => {
     const cfg = applicationsConfig(p);
     // Only identity, order and metadata reach the engine: no credentials, keys, servers, ports or arguments.
     const keys = new Set(cfg.packages.flatMap(Object.keys));
-    expect([...keys].sort()).toEqual(['after', 'displayName', 'interaction', 'key', 'method', 'packageIdentifier', 'portable', 'publisher', 'scope', 'source', 'verify', 'version']);
+    expect([...keys].sort()).toEqual(['after', 'displayName', 'iconId', 'interaction', 'key', 'method', 'packageIdentifier', 'portable', 'publisher', 'scope', 'source', 'tier', 'verify', 'version']);
     expect(JSON.stringify(cfg.packages)).not.toMatch(/authkey|--unattended|--password|netsh|firewall|\.conf"|https?:/i);
     expect(catalogEntryById('rustdesk')!.manual!.instructions).toMatch(/Leave unattended access off/);
     expect(catalogEntryById('tailscale')!.description).toMatch(/does not sign in, join a tailnet or connect/);

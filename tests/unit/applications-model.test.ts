@@ -229,7 +229,7 @@ describe('profile composition', () => {
     s.selectedProfiles = ['home'];
     s.added = [ref('Mozilla.Firefox', 'winget', { version: '131.0.3' })];
     const r = resolveSelection(s);
-    expect(r.packages[0]!.ref.version).toBe('131.0.3');
+    expect(r.packages.find((p) => p.key === 'winget:mozilla.firefox')!.ref.version).toBe('131.0.3');
     expect(r.conflicts[0]!.message).toMatch(/individual addition wins/);
   });
 
@@ -238,7 +238,8 @@ describe('profile composition', () => {
     s.profiles.push(custom('mix', [], { inherits: ['home', 'battery'] }));
     s.selectedProfiles = ['mix', 'ghost'];
     const r = resolveSelection(s);
-    expect(r.packages.map((p) => p.key)).toEqual(['winget:mozilla.firefox', 'winget:7zip.7zip', 'winget:nirsoft.batteryinfoview']);
+    // Schema 16: tier order (7-Zip is one of the fixed Everyday Essentials, Firefox a tagged one after them).
+    expect(r.packages.map((p) => p.key)).toEqual(['winget:7zip.7zip', 'winget:mozilla.firefox', 'winget:nirsoft.batteryinfoview']);
     expect(r.missingProfiles).toEqual(['ghost']);
     s.profiles.find((p) => p.id === 'home')!.inherits = ['mix'];
     expect(resolveSelection(s).cycles.length).toBeGreaterThan(0);
@@ -248,10 +249,11 @@ describe('profile composition', () => {
     const s = emptySelection();
     s.added = [ref('Docker.DockerDesktop'), ref('Contoso.Tool', 'contoso'), ref('rustdesk', 'catalog'), ref('Git.Git')];
     const r = resolveSelection(s);
-    expect(r.packages.map((p) => p.ref.packageIdentifier)).toEqual(['Microsoft.WSL', 'Docker.DockerDesktop', 'Git.Git', 'rustdesk', 'Contoso.Tool']);
-    expect(r.packages[0]!.origins).toEqual(['required']);
-    expect(r.packages[0]!.requiredBy).toEqual(['winget:docker.dockerdesktop']);
-    expect(r.packages[1]!.after).toEqual(['winget:microsoft.wsl']);
+    // Schema 16: Git (tier 3) before Docker Desktop (tier 6, heavy); WSL, its dependency, still before it.
+    expect(r.packages.map((p) => p.ref.packageIdentifier)).toEqual(['Git.Git', 'Microsoft.WSL', 'Docker.DockerDesktop', 'rustdesk', 'Contoso.Tool']);
+    expect(r.packages[1]!.origins).toEqual(['required']);
+    expect(r.packages[1]!.requiredBy).toEqual(['winget:docker.dockerdesktop']);
+    expect(r.packages[2]!.after).toEqual(['winget:microsoft.wsl']);
     expect(r.packages.map((p) => p.resolution)).toEqual(['verified', 'verified', 'verified', 'manual', 'unresolved']);
   });
 

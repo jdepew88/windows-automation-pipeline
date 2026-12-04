@@ -124,7 +124,7 @@ describe('health engine 1.2.0: package-aware application verification', () => {
     // Additional Software has no catalog evidence; the engine then relies on names, as before 1.2.0.
     const q = profile((x) => additional(x, 'automatic'));
     expect(healthConfig(q).applications.items.find((x) => x.key === 'additional:contoso-tool')!.verify).toEqual({});
-    expect(HEALTH_ENGINE_VERSION).toBe('1.4.0');
+    expect(HEALTH_ENGINE_VERSION).toBe('1.5.0');
     expect(engineSource).toContain(`$script:WdhVersion = '${HEALTH_ENGINE_VERSION}'`);
   });
 
@@ -249,8 +249,15 @@ describe('Windows Update drivers during provisioning (audit correction)', () => 
     expect(specialize(p)).not.toContain('ExcludeWUDriversInQualityUpdate');
   });
 
-  it('schema 14 default: WDB leaves drivers to Windows (its passes exclude them) without blocking Windows driver servicing; devices are still reported', () => {
+  it('schema 16 default: WDB passes install Windows Update drivers only for devices with a missing, unknown or generic driver (resolveMissing), without blocking Windows driver servicing; devices are still reported', () => {
     const p = ownerDefaults();
+    expect(p.windowsUpdate.drivers).toBe('resolveMissing');
+    expect(engineConfig(p).drivers).toBe('resolveMissing');
+    expect(healthConfig(p).windowsUpdate.drivers).toBe('resolveMissing');
+    expect(specialize(p)).not.toContain('ExcludeWUDriversInQualityUpdate');
+    // The health engine states the policy in words; it never claims drivers for working devices were installed.
+    expect(engineSource).toMatch(/'resolveMissing'\) \{ \$in \+= 'Windows Update drivers for devices without a working driver/);
+    p.windowsUpdate.drivers = 'exclude';
     expect(engineConfig(p).drivers).toBe('exclude');
     expect(healthConfig(p).windowsUpdate.drivers).toBe('exclude');
     expect(specialize(p)).not.toContain('ExcludeWUDriversInQualityUpdate');
@@ -300,7 +307,7 @@ describe('profiles and packages', () => {
     ]);
     const m = buildManifest(p);
     expect(m.manifest.files.filter((f) => f.embedded && f.path.startsWith('scripts/health/')).every((f) => f.textSha256)).toBe(true);
-    expect(m.manifest).toMatchObject({ verification: { enabled: true, readOnly: true, tool: 'scripts/health/DeploymentHealth.ps1' }, paths: { healthTool: 'C:\\ProgramData\\WindowsDeploymentBuilder\\Package\\scripts\\health\\DeploymentHealth.ps1' }, generator: { healthEngine: '1.4.0' } });
+    expect(m.manifest).toMatchObject({ verification: { enabled: true, readOnly: true, tool: 'scripts/health/DeploymentHealth.ps1' }, paths: { healthTool: 'C:\\ProgramData\\WindowsDeploymentBuilder\\Package\\scripts\\health\\DeploymentHealth.ps1' }, generator: { healthEngine: '1.5.0' } });
     const pkg = buildDeploymentPackage(p, generateOk(p));
     expect(pkg.entries.some((e) => e.path === 'WindowsDeployment/scripts/health/DeploymentHealth.ps1')).toBe(true);
     expect(generateOk(p).xml).toContain('DeploymentHealth.ps1');

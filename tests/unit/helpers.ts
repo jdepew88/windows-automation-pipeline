@@ -47,7 +47,7 @@ export function preSchema12Defaults(p: Profile): void {
   Object.assign(p.system, {
     removeXpsWriter: false,
     printFeatures: { internetPrinting: u, lpdService: u, lprPortMonitor: u, faxAndScan: u },
-    optionalFeatures: { virtualMachinePlatform: u, windowsSubsystemForLinux: u, remoteDifferentialCompression: u, smbDirect: u, workFoldersClient: u },
+    optionalFeatures: { virtualMachinePlatform: u, windowsSubsystemForLinux: u, remoteDifferentialCompression: u, smbDirect: u, workFoldersClient: u, netFx3: u },
     systemDriveLabel: '',
   });
   p.office.excludeOneNote = false;

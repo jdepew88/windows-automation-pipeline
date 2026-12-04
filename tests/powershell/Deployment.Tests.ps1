@@ -243,7 +243,7 @@ Test-Scenario 'engine 1.9.0: the application engine starts only as the signed re
     Assert-Equal (Initialize-Embedded) 'Initialized' 'first sign-in'
     $st = Read-WddJson $script:Paths.State
     Assert-Equal $st.stages.applications.engineVerification.status 'Verified' 'verified before the first launch'
-    Assert-True ($st.stages.applications.engineVerification.message -match 'release app-engine-1\.10\.0') $st.stages.applications.engineVerification.message
+    Assert-True ($st.stages.applications.engineVerification.message -match 'release app-engine-1\.11\.0') $st.stages.applications.engineVerification.message
     $launched = @($script:Installers).Count
     # The installer that starts must be a file of the signed release (the launcher path is package data).
     $evil = Join-Path $script:Paths.Package 'scripts\applications\Evil.ps1'
@@ -1215,7 +1215,7 @@ Test-Scenario 'Phase 5 package: recovery tool shipped, embedded, staged; manifes
     Assert-Equal "$($script:Manifest.recovery.stateSchemas.deploymentState) $($script:Manifest.recovery.stateSchemas.applicationState) $($script:Manifest.recovery.stateSchemas.applicationResult)" '2 2 2' 'state schema versions'
     Assert-Equal $script:Manifest.recovery.outcomeCodes.PausedAwaitingNetwork 30 'outcome codes'
     $cfg = Read-WddJson (Join-Path $pkgRoot 'scripts\applications\applications-config.json')
-    Assert-Equal "$($cfg.engineVersion) $($cfg.maxAttemptsPerPackage) $($cfg.retry.automatic) $($cfg.retry.baseDelaySeconds)" '1.10.0 3 True 60' 'retry configuration'
+    Assert-Equal "$($cfg.engineVersion) $($cfg.maxAttemptsPerPackage) $($cfg.retry.automatic) $($cfg.retry.baseDelaySeconds)" '1.11.0 3 True 60' 'retry configuration'
     Initialize-Embedded | Out-Null
     Assert-True (Test-Path -LiteralPath (Join-Path $script:Paths.Package 'scripts\recovery\DeploymentRecovery.ps1')) 'staged on the computer'
     Assert-True $script:Shortcuts.ContainsKey('Deployment recovery') 'recovery shortcut'
@@ -1248,7 +1248,11 @@ Test-Scenario 'Phase 5 lifecycle: restart during provisioning resumes after the 
     Reset-AppSim @{ 'VideoLAN.VLC' = 'reboot-now' }
     Initialize-Embedded | Out-Null
     Set-EngineResult 'windowsUpdate' 'Succeeded'
-    Assert-Equal (Invoke-WdaMain (Get-SimAppConfig)) 'Rebooting' 'restart requested before VLC can install'
+    # The engine-owned restart (restart-pending marker, PausedAwaitingReboot 31) is the behaviour without
+    # restartOwner (contracts 4: packages built before schema 16). With restartOwner = orchestrator the engine
+    # requests the restart instead (Applications.Tests.ps1 covers that path).
+    $legacy = Get-SimAppConfig; $legacy.Remove('restartOwner')
+    Assert-Equal (Invoke-WdaMain $legacy) 'Rebooting' 'restart requested before VLC can install'
     Assert-Equal (Invoke-WddMonitor $script:Paths) 'InProgress' 'monitor during the restart window'
     $s = Read-WddJson $script:Paths.Status
     Assert-Equal "$($s.restartPending) $($s.outcome) $($s.outcomeCode)" 'True PausedAwaitingReboot 31' 'engine restart marker recognised'

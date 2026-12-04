@@ -12,7 +12,7 @@ import { verifySpec, type VerifySpec } from './catalog';
 import { RESULTS_JSON_SCHEMA } from './results';
 import { migrationConfig, restorePlanText, settingsRestoreActive, settingsRestoreConfig, migrationActive } from '../migration/plan';
 import { DRIVER_STAGE } from '../drivers/contract';
-import { installsLast } from './priority';
+import { TIER_LABELS, installsLast, type InstallTier } from './priority';
 
 /**
  * Phase 3 application provisioning: engine configuration, the exact WinGet commands, the plan
@@ -21,7 +21,15 @@ import { installsLast } from './priority';
  * native WinGet package list, which the engine reads at run time.
  */
 
-export const APP_ENGINE_VERSION = '1.10.0';
+export const APP_ENGINE_VERSION = '1.11.0';
+/**
+ * Schema 16 (contracts 4): who restarts the computer for the application stage. The deployment
+ * orchestrator does (Step-WddRestartCoordinator); the engine writes a restart request and stops at a
+ * safe point. The lead's manifest carries the same value in failureHandling.orchestrator.restartOwner.
+ */
+export const APP_RESTART_OWNER = 'orchestrator' as const;
+export const RESTART_REQUESTS_DIR = `${DATA_ROOT}\\state\\restart-requests`;
+export const WU_READY_MARKER = `${DATA_ROOT}\\state\\windows-update.ready.json`;
 export const APP_STAGING_DIR = 'C:\\Windows\\Setup\\Scripts\\Applications';
 export const APP_ROOT = `${DATA_ROOT}\\Applications`;
 export const APP_TASK_NAME = 'Applications';
@@ -164,11 +172,18 @@ export interface ApplicationsConfig {
   packagesFile: string;
   coordination: {
     policy: Profile['applications']['coordination'];
-    windowsUpdate: { enabled: boolean; stateFile: string; resultFile: string; taskPath: string; taskName: string };
+    /** Engine 1.11.0: readyMarker opens the "concurrent" gate (contracts 2.2). */
+    windowsUpdate: { enabled: boolean; stateFile: string; resultFile: string; taskPath: string; taskName: string; readyMarker: string };
     /** Phase 8: present only when the deployment has the driver stage; applications start after it. */
     drivers?: { enabled: boolean; stateFile: string; resultFile: string; taskPath: string; taskName: string };
   };
   restartPolicy: Profile['applications']['restartPolicy'];
+  /**
+   * Engine 1.11.0: 'orchestrator' = the engine requests restarts instead of restarting. The request
+   * goes to <dataRoot>\state\restart-requests of the run itself (the security run: Security\state\...),
+   * derived by the engine from its data folder, never from an absolute path in this file.
+   */
+  restartOwner: typeof APP_RESTART_OWNER;
   registerAppInstaller: boolean;
   onlineRepair: boolean;
   minimumWinGetVersion: string;
@@ -200,6 +215,9 @@ export interface ApplicationsConfig {
     portable?: { executable: string; shortcut: string };
     /** Engine 1.6.0: installation evidence from the catalog (verifySpec); empty = WinGet's own record only. */
     verify: VerifySpec;
+    /** Engine 1.11.0: installation tier (priority.ts) and catalog icon id, for ordering and telemetry. */
+    tier: InstallTier;
+    iconId: string;
   }[];
   /** removed: an app removed from the automated catalog (reported as Skipped, not a failure). */
   unresolved: { key: string; packageIdentifier: string; source: string; displayName: string; reason: string; removed?: true }[];
@@ -255,13 +273,14 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
     ...(sec ? { mutexName: SECURITY_MUTEX } : {}),
     packagesFile: APP_PACKAGES_FILE,
     coordination: sec
-      ? { policy: a.coordination, windowsUpdate: { enabled: false, stateFile: `${DATA_ROOT}\\Updates\\state.json`, resultFile: WU_RESULT_FILE, taskPath: TASK_PATH, taskName: WU_TASK_NAME } }
+      ? { policy: a.coordination, windowsUpdate: { enabled: false, stateFile: `${DATA_ROOT}\\Updates\\state.json`, resultFile: WU_RESULT_FILE, taskPath: TASK_PATH, taskName: WU_TASK_NAME, readyMarker: WU_READY_MARKER } }
       : {
           policy: a.coordination,
-          windowsUpdate: { enabled: p.windowsUpdate.enabled, stateFile: `${DATA_ROOT}\\Updates\\state.json`, resultFile: WU_RESULT_FILE, taskPath: TASK_PATH, taskName: WU_TASK_NAME },
+          windowsUpdate: { enabled: p.windowsUpdate.enabled, stateFile: `${DATA_ROOT}\\Updates\\state.json`, resultFile: WU_RESULT_FILE, taskPath: TASK_PATH, taskName: WU_TASK_NAME, readyMarker: WU_READY_MARKER },
           ...(p.drivers.enabled ? { drivers: { enabled: true, stateFile: DRIVER_STAGE.stateFile, resultFile: DRIVER_STAGE.resultFile, taskPath: TASK_PATH, taskName: 'Drivers' } } : {}),
         },
     restartPolicy: a.restartPolicy,
+    restartOwner: APP_RESTART_OWNER,
     registerAppInstaller: a.registerAppInstaller,
     onlineRepair: a.onlineRepair,
     minimumWinGetVersion: '1.6.0',
@@ -288,10 +307,14 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
       method: x.method === 'portable' ? ('portable' as const) : x.ref.source.toLowerCase() === 'msstore' ? ('msstore' as const) : ('winget' as const),
       ...(x.method === 'portable' && x.catalog?.portable ? { portable: { ...x.catalog.portable } } : {}),
       verify: verifySpec(x.catalog),
+      tier: x.tier,
+      iconId: x.catalog?.id ?? '',
     })),
     unresolved: sel.packages
       .filter((x) => !sec && x.resolution === 'unresolved')
-      .map((x) => ({ key: x.key, packageIdentifier: x.ref.packageIdentifier, source: x.ref.source, displayName: x.displayName, reason: x.reason ?? '', ...(x.excludedFromCatalog?.removed ? { removed: true as const } : {}) })),
+      // removed: reported as Skipped, not as a failure. Schema 16: also an entry held back as not
+      // installable unattended (availability), which the deployment deliberately does not install.
+      .map((x) => ({ key: x.key, packageIdentifier: x.ref.packageIdentifier, source: x.ref.source, displayName: x.displayName, reason: x.reason ?? '', ...(x.excludedFromCatalog?.removed || x.unavailable ? { removed: true as const } : {}) })),
     manual: (sec ? [] : manualItems(sel)).map((x) => ({ key: x.key, displayName: x.displayName, instructions: x.catalog?.manual?.instructions ?? 'Install it manually.', url: x.catalog?.manual?.url ?? '' })),
     deselected: sel.removed
       .filter((x) => !sec && x.resolution !== 'unresolved')
@@ -319,7 +342,8 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
 const crlf = (s: string): string => s.replace(/\r?\n/g, '\r\n');
 
 function note(x: PlannedPackage): string {
-  const n: string[] = [];
+  // Schema 16: the installation tier (an order among the selected applications, never a reason to install).
+  const n: string[] = [`tier ${x.tier}: ${TIER_LABELS[`${x.tier}`]}`];
   if (x.resolution === 'unverified') n.push('identifier not verified in the catalog; availability is checked on the device');
   if (x.interaction === 'required') n.push('needs interaction: recorded as RequiresInteraction, not attempted');
   if (x.interaction === 'mayPrompt') n.push('installer may prompt');
@@ -341,7 +365,13 @@ export function planPreview(p: Profile, sel: SelectionResult = resolveSelection(
     'Nothing has been installed. This is what ApplicationEngine.ps1 will do, in this order.',
     '',
     `Runs as:       the signed-in user, elevated (scheduled task ${TASK_PATH}${APP_TASK_NAME})`,
-    `Coordination:  ${a.coordination === 'updatesFirst' ? 'updates first' : a.coordination}${p.windowsUpdate.enabled ? ' - waits for the Windows Update stage to finish' : ' - Windows Update automation is off, so it does not wait'}`,
+    `Coordination:  ${
+      !p.windowsUpdate.enabled
+        ? `${a.coordination === 'updatesFirst' ? 'updates first' : 'concurrent'} - Windows Update automation is off, so it does not wait`
+        : a.coordination === 'updatesFirst'
+          ? 'updates first - waits for the Windows Update stage to finish'
+          : `concurrent - installs once Windows Update has handled its prerequisites and missing drivers (its ready marker), or is final, or after ${a.waitForUpdatesHours} h; downloads and hash checks start at once`
+    }`,
     `WinGet:        checked first; ${a.registerAppInstaller ? 'App Installer registration is attempted if needed' : 'no registration'}${a.onlineRepair ? ', then online repair (Microsoft.WinGet.Client)' : ''}`,
     `Restarts:      ${a.restartPolicy === 'whenRequired' ? `when a package requires one (at most ${a.maxReboots})` : 'never (packages that need one are reported RequiresRestart)'}`,
     `Attempts:      ${a.recovery.automaticRetry ? `up to ${a.maxAttemptsPerPackage} per package for temporary failures (waits ${RETRY_TIMING.baseDelaySeconds} s, then doubling, at most ${RETRY_TIMING.maxDelaySeconds / 60} min)` : '1 per package (automatic retry off; use the recovery tool)'}, ${a.packageTimeoutMinutes} min timeout each`,
@@ -365,14 +395,19 @@ export function planPreview(p: Profile, sel: SelectionResult = resolveSelection(
     if (n) lines.push(`     ${n}`);
     if (x.interaction !== 'required') lines.push(`     winget ${wingetArguments('install', x.ref).join(' ')}`);
   });
-  const unresolved = sel.packages.filter((x) => x.resolution === 'unresolved' && !x.excludedFromCatalog?.removed);
+  const unresolved = sel.packages.filter((x) => x.resolution === 'unresolved' && !x.excludedFromCatalog?.removed && !x.unavailable);
   if (unresolved.length) {
     lines.push('', 'Not installed (unresolved; reported as Unavailable):');
     for (const x of unresolved) lines.push(`  - ${x.displayName} [${x.ref.source}: ${x.ref.packageIdentifier}]: ${x.reason}`);
   }
+  const held = sel.packages.filter((x) => x.resolution === 'unresolved' && x.unavailable);
+  if (held.length) {
+    lines.push('', 'Not installed (not installable unattended at the moment; reported as Skipped):');
+    for (const x of held) lines.push(`  - ${x.displayName} [${x.ref.source}: ${x.ref.packageIdentifier}]: ${x.reason}`);
+  }
   const removed = sel.packages.filter((x) => x.resolution === 'unresolved' && x.excludedFromCatalog?.removed);
   if (removed.length) {
-    lines.push('', 'Not installed (removed from the automated catalog; reported as Skipped):');
+    lines.push('', 'Not installed (no longer in the WDB catalog; reported as Skipped):');
     for (const x of removed) lines.push(`  - ${x.displayName} [${x.ref.source}: ${x.ref.packageIdentifier}]: ${x.reason}`);
   }
   const manual = manualItems(sel);
@@ -433,8 +468,12 @@ Offline WinGet
 
 What happens
   WinGet is checked (never reinstalled when it works). While Windows Update is still running the
-  engine only prepares (network, WinGet check, package availability). Installation starts after
-  the Windows Update stage is final. Each package is checked with "winget list" first and
+  engine only prepares (network, WinGet check, package availability, downloads). Installation
+  starts after the Windows Update stage is final ("updates first"), or, with "concurrent"
+  coordination (engine 1.11.0), as soon as Windows Update has written its ready marker
+  (prerequisites and missing drivers handled) while it keeps working; restarts are requested from
+  the deployment orchestrator. Packages install in tier order (runtimes, Everyday Essentials,
+  productivity, development, media, gaming, heavy software). Each package is checked with "winget list" first and
   installed with an explicit --id, --exact and --source, silently, while holding the shared
   install lock, so Windows Update cannot restart the computer in the middle. Temporary failures
   are retried up to the attempt limit with a growing wait (engine 1.2.0); permanent ones (hash

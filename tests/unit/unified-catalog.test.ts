@@ -114,7 +114,9 @@ describe('profiles, revision 3 (revision 2 plus TeraCopy and HWMonitor in Everyd
     expect(defaultsOf('music')).not.toContain('vlc'); // shared player: already in Core Essentials
     expect(defaultsOf('student-office')).toEqual(['libreoffice', 'thunderbird', 'teams', 'pdfsam', 'zotero', 'anki']);
     expect(defaultsOf('creator')).toEqual(['obs-studio', 'gimp', 'inkscape', 'audacity', 'handbrake', 'sharex']);
-    expect(optionalOf('creator')).toEqual(expect.arrayContaining(['krita', 'blender']));
+    expect(optionalOf('creator')).toEqual(expect.arrayContaining(['krita']));
+    // 2026-12-03: Blender left the catalog (owner decision); no recommendation names it any more.
+    expect(optionalOf('creator')).not.toContain('blender');
     expect(defaultsOf('developer')).toEqual(['git', 'vscode', 'python-314', 'nodejs-lts', 'github-cli']);
     expect(optionalOf('developer')).toEqual(expect.arrayContaining(['docker-desktop', 'github-desktop', 'cursor', 'claude-code', 'powershell', 'wsl']));
     expect(defaultsOf('network-engineer')).toEqual(expect.arrayContaining(['hwinfo', 'crystaldiskinfo', 'winscp', 'putty', 'wireshark', 'rufus', 'revo-uninstaller']));
@@ -243,7 +245,7 @@ describe('older configurations are never changed silently', () => {
   };
 
   it('a schema 9 deployment profile keeps revision 1 and exactly its earlier applications, with a note; adopting is explicit', () => {
-    expect(SCHEMA_VERSION).toBe(15);
+    expect(SCHEMA_VERSION).toBe(16);
     const r = importProfile(v9(['core', 'gaming', 'developer']));
     expect(r.errors).toEqual([]);
     const sel = r.profile!.applications.selection;

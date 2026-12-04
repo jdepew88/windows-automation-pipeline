@@ -139,7 +139,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     {
       title: 'Automation',
       description: 'A scheduled task installs updates after the first sign-in, restarts when needed and resumes until nothing applicable remains.',
-      paths: ['windowsUpdate.enabled'],
+      paths: ['windowsUpdate.enabled', 'windowsUpdate.lifecycle', 'windowsUpdate.recheckIntervalHours'],
     },
     {
       title: 'What to install',
@@ -277,7 +277,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     {
       title: 'Windows optional features',
       description: 'Turned on or off with Windows servicing (nothing is deleted) and verified; a feature this Windows build does not have is reported, not treated as a failure.',
-      paths: ['system.optionalFeatures.virtualMachinePlatform', 'system.optionalFeatures.windowsSubsystemForLinux', 'system.optionalFeatures.remoteDifferentialCompression', 'system.optionalFeatures.smbDirect', 'system.optionalFeatures.workFoldersClient'],
+      paths: ['system.optionalFeatures.virtualMachinePlatform', 'system.optionalFeatures.windowsSubsystemForLinux', 'system.optionalFeatures.remoteDifferentialCompression', 'system.optionalFeatures.smbDirect', 'system.optionalFeatures.workFoldersClient', 'system.optionalFeatures.netFx3'],
     },
   ],
   explorer: [

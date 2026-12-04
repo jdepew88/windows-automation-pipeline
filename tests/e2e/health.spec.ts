@@ -155,7 +155,7 @@ test('Final Review lists Additional Software with the selected applications and 
   await expect(v).toContainText('Automatic and read-only');
   await expect(v).toContainText('technician dashboard, customer handoff');
   await expect(v).toContainText('No backup restoration');
-  await expect(wiz(page).getByTestId('review-drivers')).toContainText('Windows installs drivers itself'); // schema 14: the WDB driver engine is opt-in
+  await expect(wiz(page).getByTestId('review-drivers')).toContainText('Missing and generic drivers are resolved through Windows Update'); // schema 16: resolveMissing; the WDB driver engine stays opt-in
   // What the review lists is what the package verifies.
   const shown = await summary.locator('.app-sum-item').evaluateAll((els) => els.map((e) => e.getAttribute('data-key')!).sort());
   const { json } = await zip(page);

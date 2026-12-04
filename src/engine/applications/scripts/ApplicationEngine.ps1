@@ -89,6 +89,27 @@
     packages and packages that need a person are never downloaded ahead. One "winget export"
     replaces the per-package "winget list" of the pre-installation check. See
     docs/application-engine/download-first.md.
+
+    Engine 1.11.0 (post-deployment 5, profile schema 16):
+      - Coordination "concurrent": installation starts when Windows Update has written its ready
+        marker (state\windows-update.ready.json: prerequisites and missing drivers handled), or its
+        stage is final, disabled or Offline, or waitForUpdatesHours has passed. Availability checks,
+        downloads and hash checks never wait. "updatesFirst" is unchanged.
+      - Restart requests: with restartOwner = orchestrator the engine never restarts the computer
+        itself. It writes state\restart-requests\<owner>.json (valid only in the boot it was written
+        in) and stops at a safe point with phase WaitingForRestart; the orchestrator restarts.
+      - The queue follows the installation tier of each package (0 runtimes ... 6 heavy, the order the
+        configuration lists them in), dependencies first; downloads start with the packages that
+        install next. A package installed with its verified download is pinned to the downloaded
+        version, so a newer manifest published meanwhile cannot make WinGet download it again; why a
+        download was not used is recorded (cacheMissReason).
+      - Telemetry: status.json adds currentPackage, counts, downloads, lastProgressUtc, heartbeatUtc
+        and stageElapsedSeconds; every package records its timing (resolution, lock wait, download
+        wait, hash, staging, installation, verification, retry delay, gap before it).
+      - Verification of per-user installations: a per-user package without evidence right after a
+        successful installer is checked again a few times (registration can lag behind the
+        installer's exit), then once more at the end of the queue before it is called unverified.
+        The exit code alone is still never proof.
     Modes:
       Run    (default) Full engine.
       Plan   Read-only dry run: WinGet check, installed/available state and the exact command for
@@ -117,7 +138,14 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.10.0'
+$script:EngineVersion = '1.11.0'
+# Engine 1.11.0: the package being worked on (status.json currentPackage) and the time of the last status change of any package.
+$script:WdaCurrentPackage = $null
+$script:WdaLastProgressUtc = ''
+$script:WdaLastInstallEndUtc = $null
+# Engine 1.11.0: delayed registration of per-user installations (re-checks right after the installer, seconds apart).
+$script:RegistrationChecks = 3
+$script:RegistrationCheckSeconds = 20
 # Engine 1.8.0: runtime accounting phases; only the counted ones consume the application runtime limit.
 $script:RuntimePhases = @('waiting', 'downloading', 'installing', 'verifying', 'retryWait', 'restarting')
 $script:CountedPhases = @('downloading', 'installing', 'verifying', 'retryWait')
@@ -140,7 +168,9 @@ $script:ShortcutName = '^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,59}$'
 $script:CatalogKey = '^catalog:[a-z0-9][a-z0-9-]{0,47}$'
 # Engine 1.9.0: the configuration is data only. Package and Additional Software entries may carry
 # exactly these fields; an entry with any other field is refused (never installed, never run).
-$script:PackageFields = @('key', 'packageIdentifier', 'source', 'displayName', 'publisher', 'version', 'scope', 'interaction', 'after', 'method', 'portable', 'verify')
+$script:PackageFields = @('key', 'packageIdentifier', 'source', 'displayName', 'publisher', 'version', 'scope', 'interaction', 'after', 'method', 'portable', 'verify', 'tier', 'iconId')
+# Engine 1.11.0: installation tiers (0 runtimes ... 6 heavy, 'security' = the separate final stage) and catalog icon ids.
+$script:IconId = '^[a-z0-9][a-z0-9-]{0,47}$'
 $script:AdditionalFields = @('id', 'name', 'publisher', 'downloadUrl', 'installerType', 'fileName', 'sha256', 'silentArgs', 'interaction', 'execution', 'prerequisites', 'license')
 $script:InstallerFileName = '^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,119}\.(exe|msi)$'
 # One installer argument: no quotes, no control characters, no shell metacharacters.
@@ -477,6 +507,16 @@ function Set-WdaStatus {
         if ($State.ContainsKey('lastFailure') -and $State.lastFailure) { $o.lastFailure = $State.lastFailure }
     }
     if ($State) { $o.breakdown = Get-WdaBreakdown $State }
+    # Engine 1.11.0 (contracts 3): the package worked on, counts, downloads, progress and heartbeat times.
+    $o.heartbeatUtc = $o.updatedUtc
+    if ($State) {
+        $t = Get-WdaTelemetry $State
+        $o.counts = $t.counts
+        $o.downloads = $t.downloads
+        $o.lastProgressUtc = $t.lastProgressUtc
+        $o.stageElapsedSeconds = $t.stageElapsedSeconds
+    }
+    $o.currentPackage = $(if ($script:WdaCurrentPackage) { $script:WdaCurrentPackage } else { $null })
     if ($Phase -eq 'Installing' -and $Detail) {
         $o.current = $Detail
         # Engine 1.7.0: when this installer started, and its time limit (the engine stops it then).
@@ -491,6 +531,50 @@ function Set-WdaStatus {
     $o.progress = 'unavailable'
     $script:WdaLastStatus = $(if ($Phase -eq 'Installing' -and $Detail) { $o } else { $null })
     try { Write-WdaJson $script:StatusFile $o } catch { Write-WdaLog "Could not write status: $($_.Exception.Message)" 'WARN' }
+}
+
+<#
+    Engine 1.11.0: status.json telemetry (contracts 3). counts: processed (terminal), verified
+    (installed with evidence), failed (failed or unavailable), unverified (reported success without
+    evidence yet), pending (not finished). downloads: running and verified cached installers.
+#>
+function Get-WdaTelemetry {
+    param([hashtable] $State)
+    $c = [ordered]@{ processed = 0; verified = 0; failed = 0; unverified = 0; pending = 0 }
+    $active = 0; $cached = 0
+    foreach ($e in @($State.packages.Values)) {
+        if ($e -isnot [System.Collections.IDictionary] -or [string] $e['status'] -eq 'SkippedByUser') { continue }
+        $st = [string] $e['status']
+        $out = Get-WdaOutcome $e
+        if ($st -in $script:Terminal) { $c.processed++ } else { $c.pending++ }
+        if ($out -eq 'InstalledVerified') { $c.verified++ }
+        elseif ($st -in 'Failed', 'Unavailable') { $c.failed++ }
+        elseif ($out -in 'InstallerSucceededVerificationPending', 'InstallerSucceededVerificationFailed') { $c.unverified++ }
+        if ($e['download'] -is [System.Collections.IDictionary]) {
+            if ([string] $e['download']['status'] -eq 'Downloading') { $active++ }
+            elseif ([string] $e['download']['status'] -eq 'Verified' -and $st -in 'Pending', 'NotAttempted', 'Installing') { $cached++ }
+        }
+    }
+    $start = [string] $(if ($State['originalStartUtc']) { $State['originalStartUtc'] } else { $State['firstStartUtc'] })
+    $elapsed = $null
+    if ($start) { try { $elapsed = [Math]::Round([Math]::Max(0.0, ((Get-WdaNow) - (ConvertTo-WdaDate $start)).TotalSeconds), 0) } catch { } }
+    if (-not $script:WdaLastProgressUtc -and $State['lastProgressUtc']) { $script:WdaLastProgressUtc = [string] $State['lastProgressUtc'] }
+    if ($script:WdaLastProgressUtc) { $State.lastProgressUtc = $script:WdaLastProgressUtc }
+    @{ counts = $c; downloads = [ordered]@{ active = $active; verifiedCached = $cached }; lastProgressUtc = $(if ($script:WdaLastProgressUtc) { $script:WdaLastProgressUtc } else { $null }); stageElapsedSeconds = $elapsed }
+}
+
+<# Engine 1.11.0: the package the engine works on now (status.json currentPackage), or $null to clear it. #>
+function Set-WdaCurrentPackage {
+    param($P, [string] $Operation = '')
+    if (-not $P) { $script:WdaCurrentPackage = $null; return }
+    $script:WdaCurrentPackage = [ordered]@{ id = [string] $P.key; name = [string] $P.name; iconId = [string] $P['iconId']; tier = $(if ($P.ContainsKey('tier')) { $P['tier'] } else { 2 }); operation = $Operation; startedUtc = (Get-WdaNow).ToString('o') }
+}
+
+<# Engine 1.11.0: adds seconds to one timing field of a package (timing.<name>, rounded to 0.1 s). #>
+function Add-WdaTime {
+    param([hashtable] $Entry, [string] $Name, [double] $Seconds)
+    if ($Entry['timing'] -isnot [System.Collections.IDictionary]) { $Entry['timing'] = @{} }
+    $Entry.timing[$Name] = [Math]::Round([double] $Entry.timing[$Name] + [Math]::Max(0.0, $Seconds), 1)
 }
 
 function Write-WdaEvent {
@@ -878,6 +962,10 @@ function Get-WdaQueue {
             portable = $(if ($p.ContainsKey('portable') -and $p.portable -is [hashtable]) { @{ executable = [string] $p.portable['executable']; shortcut = [string] $p.portable['shortcut'] } } else { $null })
             # Engine 1.6.0: installation evidence from the catalog (validated in Get-WdaVerifySpec).
             verify = $(if ($p.ContainsKey('verify') -and $p.verify -is [hashtable]) { $p.verify } else { $null })
+            # Engine 1.11.0: installation tier and catalog icon id (telemetry and ordering only).
+            tier = (ConvertTo-WdaTier $p['tier'])
+            iconId = $(if ([string] $p['iconId'] -cmatch $script:IconId) { [string] $p['iconId'] } else { '' })
+            order = $queue.Count
         }
     }
     # Packages only in the native list (for example a WinGet export placed there by hand).
@@ -886,10 +974,25 @@ function Get-WdaQueue {
         if ($seen.ContainsKey($k)) { continue }
         $seen[$k] = $true
         $queue += @{ key = $k; packageIdentifier = $n.packageIdentifier; source = $n.source; name = $n.packageIdentifier; invalid = ''; publisher = ''
-                     version = $n.version; scope = $n.scope; interaction = 'unknown'; after = @(); inNative = $true; method = $n.source; portable = $null; verify = $null }
+                     version = $n.version; scope = $n.scope; interaction = 'unknown'; after = @(); inNative = $true; method = $n.source; portable = $null; verify = $null
+                     tier = 2; iconId = ''; order = $queue.Count }
     }
-    return , $queue
+    # Engine 1.11.0: by tier, keeping the configuration's order inside a tier (an explicit, stable key:
+    # Sort-Object is not stable in Windows PowerShell 5.1). Dependencies are still waited for in the queue.
+    $sorted = @($queue | Sort-Object -Property @{ Expression = { Get-WdaTierRank $_.tier } }, @{ Expression = { [int] $_.order } })
+    return , $sorted
 }
+
+<# Engine 1.11.0: a tier from the configuration (0-6 or 'security'); anything else is tier 2 (the default of packages outside the catalog). #>
+function ConvertTo-WdaTier {
+    param($Value)
+    if ($Value -is [string] -and $Value -eq 'security') { return 'security' }
+    $n = 0
+    if ($null -ne $Value -and [int]::TryParse([string] $Value, [ref] $n) -and $n -ge 0 -and $n -le 6) { return $n }
+    return 2
+}
+
+function Get-WdaTierRank { param($Tier) if ($Tier -is [string] -and $Tier -eq 'security') { 7 } else { [int] $Tier } }
 
 function Get-WdaArguments {
     param([string] $Verb, [hashtable] $P)
@@ -1604,7 +1707,7 @@ function Get-WdaEvidenceText {
 
 function Get-WdaWaitText {
     param([string] $Wait)
-    switch ($Wait) { 'signIn' { 'the next sign-in of the user' } 'restart' { 'a restart' } 'user' { "the user's profile (sign-in)" } default { 'a later check' } }
+    switch ($Wait) { 'signIn' { 'the next sign-in of the user' } 'restart' { 'a restart' } 'user' { "the user's profile (sign-in)" } 'registration' { 'the end of the application queue (per-user registration)' } default { 'a later check' } }
 }
 
 <#
@@ -1699,6 +1802,21 @@ function Get-WdaRuntimeInventory {
 function Complete-WdaVerification {
     param([hashtable] $P, [hashtable] $Entry, [hashtable] $Context, [string] $LogFile, [string] $Reported)
     $v = Test-WdaVerification $P $Context $LogFile
+    # Engine 1.11.0: a per-user installer (Squirrel/Electron and similar) can exit before its
+    # installation is registered (the uninstall record, the shortcut, the AppX registration). Such a
+    # package is checked again a few times, seconds apart, before anything else is concluded; the
+    # downloads continue meanwhile. Only evidence counts, never the exit code.
+    if ($v.Result -eq 'NotFound' -and $v.Spec.perUser -and $Reported -eq 'Succeeded') {
+        for ($i = 0; $i -lt $script:RegistrationChecks -and $v.Result -eq 'NotFound'; $i++) {
+            Wait-WdaPumping $script:RegistrationCheckSeconds
+            $v = Test-WdaVerification $P $Context $LogFile
+        }
+        if ($v.Result -eq 'NotFound') {
+            # Not yet: checked once more at the end of the queue (Invoke-WdaRegistrationCheck) before it is called unverified.
+            Set-WdaVerification $Entry 'Pending' $v.Evidence $v.Note 'registration'
+            return @{ Status = 'Succeeded'; Message = "The installer reported success; its per-user registration did not appear within $($script:RegistrationChecks * $script:RegistrationCheckSeconds) s and is checked again at the end of the application queue." }
+        }
+    }
     if ($v.Result -eq 'Verified') {
         Set-WdaVerification $Entry 'Verified' $v.Evidence $v.Note '' $v.Version
         return @{ Status = $Reported; Message = '' }
@@ -1731,7 +1849,7 @@ function Test-WdaRestartedSinceInstall {
     # installBoot: the boot the installer that asked for a restart ran in (engine 1.6.0). A state
     # from an earlier engine has none: then only "Windows reports no pending restart" counts.
     $ib = [string] $Entry['installBoot']
-    if ($ib -and $ib -ne 'unknown') { $now = Get-WdbBootTime; return ($now -ne 'unknown' -and $now -ne $ib) }
+    if ($ib -and $ib -ne 'unknown') { $now = Get-WdbBootTime; return ($now -ne 'unknown' -and -not (Test-WdaSameBoot $now $ib)) }
     return -not (Test-WdaRebootPending)
 }
 
@@ -1771,6 +1889,41 @@ function Invoke-WdaReverification {
         Write-WdaLog ("  verify {0}: {1} -> {2}{3}" -f $p.name, $v.Result, $e.verification, $(if (@($v.Evidence).Count) { " ($(Get-WdaEvidenceText $v.Evidence))" } else { " ($($v.Note))" }))
     }
     return $checked
+}
+
+<#
+    Engine 1.11.0: the end-of-queue check of per-user installations whose registration had not
+    appeared right after their installer (verificationWait 'registration'). Evidence now ->
+    Verified; still none -> Failed (status stays Succeeded, failure class Verification: a follow-up,
+    never a success). Returns the number of packages checked.
+#>
+function Invoke-WdaRegistrationCheck {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [object[]] $Queue)
+    $todo = @($Queue | Where-Object { $e = $State.packages[$_.key]; $e -and [string] $e['verification'] -eq 'Pending' -and [string] $e['verificationWait'] -eq 'registration' })
+    if (-not $todo.Count) { return 0 }
+    $ctx = New-WdaVerifyContext $State
+    foreach ($p in $todo) {
+        $e = $State.packages[$p.key]
+        $log = Join-Path $Paths.PackageLogs (($p.key -replace '[^A-Za-z0-9._+-]', '_') + '.log')
+        $v0 = Get-WdaNow
+        $v = Test-WdaVerification $p $ctx $log
+        Add-WdaTime $e 'verificationSeconds' ((Get-WdaNow) - $v0).TotalSeconds
+        if ($v.Result -eq 'Verified') {
+            Set-WdaVerification $e 'Verified' $v.Evidence $v.Note '' $v.Version
+            if ($e.failureClass -eq 'Verification') { $e.failureClass = '' }
+            Set-WdaPackage $e $e.status "Installed (its per-user registration appeared later: $(Get-WdaEvidenceText $v.Evidence))."
+        } else {
+            $wait = Get-WdaVerificationWait $v.Spec $v $ctx
+            if ($wait) { Set-WdaVerification $e 'Pending' $v.Evidence $v.Note $wait }
+            else {
+                Set-WdaVerification $e 'Failed' $v.Evidence $v.Note
+                $e.failureClass = 'Verification'
+                Set-WdaPackage $e $e.status ("WinGet reported success, but no per-user installation evidence appeared, also at the end of the application queue; verify it manually. $($v.Note)".Trim())
+            }
+        }
+        Write-WdaLog ("  registration check {0}: {1} -> {2}" -f $p.name, $v.Result, $e.verification)
+    }
+    return $todo.Count
 }
 
 <# -Mode Verify exit code: 20 = a verification failed or a package is not installed, 10 = pending, 0 = verified or not applicable. #>
@@ -2243,7 +2396,7 @@ function Complete-WdaDownloadJob {
         Write-WdaLog "  download of $($Entry.name) failed: $Why It is installed with winget install instead." 'WARN'
         Add-WdaEvent $Entry "Download failed: $Why WinGet downloads it again during the installation (and checks the hash itself)."
     }
-    if ($Result['TimedOut']) { & $fail "It did not finish within $($Settings.downloadTimeoutMinutes) min."; return }
+    if ($Result['TimedOut']) { & $fail "It did not finish within $($Settings.downloadTimeoutMinutes) min."; $dl.timedOut = $true; return }
     if ($null -eq $Result['ExitCode'] -or [int64] $Result.ExitCode -ne 0) {
         $m = ConvertFrom-WdaExitCode $Result['ExitCode']
         & $fail "$($m.Message)" $m.Code
@@ -2259,7 +2412,10 @@ function Complete-WdaDownloadJob {
     $dl.installerUrl = $man.InstallerUrl
     $dl.fileName = Protect-WdaText (Split-Path -Leaf $f.Installer) 160
     $dl.expectedSha256 = $man.Sha256
+    $h0 = Get-WdaNow
     $hash = Get-WdaFileHash $f.Installer
+    # Engine 1.11.0 (timing): the engine's own SHA-256 check of the download.
+    $dl.hashSeconds = [Math]::Round([Math]::Max(0.0, ((Get-WdaNow) - $h0).TotalSeconds), 1)
     $dl.actualSha256 = $hash
     if ($hash -ne $man.Sha256) { $dl.hashStatus = 'Mismatch'; & $fail "The installer's SHA-256 ($hash) differs from WinGet's manifest ($($man.Sha256)); it was deleted and is never run."; return }
     $dl.hashStatus = 'Verified'
@@ -2310,7 +2466,9 @@ function Update-WdaDownloads {
     $limit = [double] $s.maxCacheGB * 1GB
     $reserve = [double] $s.reserveFreeGB * 1GB
     $blocked = ''
-    foreach ($p in $Queue) {
+    # Engine 1.11.0: the installers that install next are downloaded first.
+    $order = Get-WdaDownloadOrder $State $Queue
+    foreach ($p in @($order)) {
         if ($active -ge $s.concurrentDownloads) { break }
         $e = $State.packages[$p.key]
         if (-not $e -or $e.status -ne 'Pending') { continue }
@@ -2348,6 +2506,26 @@ function Update-WdaDownloads {
         $changed++
     }
     return $changed
+}
+
+<#
+    Engine 1.11.0: the order downloads start in. The queue is already in installation order (tier,
+    then the configuration's order); packages that can install next (every dependency installed, no
+    retry pause still running) come first, packages that still wait for a dependency or a retry after.
+#>
+function Get-WdaDownloadOrder {
+    param([hashtable] $State, [object[]] $Queue)
+    $now = Get-WdaNow
+    $ready = New-Object System.Collections.ArrayList
+    $later = New-Object System.Collections.ArrayList
+    foreach ($p in @($Queue)) {
+        $e = $State.packages[$p.key]
+        $wait = $false
+        foreach ($k in @($p.after)) { $d = $State.packages[$k]; if ($d -and [string] $d.status -notin 'Succeeded', 'AlreadyInstalled') { $wait = $true } }
+        if ($e -and $e['nextAttemptUtc']) { try { if ((ConvertTo-WdaDate ([string] $e['nextAttemptUtc'])) -gt $now) { $wait = $true } } catch { } }
+        if ($wait) { [void] $later.Add($p) } else { [void] $ready.Add($p) }
+    }
+    return , @(@($ready) + @($later))
 }
 
 <# Waits (pumping) until the download of $Key has finished; bounded by the download time limit. #>
@@ -2481,6 +2659,26 @@ function Remove-WdaWinGetStage {
     } catch { Write-WdaLog "WinGet download folder $dir not removed: $($_.Exception.Message)" 'WARN' }
 }
 
+<#
+    Engine 1.11.0: why a package is installed without a verified download (evidence for the report's
+    "downloaded again by WinGet" count): downloadFirstOff, notEligible (Store, needs a person, old
+    WinGet...), notDownloadedYet, downloadTimedOut, downloadHashMismatch, downloadFailed,
+    installFromCacheOff, forcedOnline, removed; '' when the verified download is used.
+#>
+function Get-WdaCacheMissReason {
+    param([System.Collections.IDictionary] $Download, [hashtable] $Settings, [hashtable] $Entry)
+    if (-not $Settings.enabled) { return 'downloadFirstOff' }
+    switch ([string] $Download['status']) {
+        '' { return 'notDownloadedYet' }
+        'Downloading' { return 'notDownloadedYet' }
+        'NotApplicable' { return 'notEligible' }
+        'Removed' { return 'removed' }
+        'Failed' { if ($Download['timedOut']) { return 'downloadTimedOut' }; if ($Download['hashMismatch'] -or [string] $Download['hashStatus'] -eq 'Mismatch') { return 'downloadHashMismatch' }; return 'downloadFailed' }
+        'Verified' { if ($Entry['forceOnline']) { return 'forcedOnline' }; if (-not $Settings.installFromCache) { return 'installFromCacheOff' }; return 'notEligible' }
+    }
+    return 'notEligible'
+}
+
 <# The cached installer is still exactly the verified one (checked again before every use). #>
 function Test-WdaCachedInstaller {
     param([hashtable] $Download)
@@ -2546,7 +2744,42 @@ function Get-WdaTiming {
         needsPerson              = @($e | Where-Object { $_['status'] -eq 'RequiresInteraction' }).Count
         notAttempted             = @($e | Where-Object { $_['status'] -eq 'NotAttempted' }).Count
         failed                   = @($e | Where-Object { $_['status'] -in 'Failed', 'Unavailable' }).Count
+        # Engine 1.11.0: where the time went (seconds, summed over packages; measured, never estimated),
+        # and why packages were installed without their verified download.
+        breakdownSeconds         = (Get-WdaTimingBreakdown $State $e $dl)
+        cacheMissReasons         = (Get-WdaCacheMissCounts $e)
     }
+}
+
+function Get-WdaTimingBreakdown {
+    param([hashtable] $State, [object[]] $Entries, [object[]] $Downloads)
+    $sum = { param([string] $Name) [Math]::Round([double] (@($Entries | Where-Object { $_['timing'] -is [System.Collections.IDictionary] -and $null -ne $_['timing'][$Name] } | ForEach-Object { [double] $_['timing'][$Name] }) | Measure-Object -Sum).Sum, 1) }
+    $st = $(if ($State['stageTiming'] -is [System.Collections.IDictionary]) { $State['stageTiming'] } else { @{} })
+    [ordered]@{
+        wingetInit          = [Math]::Round([double] $st['wingetInitSeconds'], 1)
+        resolution          = [Math]::Round([double] $st['resolutionSeconds'] + (& $sum 'resolutionSeconds'), 1)
+        download            = [Math]::Round([double] (@($Downloads | Where-Object { $null -ne $_['seconds'] } | ForEach-Object { [double] $_['seconds'] }) | Measure-Object -Sum).Sum, 1)
+        hash                = [Math]::Round([double] (@($Downloads | Where-Object { $null -ne $_['hashSeconds'] } | ForEach-Object { [double] $_['hashSeconds'] }) | Measure-Object -Sum).Sum, 1)
+        waitingForDownload  = (& $sum 'downloadWaitSeconds')
+        staging             = (& $sum 'stagingSeconds')
+        waitingForLock      = (& $sum 'lockWaitSeconds')
+        install             = (& $sum 'installSeconds')
+        verification        = (& $sum 'verificationSeconds')
+        retryDelay          = (& $sum 'retryDelaySeconds')
+        gapBetweenInstalls  = (& $sum 'gapBeforeSeconds')
+    }
+}
+
+function Get-WdaCacheMissCounts {
+    param([object[]] $Entries)
+    $c = [ordered]@{}
+    foreach ($x in @($Entries)) {
+        if ([string] $x['installMethod'] -ne 'online') { continue }
+        $k = [string] $x['cacheMissReason']
+        if (-not $k) { $k = 'unknown' }
+        $c[$k] = [int] $c[$k] + 1
+    }
+    return $c
 }
 
 <# The download and installation counts of status.json (separate, so the monitor never looks frozen). #>
@@ -2690,12 +2923,40 @@ function Get-WdaUpdatesGate {
     try { $s = Read-WdaJson $wu.stateFile } catch { }
     if ($s -and $s.final) { return @{ Open = $true; Reason = "Windows Update finished: $($s.final)." } }
     if (Test-Path -LiteralPath $wu.resultFile) { return @{ Open = $true; Reason = 'Windows Update result found.' } }
+    # Engine 1.11.0, "concurrent": the ready marker (prerequisites and missing drivers handled) or an
+    # Offline Windows Update stage opens the gate; Windows Update keeps working meanwhile, and the
+    # install lock keeps an installer and a Windows Update installation from overlapping.
+    if (Test-WdaConcurrent $Config) {
+        $ready = Get-WdaReadyMarker $Config
+        if ($ready) { return @{ Open = $true; Reason = "Windows Update is ready for applications (ready marker: $ready); it continues in parallel." } }
+        if ($s -and ([string] $s['phase'] -eq 'Offline' -or [string] $s['lifecycle'] -eq 'Offline')) { return @{ Open = $true; Reason = 'Windows Update is offline; applications do not wait for it.' } }
+    }
     $waited = ((Get-WdaNow) - (ConvertTo-WdaDate $State.firstStartUtc)).TotalHours
     if ($waited -ge [double] $Config.waitForUpdatesHours) { return @{ Open = $true; Reason = "Windows Update still not finished after $($Config.waitForUpdatesHours) h; continuing anyway."; Warn = $true } }
     if (-not $s -and -not (Test-WdaUpdateTask $wu) -and $waited -ge 0.5) {
         return @{ Open = $true; Reason = 'The Windows Update engine is not installed (no task, no state); continuing.'; Warn = $true }
     }
-    @{ Open = $false; Reason = 'Waiting for Windows Update to finish.' }
+    @{ Open = $false; Reason = $(if (Test-WdaConcurrent $Config) { 'Waiting for Windows Update to handle its prerequisites and missing drivers (its ready marker); downloads continue.' } else { 'Waiting for Windows Update to finish.' }) }
+}
+
+function Test-WdaConcurrent { param([hashtable] $Config) $c = $Config['coordination']; ($c -is [System.Collections.IDictionary] -and [string] $c['policy'] -eq 'concurrent') }
+
+<#
+    Engine 1.11.0: the Windows Update ready marker (contracts 2.2), or '' when it is absent. Its
+    path is always <dataRoot>\state\windows-update.ready.json of the deployment
+    (Get-WdaDeploymentStateDir; the configured readyMarker is informational). Returns its reason (or
+    'present') when it exists.
+#>
+function Get-WdaReadyMarker {
+    param([hashtable] $Config)
+    # Always below the deployment's own data folder (never an absolute path from the configuration),
+    # so a run with a relocated data folder (a test, a recovery copy) never reads another computer state.
+    $path = Join-Path (Get-WdaDeploymentStateDir $Config) 'windows-update.ready.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return '' }
+    $m = $null
+    try { $m = Read-WdaJson $path } catch { }
+    $why = $(if ($m -is [System.Collections.IDictionary] -and $m['reason']) { Protect-WdaText ([string] $m['reason']) 200 } else { 'present' })
+    return $why
 }
 
 <#
@@ -2713,6 +2974,8 @@ function Get-WdaDriversGate {
     try { $s = Read-WdaJson $dv.stateFile } catch { }
     if ($s -and $s['final']) { return @{ Open = $true; Reason = "Driver stage finished: $($s['final'])." } }
     if (Test-Path -LiteralPath $dv.resultFile) { return @{ Open = $true; Reason = 'Driver stage result found.' } }
+    # Engine 1.11.0, "concurrent": the Windows Update ready marker says missing drivers were handled; the driver stage continues in parallel.
+    if ((Test-WdaConcurrent $Config) -and (Get-WdaReadyMarker $Config)) { return @{ Open = $true; Reason = 'Windows Update has handled missing drivers (ready marker); the driver stage continues in parallel.' } }
     $waited = ((Get-WdaNow) - (ConvertTo-WdaDate $State.firstStartUtc)).TotalHours
     if ($waited -ge [double] $Config.waitForUpdatesHours) { return @{ Open = $true; Reason = "The driver stage is still not finished after $($Config.waitForUpdatesHours) h; continuing anyway."; Warn = $true } }
     if (-not $s -and -not (Test-WdaUpdateTask $dv) -and $waited -ge 0.5) { return @{ Open = $true; Reason = 'The driver engine is not installed (no task, no state); continuing.'; Warn = $true } }
@@ -2753,6 +3016,8 @@ function Set-WdaPackage {
     $Entry.updatedUtc = (Get-WdaNow).ToString('o')
     # Engine 1.9.0: the timeline records changes of state, never repeated heartbeats.
     if ($before -ne $Status) {
+        # Engine 1.11.0: the last time any package changed state (status.json lastProgressUtc).
+        $script:WdaLastProgressUtc = $Entry.updatedUtc
         $label = $(if ($script:StatusLabels.ContainsKey($Status)) { $script:StatusLabels[$Status] } else { $Status })
         Add-WdaEvent $Entry ("$label$(if ($Message) { ": $Message" })$(if ($null -ne $Code -and "$Code" -ne '') { " (code $Code)" })")
     }
@@ -3020,7 +3285,7 @@ function Resume-WdaEntries {
             Set-WdaPackage $e 'Pending' 'The previous attempt was interrupted; checking again.'
             if ($Paths) { Add-WdaAttempt $Paths $e @{ trigger = 'automatic'; attempt = [int] $e.totalAttempts; endUtc = (Get-WdaNow).ToString('o'); result = 'Interrupted'; class = 'Interrupted'; countsTowardLimit = $true; nextAction = 'reconcile with winget list'; message = 'The engine stopped during this attempt (crash, power loss or restart).' } }
             Write-WdaLog "  $($e.name): previous attempt was interrupted."  'WARN'
-        } elseif ($e.status -eq 'RequiresRestart' -and $e.restart -and $e.restartBoot -ne $boot) {
+        } elseif ($e.status -eq 'RequiresRestart' -and $e.restart -and -not (Test-WdaSameBoot ([string] $e.restartBoot) $boot)) {
             $e.interrupted = $true
             Set-WdaPackage $e 'Pending' 'Checking again after the restart.'
         }
@@ -3120,6 +3385,13 @@ function Complete-Wda {
         if ($_['download'] -is [System.Collections.IDictionary] -or $null -ne $_['installSeconds']) {
             $o.timing = [ordered]@{ downloadSeconds = $(if ($_['download'] -is [System.Collections.IDictionary] -and $null -ne $_['download']['seconds']) { [double] $_['download']['seconds'] } else { $null }); installSeconds = $(if ($null -ne $_['installSeconds']) { [double] $_['installSeconds'] } else { $null }) }
         }
+        # Engine 1.11.0 (timing): the rest of the package's time, phase by phase (only what was measured).
+        if ($_['timing'] -is [System.Collections.IDictionary]) {
+            if (-not $o.Contains('timing')) { $o.timing = [ordered]@{ downloadSeconds = $null; installSeconds = $null } }
+            foreach ($k in 'resolutionSeconds', 'lockWaitSeconds', 'downloadWaitSeconds', 'stagingSeconds', 'verificationSeconds', 'retryDelaySeconds', 'gapBeforeSeconds') { if ($null -ne $_['timing'][$k]) { $o.timing[$k] = [double] $_['timing'][$k] } }
+        }
+        if ($o.Contains('timing') -and $_['download'] -is [System.Collections.IDictionary] -and $null -ne $_['download']['hashSeconds']) { $o.timing.hashSeconds = [double] $_['download']['hashSeconds'] }
+        if ([string] $_['installMethod'] -eq 'online' -and [string] $_['cacheMissReason']) { $o.cacheMissReason = [string] $_['cacheMissReason'] }
         # Engine 1.8.0: how it was installed, what the runtime limit left, and its download (no local paths).
         if ([string] $_['installMethod']) { $o.installMethod = [string] $_['installMethod'] }
         if ([string] $_['deadlineState']) { $o.deadlineState = [string] $_['deadlineState'] }
@@ -3287,8 +3559,206 @@ function Get-WdaRestoration {
     }
 }
 
+# --- Engine 1.11.0: install-lock fairness ---------------------------------------------------------
+# An engine that waits for the install lock writes <dataRoot>\state\install-lock.waiting\<owner>.json
+# { owner, sinceUtc, bootTimeUtc }. Between two packages this engine lets a waiting engine of another
+# owner (this boot, waiting for less than 30 min) take the lock first: it pauses, checking every 2 s,
+# for at most 5 min. While it waits for the lock itself, it writes its own waiting file.
+$script:FairnessMaxSeconds = 300
+$script:FairnessPollSeconds = 2
+$script:FairnessStaleMinutes = 30
+
+function Get-WdaLockWaitingDir { param([hashtable] $Config) Join-Path (Join-Path $Config.dataRoot 'state') 'install-lock.waiting' }
+function Get-WdaLockOwner { param([hashtable] $Config) (Get-WdaRestartRequestPath $Config).Owner }
+
+<# Owners (other than this engine) waiting for the install lock now: this boot, for less than 30 minutes. #>
+function Get-WdaLockWaiters {
+    param([hashtable] $Config)
+    $dir = Get-WdaLockWaitingDir $Config
+    $out = @()
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return , $out }
+    $me = Get-WdaLockOwner $Config
+    $boot = Get-WdbBootTime
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+        $m = $null
+        try { $m = Read-WdaJson $f.FullName } catch { }
+        if ($m -isnot [System.Collections.IDictionary]) { continue }
+        $owner = $(if ($m['owner']) { [string] $m['owner'] } else { $f.BaseName })
+        if ($owner -eq $me -or $f.BaseName -eq $me) { continue }
+        if (-not (Test-WdaSameBoot ([string] $m['bootTimeUtc']) $boot)) { continue }
+        $since = $null
+        try { $since = ConvertTo-WdaDate ([string] $m['sinceUtc']) } catch { }
+        if (-not $since -or ((Get-WdaNow) - $since).TotalMinutes -ge $script:FairnessStaleMinutes) { continue }
+        $out += $owner
+    }
+    return , $out
+}
+
+function Set-WdaLockWaiting {
+    param([hashtable] $Config, [bool] $On)
+    $dir = Get-WdaLockWaitingDir $Config
+    $file = Join-Path $dir ((Get-WdaLockOwner $Config) + '.json')
+    try {
+        if ($On) {
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            Write-WdaJson $file ([ordered]@{ owner = (Get-WdaLockOwner $Config); sinceUtc = (Get-WdaNow).ToString('o'); bootTimeUtc = (Get-WdbBootTime) })
+        } elseif (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+    } catch { Write-WdaLog "Install-lock waiting file: $($_.Exception.Message)" 'WARN' }
+}
+
+<#
+    Takes the install lock for the next package: first lets a waiting engine of another owner go
+    (bounded), then tries the lock at once; if it is held, announces its own wait and waits up to
+    lockWaitMinutes. Returns the lock, or $null.
+#>
+function Enter-WdaInstallLockFair {
+    param([hashtable] $Config)
+    $from = Get-WdaNow
+    $waiters = Get-WdaLockWaiters $Config
+    if (@($waiters).Count) {
+        Write-WdaLog "  $(@($waiters) -join ', ') is waiting for the install lock; letting it go first (at most $($script:FairnessMaxSeconds / 60) min)."
+        while (@($waiters).Count -and ((Get-WdaNow) - $from).TotalSeconds -lt $script:FairnessMaxSeconds) {
+            Wait-Wda $script:FairnessPollSeconds
+            Invoke-WdaBackgroundWork
+            $waiters = Get-WdaLockWaiters $Config
+        }
+    }
+    $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' 0
+    if ($lock) { return $lock }
+    Set-WdaLockWaiting $Config $true
+    try { return (Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)) }
+    finally { Set-WdaLockWaiting $Config $false }
+}
+
+<# Engine 1.11.0: true when the orchestrator owns restarts (restartOwner = orchestrator); the engine then only requests them. #>
+function Test-WdaOrchestratorRestarts { param([hashtable] $Config) ([string] $Config['restartOwner'] -eq 'orchestrator') }
+
+<#
+    Engine 1.11.0: the deployment's main state folder (<dataRoot>\state): for the security run, whose
+    data folder is <dataRoot>\Security, the state folder of its parent. The ready marker and the
+    orchestrator's restart refusal live there.
+#>
+function Get-WdaDeploymentStateDir {
+    param([hashtable] $Config)
+    $root = [string] $Config.dataRoot
+    if ((Split-Path -Leaf $root) -eq 'Security' -and [string] $Config.taskName -eq 'SecuritySoftware') { $root = Split-Path -Parent $root }
+    Join-Path $root 'state'
+}
+
+<# Engine 1.11.0: this engine's restart request file (contracts 4): <dataRoot>\state\restart-requests\<owner>.json. #>
+function Get-WdaRestartRequestPath {
+    param([hashtable] $Config)
+    # <dataRoot>\state\restart-requests of this run (the security run: Security\state\restart-requests;
+    # the orchestrator reads both). Derived from the data folder, never from an absolute configured path.
+    $dir = Join-Path (Join-Path $Config.dataRoot 'state') 'restart-requests'
+    $owner = ([string] $Config.taskName).Substring(0, 1).ToLowerInvariant() + ([string] $Config.taskName).Substring(1)
+    @{ Dir = $dir; File = (Join-Path $dir "$owner.json"); Owner = $owner }
+}
+
+<# Writes the restart request (valid only in this boot). Returns $true when it was written. #>
+function Write-WdaRestartRequest {
+    param([hashtable] $Config, [string] $Reason)
+    $r = Get-WdaRestartRequestPath $Config
+    try {
+        if (-not (Test-Path -LiteralPath $r.Dir)) { New-Item -ItemType Directory -Path $r.Dir -Force | Out-Null }
+        Write-WdaJson $r.File ([ordered]@{ owner = $r.Owner; reason = $Reason; requestedUtc = (Get-WdaNow).ToString('o'); bootTimeUtc = (Get-WdbBootTime); resume = 'install' })
+        return $true
+    } catch { Write-WdaLog "The restart request could not be written: $($_.Exception.Message)" 'WARN'; return $false }
+}
+
+<#
+    Engine 1.11.0: two boot times (Get-WdbBootTime, ISO 8601 UTC) name the same boot when they differ
+    by at most 240 s (Windows can report the last boot time a few seconds apart). Values that are not
+    dates (or 'unknown') are compared as text.
+#>
+function Test-WdaSameBoot {
+    param([string] $A, [string] $B)
+    if (-not $A -or -not $B -or $A -eq 'unknown' -or $B -eq 'unknown') { return ($A -and $A -eq $B -and $A -ne 'unknown') }
+    $x = [DateTime]::MinValue; $y = [DateTime]::MinValue
+    $st = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    if ([DateTime]::TryParse($A, [Globalization.CultureInfo]::InvariantCulture, $st, [ref] $x) -and [DateTime]::TryParse($B, [Globalization.CultureInfo]::InvariantCulture, $st, [ref] $y)) {
+        return ([Math]::Abs(($x - $y).TotalSeconds) -le 240)
+    }
+    return ($A -eq $B)
+}
+
+<# True while this engine's own restart request of the current boot is outstanding (the computer has not restarted yet). #>
+function Test-WdaRestartRequested {
+    param([hashtable] $Config)
+    $r = Get-WdaRestartRequestPath $Config
+    if (-not (Test-Path -LiteralPath $r.File -PathType Leaf)) { return $false }
+    $m = $null
+    try { $m = Read-WdaJson $r.File } catch { }
+    return ($m -is [System.Collections.IDictionary] -and (Test-WdaSameBoot ([string] $m['bootTimeUtc']) (Get-WdbBootTime)))
+}
+
+<#
+    Engine 1.11.0: the orchestrator's refusal of further restarts in this boot (restart limit reached):
+    <dataRoot>\state\restart-declined.json { declinedUtc, bootTimeUtc, reason }, written in the main
+    deployment's state folder (Get-WdaDeploymentStateDir), so the security run reads the same file. Returns the reason ('' when there is no refusal for the current boot).
+#>
+function Get-WdaRestartDeclined {
+    param([hashtable] $Config)
+    $file = Join-Path (Get-WdaDeploymentStateDir $Config) 'restart-declined.json'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return '' }
+    $m = $null
+    try { $m = Read-WdaJson $file } catch { }
+    if ($m -isnot [System.Collections.IDictionary] -or -not (Test-WdaSameBoot ([string] $m['bootTimeUtc']) (Get-WdbBootTime))) { return '' }
+    $why = [string] $m['reason']
+    return $(if ($why) { Protect-WdaText $why 300 } else { 'the deployment restart limit was reached' })
+}
+
+<#
+    Engine 1.11.0: the orchestrator declined further restarts. This engine's own request is withdrawn,
+    the packages that waited for the restart become RequiresRestart follow-ups (nothing is restarted,
+    nothing is assumed installed), and the run continues with the other packages. Returns $true when
+    the refusal applies.
+#>
+function Resolve-WdaRestartDeclined {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State)
+    if (-not (Test-WdaOrchestratorRestarts $Config)) { return $false }
+    $why = Get-WdaRestartDeclined $Config
+    if (-not $why) { return $false }
+    $r = Get-WdaRestartRequestPath $Config
+    if (Test-Path -LiteralPath $r.File) { Remove-Item -LiteralPath $r.File -Force -ErrorAction SilentlyContinue }
+    foreach ($e in @($State.packages.Values)) {
+        if ($e -isnot [hashtable] -or [string] $e['status'] -ne 'RequiresRestart' -or -not $e['restart']) { continue }
+        $installed = ([string] $e['restart'] -eq 'verify')
+        $e.restart = ''
+        $e.failureClass = 'RebootRequired'
+        Set-WdaPackage $e 'RequiresRestart' $(if ($installed) { "Installed; it finishes after a restart, which the deployment declined ($why). Restart the computer to finish it." } else { "Not installed: it needs a restart first, which the deployment declined ($why). Restart the computer, then retry it with the recovery tool." })
+    }
+    if (-not $State['restartDeclined']) {
+        $State.restartDeclined = @{ atUtc = (Get-WdaNow).ToString('o'); reason = $why }
+        Write-WdaLog "The deployment declined further restarts ($why); continuing without one. Packages that needed it are restart follow-ups." 'WARN'
+    }
+    Save-WdaState $State $Paths
+    return $true
+}
+
 function Request-WdaReboot {
     param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Reason)
+    # Engine 1.11.0 (contracts 4): the orchestrator owns restarts. The engine records the restart as
+    # before (counted, packages marked with this boot), saves that, then writes its request and stops
+    # at this safe point; it never restarts the computer itself. The orchestrator restarts under the install lock.
+    if (Test-WdaOrchestratorRestarts $Config) {
+        $State.reboots = [int] $State.reboots + 1
+        $boot = Get-WdbBootTime
+        foreach ($e in @($State.packages.Values)) { if ($e.status -eq 'RequiresRestart') { $e.restartBoot = $boot } }
+        Set-WdaRuntimeRestart $State
+        # The state is saved before the request exists, so a restart right after the request never loses it.
+        Save-WdaState $State $Paths
+        if (-not (Write-WdaRestartRequest $Config $Reason)) {
+            $State.reboots = [int] $State.reboots - 1
+            Save-WdaState $State $Paths
+            Set-WdaStatus 'RebootDeferred' $Reason $State
+            return 'RebootDeferred'
+        }
+        Write-WdaLog "Restart $($State.reboots)/$($Config.maxReboots) requested from the orchestrator: $Reason. Stopping until after it."
+        Set-WdaStatus 'WaitingForRestart' $Reason $State
+        Write-WdaEvent 2001 "Restart requested to continue application setup ($Reason); the deployment orchestrator restarts the computer."
+        return 'WaitingForRestart'
+    }
     $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)
     if (-not $lock) {
         Write-WdaLog "Restart deferred ($Reason): another installation holds the install lock." 'WARN'
@@ -3315,7 +3785,8 @@ function Request-WdaReboot {
 
 function Test-WdaCanRestart {
     param([hashtable] $Config, [hashtable] $State)
-    ($Config.restartPolicy -eq 'whenRequired') -and ([int] $State.reboots -lt [int] $Config.maxReboots)
+    # Engine 1.11.0: no restart once the orchestrator has declined further restarts in this boot.
+    ($Config.restartPolicy -eq 'whenRequired') -and ([int] $State.reboots -lt [int] $Config.maxReboots) -and -not ((Test-WdaOrchestratorRestarts $Config) -and (Get-WdaRestartDeclined $Config))
 }
 
 function Get-WdaFinalStatus {
@@ -3379,15 +3850,32 @@ function Get-WdaFinalReason {
 
 function Invoke-WdaBootstrapStep {
     param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [switch] $CheckOnly)
+    $t0 = Get-WdaNow
     $b = Invoke-WgbBootstrap -CheckOnly:$CheckOnly -AllowRegister ([bool] $Config.registerAppInstaller) -AllowOnlineRepair ([bool] $Config.onlineRepair) `
         -OfflinePath $Paths.Offline -MinimumVersion ([string] $Config.minimumWinGetVersion)
+    # Engine 1.11.0 (timing): WinGet initialization (check, registration or repair).
+    Add-WdaStageTime $State 'wingetInitSeconds' ((Get-WdaNow) - $t0).TotalSeconds
     foreach ($s in @($b.Steps)) { Write-WdaLog "  WinGet: $s" }
     $State.bootstrap = @{ status = $b.Status; method = $b.Method; version = $b.Version; message = $b.Message; path = $b.Path; atUtc = (Get-WdaNow).ToString('o') }
     if ($b.Status -in 'Healthy', 'Repaired') { $script:WinGet = $b.Path }
     $b
 }
 
+function Add-WdaStageTime {
+    param([hashtable] $State, [string] $Name, [double] $Seconds)
+    if ($State['stageTiming'] -isnot [System.Collections.IDictionary]) { $State['stageTiming'] = @{} }
+    $State.stageTiming[$Name] = [Math]::Round([double] $State.stageTiming[$Name] + [Math]::Max(0.0, $Seconds), 1)
+}
+
 function Invoke-WdaAvailability {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [object[]] $Queue)
+    $t0 = Get-WdaNow
+    try { Invoke-WdaAvailabilityCore $Config $Paths $State $Queue }
+    # Engine 1.11.0 (timing): metadata resolution of the whole queue ("winget show" per package).
+    finally { Add-WdaStageTime $State 'resolutionSeconds' ((Get-WdaNow) - $t0).TotalSeconds }
+}
+
+function Invoke-WdaAvailabilityCore {
     param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [object[]] $Queue)
     foreach ($p in $Queue) {
         $e = $State.packages[$p.key]
@@ -3728,9 +4216,12 @@ function Invoke-WdaQueueCore {
             }
             # Engine 1.8.0: the runtime clock starts with the first package actually processed; waiting for the lock does not count.
             Start-WdaRuntime $Config $State 'waiting'
+            Set-WdaCurrentPackage $p 'waitingForLock'
             $lockFrom = Get-WdaNow
-            $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)
+            # Engine 1.11.0: another engine waiting for the lock goes first (bounded), then the lock is taken.
+            $lock = Enter-WdaInstallLockFair $Config
             $lockWait = ((Get-WdaNow) - $lockFrom).TotalSeconds
+            Add-WdaTime $e 'lockWaitSeconds' $lockWait
             if ($lockWait -ge 5) { Add-WdaEvent $e ("Waited {0:N0} s for the installation lock (another installation was running)" -f $lockWait) }
             if (-not $lock) {
                 Save-WdaState $State $Paths
@@ -3748,8 +4239,10 @@ function Invoke-WdaQueueCore {
                 # Engine 1.8.0: a package never attempted is looked up in the run's WinGet export
                 # instead of its own "winget list" (the other evidence probes still run).
                 Set-WdaRuntimePhase $State 'verifying'
+                Set-WdaCurrentPackage $p 'check'
                 $script:WdaUseIndex = -not ($e.interrupted -or [int] $e.attempts -gt 0)
-                try { $pre = Test-WdaVerification $p $vctx $log } finally { $script:WdaUseIndex = $false }
+                $r0 = Get-WdaNow
+                try { $pre = Test-WdaVerification $p $vctx $log } finally { $script:WdaUseIndex = $false; Add-WdaTime $e 'resolutionSeconds' ((Get-WdaNow) - $r0).TotalSeconds }
                 if ($pre.Result -eq 'Verified') {
                     Clear-WdaPackageCache $Paths $e 'Already installed; the download is not needed.'
                     $how = Get-WdaEvidenceText $pre.Evidence
@@ -3808,8 +4301,11 @@ function Invoke-WdaQueueCore {
                 $dl = Get-WdaDownload $e
                 if ($dl.status -eq 'Downloading') {
                     Set-WdaRuntimePhase $State 'downloading'
+                    Set-WdaCurrentPackage $p 'download'
                     Set-WdaStatus 'Installing' "Downloading $($p.name)" $State
+                    $w0 = Get-WdaNow
                     Wait-WdaDownload $Config $Paths $State $Queue $p.key
+                    Add-WdaTime $e 'downloadWaitSeconds' ((Get-WdaNow) - $w0).TotalSeconds
                     Save-WdaState $State $Paths
                     Set-WdaStatus 'Installing' $p.name $State
                 }
@@ -3817,28 +4313,49 @@ function Invoke-WdaQueueCore {
                 $method = 'online'
                 $staged = ''
                 $e.cacheFallback = $null
+                $s0 = Get-WdaNow
                 if ($dl.status -eq 'Verified' -and $dl.plan -eq 'cache' -and $dlSettings.installFromCache -and -not $e['forceOnline']) {
                     $fallback = ''
                     if (-not (Test-WdaCachedInstaller $dl)) {
                         $fallback = 'The cached installer no longer matches the SHA-256 verified at download; it was deleted and never used. winget install downloads it again (and checks the hash itself).'
                         Clear-WdaPackageCache $Paths $e $fallback
                         $dl.status = 'Failed'; $dl.plan = 'online'; $dl.planReason = 'the cached installer failed its re-check'
+                        $e.cacheMissReason = 'cacheRecheckFailed'
                     } else {
                         $st = Copy-WdaToWinGetStage $dl
-                        if ($st.Ok) { $staged = $st.Path; $method = 'cache' } else { $fallback = "The verified download was not used ($($st.Reason)); winget install downloads it." }
+                        if ($st.Ok) { $staged = $st.Path; $method = 'cache' } else { $fallback = "The verified download was not used ($($st.Reason)); winget install downloads it."; $e.cacheMissReason = 'stagingFailed' }
                     }
                     if ($fallback) {
                         $e.cacheFallback = @{ atUtc = (Get-WdaNow).ToString('o'); message = $fallback }
                         Write-WdaLog "  $($p.name): $fallback" 'WARN'
                     }
-                }
-                Write-WdaLog ("  installing {0} ({1}:{2}) attempt {3}/{4}{5}" -f $p.name, $p.source, $p.packageIdentifier, $e.attempts, $policy.maxAttempts, $(if ($staged) { ' with its verified download (winget install)' } else { '' }))
+                } else { $e.cacheMissReason = Get-WdaCacheMissReason $dl $dlSettings $e }
+                # Engine 1.11.0 (timing): re-hash of the cached installer and hand-over to WinGet's folder.
+                Add-WdaTime $e 'stagingSeconds' ((Get-WdaNow) - $s0).TotalSeconds
+                # Engine 1.11.0: installed with its verified download, the package is pinned to the downloaded
+                # version, so a newer manifest published meanwhile cannot make WinGet download another installer.
+                $ip = $p
+                if ($staged -and -not $p.version -and [string] $dl['version'] -cmatch $script:VersionPattern) { $ip = $p.Clone(); $ip.version = [string] $dl['version'] }
+                Write-WdaLog ("  installing {0} ({1}:{2}) attempt {3}/{4}{5}" -f $p.name, $p.source, $p.packageIdentifier, $e.attempts, $policy.maxAttempts, $(if ($staged) { " with its verified download (winget install, version $($ip.version))" } else { '' }))
                 $instStart = Get-WdaNow
+                if ($script:WdaLastInstallEndUtc) { Add-WdaTime $e 'gapBeforeSeconds' ($instStart - $script:WdaLastInstallEndUtc).TotalSeconds }
+                Set-WdaCurrentPackage $p 'install'
+                Set-WdaStatus 'Installing' $p.name $State
                 Add-WdaEvent $e "WinGet installation started$(if ($staged) { ' with the verified download' } else { ' (WinGet downloads the installer itself and checks its hash)' })"
-                $r = Install-WdaPackage $p ([int] $Config.packageTimeoutMinutes) $log
+                $r = Install-WdaPackage $ip ([int] $Config.packageTimeoutMinutes) $log
+                if ($staged -and -not $r.TimedOut -and $null -ne $r.ExitCode -and (Format-WdaHResult $r.ExitCode) -eq '0x8A150014' -and $ip.version -ne $p.version) {
+                    # The downloaded version has left the source meanwhile: installed online (latest version) instead.
+                    try { if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force } } catch { }
+                    $e.cacheMissReason = 'versionLeftSource'
+                    $method = 'online'
+                    Add-WdaEvent $e "Version $($ip.version) of the verified download is no longer in the source; installing the current version online"
+                    $r = Install-WdaPackage $p ([int] $Config.packageTimeoutMinutes) $log
+                }
+                $script:WdaLastInstallEndUtc = Get-WdaNow
                 Add-WdaEvent $e ("WinGet installation ended: {0} after {1:N0} s" -f $(if ($r.TimedOut) { 'time limit reached' } elseif ($null -ne $r.ExitCode) { "exit code $($r.ExitCode)" } else { 'no exit code' }), [Math]::Max(0.0, ((Get-WdaNow) - $instStart).TotalSeconds))
                 # Engine 1.8.0 (timing): seconds spent in winget install, over all attempts.
                 $e.installSeconds = [Math]::Round([double] $e['installSeconds'] + [Math]::Max(0.0, ((Get-WdaNow) - $instStart).TotalSeconds), 1)
+                Add-WdaTime $e 'installSeconds' ((Get-WdaNow) - $instStart).TotalSeconds
                 if (-not $e['installStartedUtc']) { $e.installStartedUtc = $instStart.ToString('o') }
                 $e.installEndedUtc = (Get-WdaNow).ToString('o')
                 if ($staged) {
@@ -3846,9 +4363,10 @@ function Invoke-WdaQueueCore {
                     # Still there: WinGet resolved another version or installer and downloaded it itself.
                     if (Test-Path -LiteralPath $staged) {
                         $method = 'online'
+                        if (-not $e['cacheMissReason']) { $e.cacheMissReason = 'notUsedByWinGet' }
                         $e.cacheFallback = @{ atUtc = (Get-WdaNow).ToString('o'); message = 'WinGet did not use the verified download (it resolved another version or installer, or stopped before its download step).' }
                         try { Remove-Item -LiteralPath $staged -Force } catch { }
-                    }
+                    } elseif ($e['cacheMissReason'] -ne 'versionLeftSource') { $e.cacheMissReason = '' }
                     $dl.stagedDir = Split-Path -Parent $staged
                 }
                 $e.installMethod = $method
@@ -3905,6 +4423,7 @@ function Invoke-WdaQueueCore {
                 if ($status -eq 'Failed' -and $m.Retry -and [int] $e.attempts -lt [int] $policy.maxAttempts) {
                     $delay = Get-WdaBackoffSeconds $policy ([int] $e.attempts)
                     $e.nextAttemptUtc = (Get-WdaNow).AddSeconds($delay).ToString('o')
+                    Add-WdaTime $e 'retryDelaySeconds' $delay
                     $status = 'Pending'
                     $next = "retry after $delay s"
                 }
@@ -3929,6 +4448,7 @@ function Invoke-WdaQueueCore {
                 if ($status -eq 'Failed' -and $m.Code -eq '0x8A150011' -and [int] $Config.integrityRetryMinutes -gt 0 -and -not ($e.ContainsKey('integrityRetried') -and $e.integrityRetried) -and [int] $e.attempts -lt [int] $policy.maxAttempts) {
                     $e.integrityRetried = $true; $e.refreshSource = $true
                     $e.nextAttemptUtc = (Get-WdaNow).AddMinutes([int] $Config.integrityRetryMinutes).ToString('o')
+                    Add-WdaTime $e 'retryDelaySeconds' ([int] $Config.integrityRetryMinutes * 60)
                     $status = 'Pending'
                     $next = "retry in $($Config.integrityRetryMinutes) min after refreshing the WinGet source"
                     $m.Message = "$($m.Message) The published hash often lags behind a new installer release: the source is refreshed and it is tried once more in $($Config.integrityRetryMinutes) min. The hash check still applies."
@@ -3936,7 +4456,10 @@ function Invoke-WdaQueueCore {
                 if ($status -in 'Succeeded', 'AlreadyInstalled') {
                     # Do not rely on the exit code alone (engine 1.6.0: package-aware evidence).
                     Set-WdaRuntimePhase $State 'verifying'
+                    Set-WdaCurrentPackage $p 'verify'
+                    $v0 = Get-WdaNow
                     $vr = Complete-WdaVerification $p $e $vctx $log $status
+                    Add-WdaTime $e 'verificationSeconds' ((Get-WdaNow) - $v0).TotalSeconds
                     $status = $vr.Status
                     if ($vr.Message) { $m.Message = $vr.Message }
                 }
@@ -3981,6 +4504,7 @@ function Invoke-WdaQueueCore {
             } finally {
                 Exit-WdbInstallLock $lock
                 Set-WdaRuntimePhase $State 'waiting'
+                Set-WdaCurrentPackage $null
             }
             if ($offline) {
                 Write-WdaLog "Connectivity lost ($($offline.Level): $($offline.Detail)); progress is kept and the run continues when the network is back." 'WARN'
@@ -4230,6 +4754,15 @@ function Invoke-WdaRun {
         return Complete-Wda $Config $Paths $State 'Failed' 'The application stage must run as the signed-in user: WinGet is not supported in the SYSTEM account.' $queue
     }
     if (-not $ctx.IsElevated) { Write-WdaLog 'Not elevated: machine-wide installers may fail. The scheduled task should run with highest privileges.' 'WARN' }
+    # Engine 1.11.0: the orchestrator declined further restarts in this boot: stop waiting for one.
+    [void] (Resolve-WdaRestartDeclined $Config $Paths $State)
+    # Engine 1.11.0: a restart this engine requested from the orchestrator in this boot is still outstanding.
+    if ((Test-WdaOrchestratorRestarts $Config) -and (Test-WdaRestartRequested $Config)) {
+        Write-WdaLog 'The restart requested from the orchestrator has not happened yet; nothing is installed until after it.'
+        Set-WdaStatus 'WaitingForRestart' 'Restart requested from the deployment orchestrator' $State
+        Save-WdaState $State $Paths
+        return 'WaitingForRestart'
+    }
 
     # 1. Preparation (allowed while Windows Update is still working).
     Set-WdaStatus 'WaitingForNetwork' '' $State
@@ -4268,7 +4801,9 @@ function Invoke-WdaRun {
         $script:WdaInstalledIndex = Get-WdaInstalledIndex $Paths
         if ($script:WdaInstalledIndex -is [hashtable]) { Write-WdaLog "WinGet export: $($script:WdaInstalledIndex.Count) package(s) already known to WinGet (used for the pre-installation check)." }
     }
-    if ($dlSettings.enabled -and $dlSettings.prefetchDuringUpdates -and $script:WinGet) {
+    # Engine 1.11.0: with "concurrent" coordination downloads and hash checks never wait (contracts 3).
+    $prefetch = $dlSettings.enabled -and ($dlSettings.prefetchDuringUpdates -or (Test-WdaConcurrent $Config))
+    if ($prefetch -and $script:WinGet) {
         $script:WdaPumpContext = @{ Config = $Config; Paths = $Paths; State = $State; Queue = $queue }
         if (-not $State['downloadsStartedUtc']) { $State.downloadsStartedUtc = (Get-WdaNow).ToString('o') }
         if ((Update-WdaDownloads $Config $Paths $State $queue) -gt 0) { Save-WdaState $State $Paths }
@@ -4304,7 +4839,7 @@ function Invoke-WdaRun {
         }
         Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State
         # Engine 1.8.0: installers are downloaded and verified while Windows Update works (nothing is installed).
-        if ($dlSettings.enabled -and $dlSettings.prefetchDuringUpdates -and (Update-WdaDownloads $Config $Paths $State $queue) -gt 0) { Save-WdaState $State $Paths; Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State }
+        if ($prefetch -and (Update-WdaDownloads $Config $Paths $State $queue) -gt 0) { Save-WdaState $State $Paths; Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State }
         Wait-Wda 60
         $State.gate.waitedSeconds = [int] $State.gate['waitedSeconds'] + 60
     }
@@ -4348,6 +4883,9 @@ function Invoke-WdaRun {
     $out = Invoke-WdaAdditional $Config $Paths $State
     if ($out) { Save-WdaState $State $Paths; return $out }
     Save-WdaState $State $Paths
+
+    # Engine 1.11.0: per-user installations whose registration lagged behind their installer, checked once more.
+    if (Invoke-WdaRegistrationCheck $Config $Paths $State $queue) { Save-WdaState $State $Paths }
 
     # 5. Restart for packages that need one to finish, then verify on the next start.
     $needRestart = @($State.packages.Values | Where-Object { $_.status -eq 'RequiresRestart' -and $_.restart })

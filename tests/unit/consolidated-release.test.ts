@@ -35,9 +35,10 @@ function schema12(p: Profile = named()): Loose {
 describe('schema 13 and the factory defaults', () => {
   it('new profiles: display scaling on (recommended rule), custom taskbar XML empty', () => {
     const p = ownerDefaults();
-    expect(SCHEMA_VERSION).toBe(15);
-    expect(p.schemaVersion).toBe(15);
-    expect(p.display).toEqual({ optimizeScaling: true, rule: 'recommended', fixedPercent: 125 });
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(15);
+    expect(p.schemaVersion).toBe(SCHEMA_VERSION);
+    // Schema 16: the owner's preference is a fixed 125 %.
+    expect(p.display).toEqual({ optimizeScaling: true, rule: 'fixed', fixedPercent: 125 });
     expect(p.taskbar.customLayoutXml).toBe('');
   });
 
@@ -60,8 +61,8 @@ describe('schema 13 and the factory defaults', () => {
     expect(back.errors).toEqual([]);
     expect(back.profile!.display.optimizeScaling).toBe(false);
     // Everything else is what the schema 12 profile said.
-    const expected = { ...named(), schemaVersion: 15 } as Profile;
-    expected.display = { ...expected.display, optimizeScaling: false };
+    const expected = { ...named(), schemaVersion: SCHEMA_VERSION } as Profile;
+    expected.display = { ...expected.display, optimizeScaling: false, rule: 'recommended' };
     expect(back.profile).toEqual(expected);
   });
 
@@ -129,7 +130,7 @@ describe('display scaling rules (the same table as Display.Tests.ps1)', () => {
 
 describe('display scaling in the package, the health plan and the website', () => {
   it('owner defaults: DisplayScaling.ps1 is embedded and the manifest carries the rules', () => {
-    const p = named();
+    const p = named((q) => (q.display.rule = 'recommended'));
     const f = packageFiles(p).find((x) => x.path === DISPLAY_SCRIPT);
     expect(f?.embedded).toBe('Deployment\\scripts\\common\\DisplayScaling.ps1');
     const d = (buildManifest(p).manifest as Loose).display;
@@ -165,7 +166,8 @@ describe('display scaling in the package, the health plan and the website', () =
     expect(cards.some((c) => c.paths.includes('display.optimizeScaling'))).toBe(true);
     expect(JSON.stringify(NAV_GROUPS)).toContain('drivers');
     const s = reviewSummary(named());
-    expect(s.personalization.displayScaling).toMatch(/^Automatic after the graphics drivers/);
+    expect(s.personalization.displayScaling).toMatch(/^125% for every display, after the graphics drivers/);
+    expect(reviewSummary(named((p) => (p.display.rule = 'recommended'))).personalization.displayScaling).toMatch(/^Automatic after the graphics drivers/);
     expect(reviewSummary(named((p) => (p.display.optimizeScaling = false))).personalization.displayScaling).toMatch(/^Off/);
     expect(s.personalization.recentActivity).toMatch(/^Off everywhere: .*recommendations.*search history and activity history$/);
   });
@@ -216,7 +218,7 @@ describe('Get Help and Get Started reach the existing cleanup engine', () => {
 
 describe('progress reporting and the profile round trip', () => {
   it('application engine 1.7.0 ships the breakdown and the heartbeat', () => {
-    expect(APP_ENGINE_VERSION).toBe('1.10.0');
+    expect(APP_ENGINE_VERSION).toBe('1.11.0');
     const engine = packageFiles(named()).find((f) => f.path.endsWith('ApplicationEngine.ps1'))!.content;
     expect(engine).toMatch(/function Get-WdaBreakdown/);
     expect(engine).toMatch(/function Update-WdaHeartbeat/);

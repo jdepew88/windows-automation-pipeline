@@ -127,8 +127,47 @@ export const UPDATE_STATE_FINDING: Record<(typeof UPDATE_STATES)[number], 'Pass'
 export const RETRY_RUN_STATES = ['Finished', 'RunningOrAwaitingRestart', 'StoppedBeforeFinishing'] as const;
 export const DEVICE_COMPARISON_STATES = ['NowHealthy', 'StillHasProblem', 'NotPresent'] as const;
 export const MANUFACTURER_UTILITIES = ['nvidiaApp', 'amdAdrenalin', 'amdRyzenMaster', 'intelXtu'] as const;
-/** Health engine 1.4.0: what kind of problem a device reports (Get-WdhDeviceDiagnosis). */
-export const DEVICE_PROBLEM_KINDS = ['missingDriver', 'enumerationFailure', 'hardwareMalfunction', 'firmware', 'unsupported', 'driverProblem', 'unknown'] as const;
+/** Health engine 1.4.0: what kind of problem a device reports (Get-WdhDeviceDiagnosis); 1.5.0 adds signatureFailure (code 52). */
+export const DEVICE_PROBLEM_KINDS = ['missingDriver', 'enumerationFailure', 'hardwareMalfunction', 'firmware', 'unsupported', 'driverProblem', 'signatureFailure', 'unknown'] as const;
+/** Post-deployment 5 (contract section 5): the kinds of a device problem in the readiness telemetry. */
+export const READINESS_PROBLEM_KINDS = ['missingDriver', 'hardwareFailure', 'signature', 'disabled', 'other'] as const;
+/** Post-deployment 5: the security stage's verified states (reports\security-result.json). */
+export const SECURITY_RESULT_STATES = ['protectionActive', 'installedPendingSetup', 'installedNotRegistered', 'failed', 'notSelected', 'manualFollowUp', 'pending', 'unverifiable'] as const;
+export const GRAPHICS_STATES = ['ready', 'basicDisplay', 'noAdapter', 'unknown'] as const;
+
+const ReadinessDeviceSchema = z
+  .object({ name: str, class: str, problemCode: int, hardwareIds: z.array(str), kind: z.union([z.enum(READINESS_PROBLEM_KINDS), z.literal('')]), detail: str, guidance: str })
+  .strict();
+const readinessCounts = z.object({ missingDriver: int, hardwareFailure: int, signature: int, disabled: int, other: int, pendingRestart: int, generic: int }).strict();
+
+/** Health engine 1.5.0: system readiness telemetry for the deployment monitor (counts and states only). */
+export const SystemReadinessSchema = z
+  .object({
+    checkedUtc: str,
+    devices: z
+      .object({ checked: z.boolean(), devices: int, ok: int, problems: z.array(ReadinessDeviceSchema), generic: z.array(ReadinessDeviceSchema), pendingRestart: z.array(ReadinessDeviceSchema), counts: readinessCounts, problemCodes: z.record(z.string(), int), summary: str })
+      .strict(),
+    missingDrivers: z.array(z.object({ name: str, hardwareIds: z.array(str), problemCode: int }).strict()),
+    graphics: z.object({ checked: z.boolean(), state: z.enum(GRAPHICS_STATES), adapter: str, provider: str, version: str, basicDisplay: z.boolean().nullable(), resolution: str }).strict(),
+    display: z
+      .object({ status: str, requested: z.number().nullable().optional(), actual: z.number().nullable().optional(), signOutRequired: z.boolean(), verified: z.boolean(), deferredReason: str, checkedUtc: str })
+      .strict()
+      .nullable(),
+    security: z
+      .object({
+        selected: z.boolean(),
+        recordedState: z.union([z.enum(SECURITY_RESULT_STATES), z.literal('')]),
+        recordedUtc: str,
+        products: z.array(z.object({ name: str, recordedState: str, protectionNow: z.enum(['on', 'registeredNotOn', 'notRegistered', 'unverifiable']) }).strict()),
+        activeProtection: z.array(str),
+        securityCenterRead: z.boolean(),
+      })
+      .strict(),
+    restartPending: z.boolean(),
+    outstandingTasks: z.array(z.object({ name: str, state: str, action: str }).strict()),
+    note: str,
+  })
+  .strict();
 
 /** One engine result.json (the deployment's or a retry run's); fields of engine 2.1.0 are '' or null when absent. */
 const UpdateResultViewSchema = z
@@ -330,6 +369,8 @@ export const HealthReportSchema = z
       )
       .optional(),
     systemDrive: z.object({ letter: str, label: str, expected: str, mediaType: str, busType: str, result: z.enum(FINDING_STATUSES), suggestion: str }).strict().nullable().optional(),
+    /** Health engine 1.5.0 (absent from older reports). */
+    systemReadiness: SystemReadinessSchema.nullable().optional(),
   })
   .strict();
 export type HealthReport = z.infer<typeof HealthReportSchema>;

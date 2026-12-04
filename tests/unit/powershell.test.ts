@@ -80,6 +80,16 @@ describe.skipIf(!onWindows)('PowerShell (Windows only)', () => {
     expect(out).toMatch(/\b\d+ passed, 0 failed/);
   }, 180_000);
 
+  it('Windows Update engine 2.4.0 scenarios pass: resolveMissing drivers, untilFinalization, restart requests (simulated)', async () => {
+    let out: string;
+    try {
+      out = await psAsync(['-File', script('../powershell/WindowsUpdateLifecycle.Tests.ps1')]);
+    } catch (e) {
+      throw new Error(`WindowsUpdateLifecycle.Tests.ps1 failed:\n${(e as { stdout?: string }).stdout ?? e}`);
+    }
+    expect(out).toMatch(/\b\d+ passed, 0 failed/);
+  }, 180_000);
+
   it('application engine and bootstrap scenarios pass; every result.json matches the published schema', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wda-results-'));
     try {
@@ -115,6 +125,38 @@ describe.skipIf(!onWindows)('PowerShell (Windows only)', () => {
         out = await psAsync(['-File', script('../powershell/Deployment.Tests.ps1'), '-Fixture', dir]);
       } catch (e) {
         throw new Error(`Deployment.Tests.ps1 failed:\n${(e as { stdout?: string }).stdout ?? e}`);
+      }
+      expect(out).toMatch(/\b\d+ passed, 0 failed/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 240_000);
+
+  it('schema 16 system readiness scenarios pass: device classes, graphics, security verification, primary report', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wdd-readiness-'));
+    try {
+      writeDeploymentFixture(dir);
+      let out: string;
+      try {
+        out = await psAsync(['-File', script('../powershell/HealthReadiness.Tests.ps1'), '-Fixture', dir]);
+      } catch (e) {
+        throw new Error(`HealthReadiness.Tests.ps1 failed:\n${(e as { stdout?: string }).stdout ?? e}`);
+      }
+      expect(out).toMatch(/\b\d+ passed, 0 failed/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 240_000);
+
+  it('schema 16 lifecycle scenarios pass: finalization signal, monitoring, restart requests, primary report before security', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wdd-lifecycle-'));
+    try {
+      writeDeploymentFixture(dir);
+      let out: string;
+      try {
+        out = await psAsync(['-File', script('../powershell/Lifecycle.Tests.ps1'), '-Fixture', dir]);
+      } catch (e) {
+        throw new Error(`Lifecycle.Tests.ps1 failed:\n${(e as { stdout?: string }).stdout ?? e}`);
       }
       expect(out).toMatch(/\b\d+ passed, 0 failed/);
     } finally {

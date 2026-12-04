@@ -30,6 +30,7 @@ import {
   isTypeSelected,
   locationAllowed,
   reviewSummary,
+  driverPolicyText,
   setComputerNameInput,
   setCustomerType,
   setLocationAllowed,
@@ -229,6 +230,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
       );
     };
     const customRid = uid('wr');
+    const driversSel = uid('wdp');
     // Schema 15: the system drive label, first in the Windows settings (the same setting as Advanced > Setup).
     const labelSel = uid('wdl');
     const labelTxt = uid('wdt');
@@ -328,6 +330,26 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ),
           ),
         ),
+        // Schema 16: the driver policy of the deployment's Windows Update passes (the same setting as
+        // Advanced > Windows Update automation > Drivers).
+        p.windowsUpdate.enabled
+          ? h(
+              'div',
+              { class: 'f-field span-2', 'data-testid': 'wiz-drivers' },
+              h('label', { for: driversSel, class: 'f-label' }, 'Drivers during the deployment'),
+              h(
+                'select',
+                { id: driversSel, 'data-testid': 'wiz-driver-policy', 'data-path': 'windowsUpdate.drivers', onchange: (e: Event) => mutate((q) => (q.windowsUpdate.drivers = (e.target as HTMLSelectElement).value as Profile['windowsUpdate']['drivers'])) },
+                ([
+                  ['resolveMissing', 'Resolve missing and necessary drivers (recommended)'],
+                  ['include', 'All applicable Windows Update drivers'],
+                  ['exclude', 'Windows native behavior only'],
+                  ['followPolicy', 'Follow the Windows Update driver policy'],
+                ] as const).map(([v, l]) => h('option', { value: v, selected: p.windowsUpdate.drivers === v }, l)),
+              ),
+              h('p', { class: 'desc' }, driverPolicyText(p), '. Graphics, network, chipset, storage and audio drivers come first; the health report lists any device still missing a driver.'),
+            )
+          : null,
         h(
           'div',
           { class: 'f-field span-2' },
@@ -966,6 +988,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
     const files = pkg ? pkg.entries.length : 0;
     patchChildren(reviewEl, [
       status,
+      h('p', { class: 'desc', 'data-testid': 'review-preferences-note' }, icon('info'), ' These are the configuration’s preferences. This website has not tested the target computer, its hardware or its wireless credentials: the installed computer checks them during the deployment and reports what it found.'),
       h('div', { class: 'review-cols' },
         h('div', { class: 'review-col' },
           section('Computer', 'monitor', { label: 'Edit', run: () => go('identity') }, [
@@ -1001,8 +1024,12 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
           section('Windows Update', 'refresh', { label: 'Edit', run: () => { go('identity'); (identityPanel.querySelector('details.win-defaults') as HTMLDetailsElement).open = true; } }, [
             ['During deployment', s.updates.initial],
             ['Afterwards', s.updates.ongoing],
-            ['Optional drivers', s.updates.optionalDrivers],
+            ['Update lifecycle', s.updates.lifecycle],
+            ['Drivers from Windows Update', s.updates.optionalDrivers],
             ['Preview updates', s.updates.previews],
+            ['Feature upgrades', s.updates.featureUpgrades],
+            ['Microsoft Update', s.updates.microsoftUpdate],
+            ['Insider builds', s.updates.insider],
             ['When it applies', s.updates.timing],
           ], [], 'review-updates'),
           section('Hardware & drivers', 'chip', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-drivers') }, [
@@ -1022,6 +1049,10 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['Microsoft Office', s.software.office],
             ['Provisioning', a.enabled ? 'On' : 'Off'],
             ['To install automatically', `${a.toInstall}`],
+            ['When', a.enabled ? a.coordination : null],
+            ['Everyday Essentials first', a.enabled ? (a.essentials.length ? a.essentials.join(', ') : 'None selected') : null],
+            ['First-launch setup', a.enabled && a.firstLaunch.length ? a.firstLaunch.join(', ') : null],
+            ['Known installer limitations', a.enabled && a.limitations.length ? a.limitations.join(' · ') : null],
             ['Profiles', a.profiles.join(', ') || 'None'],
             ['Manual follow-up', a.manual.length ? a.manual.join(', ') : 'None'],
             ['Security software', a.enabled ? s.software.securityLast : null],

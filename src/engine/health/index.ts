@@ -24,7 +24,7 @@ export * from './contract';
  * reads the engines' own results as evidence, never as proof.
  */
 
-export const HEALTH_ENGINE_VERSION = '1.4.0';
+export const HEALTH_ENGINE_VERSION = '1.5.0';
 export const HEALTH_DIR = 'scripts/health';
 export const HEALTH_ENGINE_FILE = 'DeploymentHealth.ps1';
 export const HEALTH_CONFIG_FILE = 'health-config.json';
@@ -286,6 +286,15 @@ Update history), devices the deployment reported with problems compared with Dev
 now, Microsoft Office (Click-to-Run registry; activation as recorded, never a key), and optional
 manufacturer utilities (NVIDIA App, AMD Software: Adrenalin Edition, AMD Ryzen Master) as
 recommendations only; nothing is ever installed by this check.
+
+System readiness (health engine 1.5.0): device problems by kind (missing driver, hardware
+failure, driver signature not verified, disabled, other) with their hardware IDs, devices on a
+generic Windows driver, devices waiting for a restart, graphics readiness (adapter, driver
+provider and version, Microsoft Basic Display Adapter), the display scaling result, the security
+software's recorded outcome beside Windows Security now, and the outstanding tasks. The driver
+policy is reported in words: with "resolveMissing" (the default of new profiles) the deployment's
+Windows Update passes install drivers only for devices with a missing, unknown or generic driver.
+A driver signature problem is never bypassed (no test signing, no disabled enforcement).
 
 Reports (${HEALTH_REPORT_DIR})
   deployment-health.json  every finding, with expected and observed state, evidence and next action

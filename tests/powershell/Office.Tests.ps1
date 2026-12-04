@@ -63,6 +63,9 @@ function Reset-Office {
 <# The next installer runs: each @{ Code; Phases = @('PreparingTool','Downloading','Installing'); Installs = $true }. #>
 function Add-Run { param([int] $Code = 0, [string[]] $Phases = @('PreparingTool', 'Downloading', 'Downloading', 'Installing'), [bool] $Installs = $true, [int] $Polls = 0) $script:S.Runs.Add(@{ Code = $Code; Phases = $Phases; Installs = $Installs; Polls = $(if ($Polls) { $Polls } else { $Phases.Count }) }) }
 function Set-Marker { param([string] $Name) $d = Join-Path $script:S.DataRoot 'state'; New-Item -ItemType Directory -Path $d -Force | Out-Null; Set-Content -LiteralPath (Join-Path $d $Name) -Value 'x' }
+# Schema 16: with the Windows Update lifecycle kept open until finalization (owner default), Office waits for
+# the ready marker instead of windows-update.done; the scenarios that mean "Windows Update is done" set both.
+function Set-UpdatesDone { Set-Marker 'windows-update.done'; Set-Marker 'windows-update.ready.json' }
 function Get-Result { Read-WdoJson $script:Paths.Result }
 function Invoke-Office { Invoke-WdoRun $script:Cfg $script:Paths }
 
@@ -140,7 +143,7 @@ Test-Case 'order: waits for Windows Update, then the applications; nothing is st
     Reset-Office
     Invoke-Office | Out-Null
     Assert-Equal (Get-Content -Raw $script:Paths.Status | ConvertFrom-Json).phase 'WaitingForUpdates' 'waits for Windows Update'
-    Set-Marker 'windows-update.done'
+    Set-UpdatesDone
     Invoke-Office | Out-Null
     Assert-Equal (Get-Content -Raw $script:Paths.Status | ConvertFrom-Json).phase 'WaitingForApplications' 'waits for the applications'
     Assert-Equal $script:S.Starts.Count 0 'no installer'
@@ -149,7 +152,7 @@ Test-Case 'order: waits for Windows Update, then the applications; nothing is st
 
 Test-Case 'unattended install 2024: phases from the processes, status rewritten while quiet, verified Click-to-Run registration' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     Add-Run 0 @('PreparingTool', 'Downloading', 'Downloading', 'Downloading', 'Downloading', 'Installing', 'Installing')
     Invoke-Office | Out-Null
     $r = Get-Result
@@ -168,7 +171,7 @@ Test-Case 'unattended install 2024: phases from the processes, status rewritten 
 
 Test-Case '2021 Standard: runs the pinned installer with the adapted 2021 configuration and MSI removal' {
     Reset-Office $script:P21
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     $script:S.Msi = @('Microsoft Office Professional Plus 2016')
     Add-Run 0
     Invoke-Office | Out-Null
@@ -180,7 +183,7 @@ Test-Case '2021 Standard: runs the pinned installer with the adapted 2021 config
 
 Test-Case 'existing Office: the same product is verified, not reinstalled' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     $script:S.C2R = @('ProPlus2024Volume')
     Invoke-Office | Out-Null
     $r = Get-Result
@@ -191,7 +194,7 @@ Test-Case 'existing Office: the same product is verified, not reinstalled' {
 
 Test-Case 'conflicts: other Click-to-Run Office or MSI Office (removal not chosen) stop with a follow-up; nothing is removed or installed' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     $script:S.C2R = @('O365ProPlusRetail')
     Invoke-Office | Out-Null
     $r = Get-Result
@@ -199,7 +202,7 @@ Test-Case 'conflicts: other Click-to-Run Office or MSI Office (removal not chose
     Assert-True ($r.reason -match 'O365ProPlusRetail' -and $r.reason -match 'Nothing was removed') $r.reason
     Assert-Equal $script:S.Starts.Count 0 'not installed next to it'
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     $script:S.Msi = @('Microsoft Office Standard 2013')
     Invoke-Office | Out-Null
     Assert-Equal (Get-Result).status 'CompletedWithFollowUp' 'MSI conflict without the removal choice'
@@ -208,7 +211,7 @@ Test-Case 'conflicts: other Click-to-Run Office or MSI Office (removal not chose
 
 Test-Case 'exit code 0 is not proof: an unregistered product is retried once, then Failed' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     Add-Run 0 -Installs $false; Add-Run 0 -Installs $false
     Invoke-Office | Out-Null
     Assert-True (-not (Test-Path $script:Paths.Result)) 'no result after the first attempt'
@@ -222,7 +225,7 @@ Test-Case 'exit code 0 is not proof: an unregistered product is retried once, th
 
 Test-Case 'download failure (exit 7) is retried and the second attempt succeeds; exit codes are kept' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     Add-Run 7 -Installs $false; Add-Run 0
     Invoke-Office | Out-Null
     Invoke-Office | Out-Null
@@ -235,13 +238,13 @@ Test-Case 'download failure (exit 7) is retried and the second attempt succeeds;
 
 Test-Case 'permanent installer errors (disk space, configuration) fail at once; the disk check stops before any download' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     Add-Run 2 -Installs $false
     Invoke-Office | Out-Null
     Assert-Equal (Get-Result).status 'Failed' 'configuration error'
     Assert-Equal $script:S.Starts.Count 1 'not retried'
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     $script:S.Free = 4.5
     Invoke-Office | Out-Null
     Assert-Equal (Get-Result).category 'DiskSpace' 'free space checked first'
@@ -250,7 +253,7 @@ Test-Case 'permanent installer errors (disk space, configuration) fail at once; 
 
 Test-Case 'a hung installer is stopped after installTimeoutMinutes and retried' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     $script:Cfg.installTimeoutMinutes = 2
     Add-Run 0 @('Downloading') -Polls 100; Add-Run 0
     Invoke-Office | Out-Null
@@ -263,7 +266,7 @@ Test-Case 'a hung installer is stopped after installTimeoutMinutes and retried' 
 
 Test-Case 'interrupted installation: a restart during the attempt is recorded and the installation checked, then retried' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     Save-WdoState $script:Paths @{ schemaVersion = 1; firstRunUtc = $script:S.Now.ToString('o'); attempts = @(); current = @{ pid = 999; startedUtc = $script:S.Now.AddMinutes(-20).ToString('o'); bootTimeUtc = '2026-11-25T07:00:00Z'; attempt = 1 }; networkWaitSinceUtc = $null }
     Add-Run 0
     Invoke-Office | Out-Null
@@ -275,7 +278,7 @@ Test-Case 'interrupted installation: a restart during the attempt is recorded an
 
 Test-Case 'an installer still running from an earlier engine run is followed, never started twice' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     Save-WdoState $script:Paths @{ schemaVersion = 1; firstRunUtc = $script:S.Now.ToString('o'); attempts = @(); current = @{ pid = 4242; startedUtc = $script:S.Now.AddMinutes(-5).ToString('o'); bootTimeUtc = $script:S.Boot; attempt = 1 }; networkWaitSinceUtc = $null }
     $script:S.FollowRunning = 3
     Invoke-Office | Out-Null
@@ -285,7 +288,7 @@ Test-Case 'an installer still running from an earlier engine run is followed, ne
 
 Test-Case 'no network: waits, then Offline after networkWaitHours; a busy installation lock and a pending restart wait' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     $script:S.Online = $false
     Invoke-Office | Out-Null
     Assert-Equal (Get-Content -Raw $script:Paths.Status | ConvertFrom-Json).phase 'WaitingForNetwork' 'waits'
@@ -293,7 +296,7 @@ Test-Case 'no network: waits, then Offline after networkWaitHours; a busy instal
     Invoke-Office | Out-Null
     Assert-Equal (Get-Result).status 'Offline' 'gives up after the limit'
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     $script:S.LockBusy = $true
     Invoke-Office | Out-Null
     Assert-Equal (Get-Content -Raw $script:Paths.Status | ConvertFrom-Json).phase 'WaitingForLock' 'lock'
@@ -305,7 +308,7 @@ Test-Case 'no network: waits, then Offline after networkWaitHours; a busy instal
 
 Test-Case 'integrity: a changed installer is never run' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     $copy = Join-Path $script:S.Root 'engine'
     Copy-Item -Recurse (Join-Path $script:P24 'scripts\office') $copy
     Add-Content -LiteralPath (Join-Path $copy 'Install_Office.ps1') -Value 'Write-Host tampered'
@@ -317,7 +320,7 @@ Test-Case 'integrity: a changed installer is never run' {
 
 Test-Case 'applications that never finish: Office installs after waitFor.applications.maxWaitHours' {
     Reset-Office
-    Set-Marker 'windows-update.done'
+    Set-UpdatesDone
     Add-Run 0
     Invoke-Office | Out-Null
     Assert-Equal $script:S.Starts.Count 0 'still waiting'
@@ -344,7 +347,7 @@ Test-Case 'OneNote left out: both fixture configurations exclude OneNote in ever
 
 Test-Case 'progress evidence: downloaded size from the working folder, sanitised last log line, never a percentage or a key; verification after install' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     $script:S.Log = @{ file = 'JOE-DESKTOP-20261125-0900.log'; writeUtc = $script:S.Now.AddSeconds(30); line = 'Downloading file https://officecdn.microsoft.com/x/y.cab?sig=SECRET PIDKEY=TQ7XB-4NRHP-9CJ2W-KM3DV-YF8GG for C:\Users\Joe\AppData' }
     $script:S.C2RRunning = $true
     Add-Run 0 @('PreparingTool', 'Downloading', 'Downloading', 'Downloading', 'Installing')
@@ -373,7 +376,7 @@ Test-Case 'progress evidence: downloaded size from the working folder, sanitised
 
 Test-Case 'progress evidence unavailable: unreadable folder, logs and processes are reported as unavailable, the installation still completes' {
     Reset-Office
-    Set-Marker 'windows-update.done'; Set-Marker 'applications.done'
+    Set-UpdatesDone; Set-Marker 'applications.done'
     $script:S.EvidenceFails = $true
     Add-Run 0 @('Downloading', 'Downloading', 'Installing')
     $script:S.Snapshots = New-Object System.Collections.Generic.List[object]

@@ -31,13 +31,13 @@ const fnBody = (src: string, name: string) => {
 };
 
 describe('owner defaults', () => {
-  it('Windows Update installs recommended and optional updates, three attempts each; schema 14: drivers are left to Windows (not in WDB passes)', () => {
+  it('Windows Update installs recommended and optional updates, three attempts each; schema 16: WDB passes resolve missing drivers', () => {
     const p = ownerDefaults();
     expect(p.windowsUpdate.optionalUpdates).toBe('install');
     expect(p.windowsUpdate.maxAttemptsPerUpdate).toBe(3);
     expect(p.windowsUpdate.featureUpdates).toBe('skip');
     const c = engineConfig(p);
-    expect(c).toMatchObject({ optionalUpdates: 'install', drivers: 'exclude', featureUpdates: 'skip', maxAttemptsPerUpdate: 3, retryDelaySeconds: 120 });
+    expect(c).toMatchObject({ optionalUpdates: 'install', drivers: 'resolveMissing', featureUpdates: 'skip', maxAttemptsPerUpdate: 3, retryDelaySeconds: 120 });
   });
 
   it('the deployment monitor is on, bound to the computer itself (LAN access off), port 8765', () => {
@@ -176,7 +176,9 @@ describe('orchestrator 1.3.0: restart coordination, final state, task visibility
     const order = ['Enter-WddInstallLock', 'Set-WddRestartMarker', 'Save-WddState', 'Invoke-WddRestart', 'Wait-WddRestart', 'Exit-WddInstallLock'].map((s) => body.indexOf(s));
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(body).toMatch(/if \(\[int\] \$rc\['restarts'\] -ge \$max\)/);
+    // Schema 16: the monitor's own restarts and the engines' requested restarts have separate bounds.
+    expect(body).toMatch(/\[int\] \$rc\['ownRestarts'\] -ge \$max/);
+    expect(body).toMatch(/\[int\] \$rc\['requestRestarts'\] -ge \$reqMax/);
     // Invoke-WddRestart is called from the coordinator only.
     expect(orchestratorSource.split('Invoke-WddRestart ').length).toBe(body.split('Invoke-WddRestart ').length);
   });

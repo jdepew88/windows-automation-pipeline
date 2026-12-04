@@ -178,8 +178,13 @@ export const ApplicationsSchema = z
   .object({
     enabled: z.boolean(),
     selection: ApplicationsSelectionSchema,
-    /** Phase 3 implements only the conservative policy; the field exists for later policies. */
-    coordination: z.enum(['updatesFirst']),
+    /**
+     * updatesFirst: installation starts once the Windows Update stage is final (schema 15 and earlier).
+     * concurrent (schema 16): installation starts once Windows Update reports the deployment ready
+     * (state\windows-update.ready.json: servicing prerequisites and missing drivers handled) and then
+     * shares the install lock with Windows Update; searches, downloads and prefetch never wait.
+     */
+    coordination: z.enum(['updatesFirst', 'concurrent']),
     restartPolicy: z.enum(['whenRequired', 'never']),
     registerAppInstaller: z.boolean(),
     onlineRepair: z.boolean(),

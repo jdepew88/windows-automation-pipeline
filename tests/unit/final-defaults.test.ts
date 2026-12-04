@@ -38,14 +38,14 @@ const oobe = (p: Profile, name: string) => {
 describe('schema 14 factory defaults', () => {
   it('new profiles: the requested Start, recent-activity, printer, update and driver defaults', () => {
     const p = ownerDefaults();
-    expect(SCHEMA_VERSION).toBe(15);
-    expect(p.schemaVersion).toBe(15);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(15);
+    expect(p.schemaVersion).toBe(SCHEMA_VERSION);
     expect(p.start).toMatchObject({ pinsMode: 'essentials', allAppsView: 'list', hideRecentFiles: true, hideRecentlyAddedApps: true, hideRecommendations: true, hideMostUsedApps: true, hideRecommendedSection: false });
     expect(p.explorer).toMatchObject({ hideRecentInHome: true, hideFrequentFolders: true });
     expect(p.privacy).toMatchObject({ disableSearchHistory: true, disableActivityHistory: true });
     expect(p.system).toMatchObject({ removePrintToPdf: true, removeOneNotePrinter: true });
     expect(p.bloatware.GetStarted).toBe('remove');
-    expect(p.windowsUpdate).toMatchObject({ enabled: true, optionalUpdates: 'install', previewUpdates: true, microsoftUpdate: false, drivers: 'exclude' });
+    expect(p.windowsUpdate).toMatchObject({ enabled: true, optionalUpdates: 'install', previewUpdates: true, microsoftUpdate: false, drivers: 'resolveMissing' }); // schema 16
     expect(p.security.disableInsiderBuilds).toBe(false); // Insider enrollment prevention: not configured
     expect(p.updates.excludeDrivers).toBe(false); // Windows' own driver servicing is never blocked
     expect(p.drivers.enabled).toBe(false);
@@ -227,17 +227,19 @@ describe('OOBE: no network page', () => {
   });
 });
 
-describe('drivers: Windows handles them', () => {
-  it('no driver engine, WDB update passes exclude drivers, no system-wide driver block; opt-in still works', () => {
+describe('drivers: no WDB driver engine by default', () => {
+  it('no driver engine, WDB update passes resolve missing drivers (schema 16), no system-wide driver block; opt-in still works', () => {
     const p = named();
-    expect(engineConfig(p).drivers).toBe('exclude');
+    expect(engineConfig(p).drivers).toBe('resolveMissing');
+    expect(engineConfig(named((q) => (q.windowsUpdate.drivers = 'exclude'))).drivers).toBe('exclude');
     const all = generateOk(p).embeddedFiles;
     expect(all.some((f) => f.path.includes('\\Drivers\\'))).toBe(false);
     expect(all.find((f) => f.path.endsWith('Specialize.ps1'))!.content).not.toMatch(/ExcludeWUDriversInQualityUpdate/);
     expect(buildManifest(p).manifest.stages.find((s: { id: string }) => s.id === 'drivers')).toMatchObject({ enabled: false });
     const on = named((q) => (q.drivers.enabled = true));
     expect(generateOk(on).embeddedFiles.some((f) => f.path.includes('\\Drivers\\'))).toBe(true);
-    expect(reviewSummary(p).drivers.summary).toMatch(/Windows installs drivers itself/);
+    expect(reviewSummary(p).drivers.summary).toMatch(/^Missing and generic drivers are resolved through Windows Update/);
+    expect(reviewSummary(named((q) => (q.windowsUpdate.drivers = 'exclude'))).drivers.summary).toMatch(/Windows installs drivers itself/);
   });
 
   it('hardware-vendor utilities are opt-in: Intel XTU is in the catalog but never selected by profiles, Install All or hardware', () => {
@@ -259,8 +261,11 @@ describe('Install All and Clear All', () => {
     expect(new Set(plan.eligible.map((x) => x.key)).size).toBe(plan.eligible.length);
     expect(plan.eligible.every((x) => !isManual(x.entry) && !x.entry.conflictGroup && !(x.entry.hardware?.vendors.length))).toBe(true);
     const by = (r: string) => plan.held.filter((h) => h.reason === r).map((h) => h.entry.id).sort();
-    expect(by('manual')).toEqual(['battlenet', 'dotnet-framework-35', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
+    expect(by('manual')).toEqual(['battlenet', 'bitdefender-free', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
     expect(by('conflict')).toEqual(['avast', 'avg', 'avira']);
+    // Schema 16: held back with their reasons (hash mismatch; code 52 drivers).
+    expect(by('unavailable')).toEqual(['poweriso']);
+    expect(by('excluded')).toEqual(['superantispyware']);
     expect(by('hardware')).toEqual(expect.arrayContaining(['dell-command-update', 'lenovo-vantage', 'intel-xtu', 'corsair-icue', 'openrgb']));
     expect(plan.eligible.length).toBe(CATALOG.length - plan.held.length);
   });

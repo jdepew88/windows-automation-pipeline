@@ -601,7 +601,9 @@ Test-HealthScenario 'faults: lost network while applications wait -> Incomplete;
     Initialize-Embedded | Out-Null
     Set-EngineResult 'windowsUpdate' 'Succeeded' @{ installed = @(); failed = @(); skipped = @() }
     Set-DriverStage
-    $script:AppSim.Behaviour['Google.Chrome'] = 'net-drop'
+    # The network drops at the first package of the queue (schema 16: runtimes install first, tier 0), so
+    # nothing is installed before the restart of the simulation below (Reset-AppSim forgets installations).
+    $script:AppSim.Behaviour['Microsoft.VCRedist.2015+.x64'] = 'net-drop'
     Invoke-WdaMain (Get-SimAppConfig) | Out-Null
     $script:M.internet = $false
     $r = (Invoke-Verify).Report
@@ -1389,6 +1391,50 @@ Test-HealthScenario 'V11. Resolved since the deployment (health 1.4.0): an appli
     Assert-True ((Read-WddJson $app).packages.Where({ $_.key -eq 'winget:google.chrome' })[0].outcome -eq 'InstallerSucceededVerificationFailed') 'the deployment record is not rewritten'
     $html = [IO.File]::ReadAllText((Join-Path $script:Paths.Root 'reports\health\technician-report.html'))
     Assert-True ($html -match 'Resolved since the deployment' -and $html -match '@media print' -and $html -match 'table-header-group') 'HTML report: resolved marker and print styles'
+}
+
+Test-HealthScenario 'V12. System readiness (health 1.5.0): deployment-5 style devices (simulated) by kind with hardware IDs; code 52 is a signature failure, never a missing driver; Basic Display graphics; display and security state; no percentages' {
+    Invoke-SimDeployment | Out-Null
+    $script:M.devices += @{ name = 'SM Bus Controller'; class = ''; service = ''; problemCode = 28; hardwareId = 'PCI\VEN_8086&DEV_A123&SUBSYS_50011458&REV_31'; hardwareIds = @('PCI\VEN_8086&DEV_A123&SUBSYS_50011458&REV_31', 'PCI\VEN_8086&DEV_A123') }
+    $script:M.devices += @{ name = 'SASKUTIL'; class = 'LegacyDriver'; service = 'SASKUTIL'; problemCode = 52; hardwareId = ''; deviceId = 'ROOT\LEGACY_SASKUTIL\0000' }
+    $script:M.devices += @{ name = 'Realtek Audio'; class = 'MEDIA'; service = ''; problemCode = 14; hardwareId = 'HDAUDIO\FUNC_01&VEN_10EC&DEV_0892' }
+    $script:M.devices += @{ name = 'Bluetooth Adapter'; class = 'Bluetooth'; service = ''; problemCode = 22; hardwareId = 'USB\VID_8087&PID_0A2B' }
+    $script:M.videoControllers = @(@{ name = 'Microsoft Basic Display Adapter'; pnpDeviceId = 'PCI\VEN_10DE&DEV_1B80&SUBSYS_37311458&REV_A1\4&1&0&0008'; driverVersion = '10.0.26100.1'; provider = '(Standard display types)'; currentWidth = 1024; currentHeight = 768 })
+    Write-WddJson (Join-Path $script:Paths.Root 'reports\display-scaling.json') @{ status = 'Deferred'; requested = 125; actual = $null; signOutRequired = $false; verified = $false; deferredReason = 'Windows still uses the Microsoft Basic Display Adapter'; checkedUtc = '2026-10-20T10:00:00Z' }
+    $r = Invoke-VerifyWith
+    $sas = @($r.deviceDiagnoses | Where-Object { $_.name -eq 'SASKUTIL' })[0]
+    Assert-Equal $sas.kind 'signatureFailure' 'code 52 diagnosis'
+    Assert-True ($sas.guidance -match 'SUPERAntiSpyware' -and $sas.guidance -match 'Do not turn off driver signature enforcement' -and $sas.guidance -notmatch 'Install a driver') $sas.guidance
+    $sr = $r.systemReadiness
+    Assert-True ($sr -is [System.Collections.IDictionary]) 'systemReadiness section'
+    $c = $sr.devices.counts
+    Assert-Equal "$($c.missingDriver) $($c.signature) $($c.disabled) $($c.pendingRestart)" '1 1 1 1' 'counts by kind'
+    Assert-Equal "$($sr.devices.problemCodes['28']) $($sr.devices.problemCodes['52'])" '1 1' 'problem codes'
+    Assert-Equal (@($sr.missingDrivers)[0].hardwareIds -join ',') 'PCI\VEN_8086&DEV_A123&SUBSYS_50011458&REV_31,PCI\VEN_8086&DEV_A123' 'missing driver with its hardware IDs'
+    Assert-True ($sr.devices.summary -notmatch 'No device problems') $sr.devices.summary
+    Assert-Equal "$($sr.graphics.state) $($sr.graphics.basicDisplay) $($sr.graphics.resolution)" 'basicDisplay True 1024 x 768' 'graphics readiness'
+    Assert-Equal "$($sr.display.status) $($sr.display.requested)" 'Deferred 125' 'display scaling as recorded'
+    Assert-Equal "$($sr.security.selected) $($sr.security.recordedState) $(@($sr.security.activeProtection) -join ',')" 'False notSelected Windows Defender' 'security (no third-party product selected)'
+    Assert-True $sr.restartPending 'restart pending (code 14)'
+    $json = [IO.File]::ReadAllText((Join-Path $script:Paths.Root 'reports\health\deployment-health.json'))
+    Assert-True ($json -notmatch '(?i)"(percent(age)?Complete|eta|estimated\w*)"') 'no invented percentages or estimates'
+    $txt = [IO.File]::ReadAllText((Join-Path $script:Paths.Root 'reports\health\technician-report.txt'))
+    Assert-True ($txt -match 'System readiness' -and $txt -match 'Missing driver: SM Bus Controller' -and $txt -match 'Graphics: basicDisplay') 'technician text'
+    # Clean devices: only then "No device problems detected"; an unreadable list is unverified.
+    Reset-HealthSim
+    $r = Invoke-VerifyWith
+    Assert-True ($r.systemReadiness.devices.summary -match '^No device problems detected') $r.systemReadiness.devices.summary
+    $script:M.fail = @('devices')
+    $r = Invoke-VerifyWith
+    Assert-True ($r.systemReadiness.devices.summary -match 'unverified') 'unreadable devices are unverified'
+}
+
+Test-HealthScenario 'V13. driver policy resolveMissing (schema 16 default) is reported in words, never as "all drivers"' {
+    Invoke-SimDeployment | Out-Null
+    $r = Invoke-VerifyWith -Change { param($cfg) $cfg.windowsUpdate.drivers = 'resolveMissing' }
+    $scope = Get-Finding $r 'updates.scope'
+    Assert-True ($scope.expected -match 'devices without a working driver' -and $scope.observed -match 'policy resolveMissing' -and $scope.expected -notmatch 'drivers that Windows Update offers') "$($scope.expected) / $($scope.observed)"
+    Assert-True ((Get-Finding $r 'updates.driverPolicy').expected -match 'missing, unknown or generic driver') 'driver policy finding'
 }
 
 Write-Output ''

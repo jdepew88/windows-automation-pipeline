@@ -7,8 +7,10 @@ import {
   COMPLETION_MARKER,
   EMBEDDED_UPDATE_FILES,
   ENGINE_FILE,
+  FINALIZE_SIGNAL,
   INSTALLER_FILE,
   LIMITS,
+  READY_MARKER,
   RESULT_FILE,
   STAGING_DIR,
   TASK_NAME,
@@ -44,7 +46,7 @@ export const settings: SettingDef[] = [
     label: 'Install all applicable Windows updates after setup',
     control: 'checkbox',
     description:
-      'After FirstLogon, a SYSTEM scheduled task waits for the network, installs updates, restarts when needed and resumes after each restart until nothing applicable remains, then removes itself. Progress and the final result are logged; see "Deployment assets" under Review & download.',
+      'After FirstLogon, a SYSTEM scheduled task waits for the network, installs updates, restarts when needed and resumes after each restart until nothing applicable remains (or, with "Until the deployment finishes", until the final search the deployment asks for), then removes itself. Progress and the final result are logged; see "Deployment assets" under Review & download.',
     applicability: APPLIES,
     risk:
       'The computer restarts on its own, even while someone is signed in (they get a warning first). With automatic sign-in this repeats until updating is finished. Unsaved work in that session can be lost. Not yet validated in a VM.',
@@ -59,17 +61,63 @@ export const settings: SettingDef[] = [
     label: 'Drivers',
     control: 'radio',
     choices: [
-      { value: 'exclude', label: 'Exclude drivers from WDB’s update passes (owner default)', description: 'Only WDB’s own update searches skip drivers. Windows itself keeps installing drivers through Plug and Play and its normal Windows Update servicing.' },
-      { value: 'followPolicy', label: 'Follow the Windows Update driver setting above', description: 'Excluded while "Do not include drivers with Windows quality updates" is on.' },
-      { value: 'include', label: 'Install drivers too', description: 'Needs the driver exclusion policy turned off; otherwise Windows Update offers no drivers.' },
+      {
+        value: 'resolveMissing',
+        label: 'Resolve missing and necessary drivers — recommended',
+        description:
+          'Installs a Windows Update driver only for a device that is present and needs one: a device with a problem (for example Code 28, no driver installed), an unknown device, or one running on a generic fallback driver such as the Microsoft Basic Display Adapter. Optional driver updates count for these devices. Network, display, chipset, storage and audio come first, before the applications. Devices that already work keep their drivers; drivers for hardware that is not present are never installed.',
+      },
+      {
+        value: 'include',
+        label: 'All applicable Windows Update drivers',
+        description: 'Every driver Windows Update offers for this computer, optional ones included. An offered replacement driver is not necessarily newer or better than a working one.',
+      },
+      { value: 'exclude', label: 'Windows native behavior only', description: 'WDB’s own update searches skip drivers. Windows itself keeps installing drivers through Plug and Play and its normal Windows Update servicing.' },
+      { value: 'followPolicy', label: 'Follow the Windows Update driver setting above', description: 'All applicable drivers while "Do not include drivers with Windows quality updates" is off; none while it is on.' },
     ],
-    description: 'Drivers are recognised by their Windows Update type, not by title. This does not block Windows’ own driver servicing; only the system-wide policy "Do not include drivers with Windows quality updates" does that.',
+    description:
+      'Drivers are recognised by their Windows Update type, and matched to devices by hardware ID (read-only device inventory), not by title. This does not block Windows’ own driver servicing; only the system-wide policy "Do not include drivers with Windows quality updates" does that. The separate driver stage stays off.',
     applicability: APPLIES,
     stages: ['firstLogon'],
-    mapping: "config.json › drivers. exclude adds Type='Software' to the search criteria.",
+    mapping: "config.json › drivers. exclude adds Type='Software' to the search criteria; resolveMissing matches IWindowsDriverUpdate.DriverHardwareID against Win32_PnPEntity hardware and compatible IDs.",
     advanced: false,
     visibleWhen: on,
     verification: 'documented',
+  },
+  {
+    path: 'windowsUpdate.lifecycle',
+    section: 'windowsUpdate',
+    label: 'How long Windows Update stays active',
+    control: 'radio',
+    choices: [
+      {
+        value: 'untilFinalization',
+        label: 'Until the deployment finishes — recommended',
+        description: `Searches again after restarts, after driver changes and every few hours while applications and settings are installed, and makes a final search before the deployment finishes. Restarts are coordinated by the deployment, never during an installation.`,
+      },
+      { value: 'singleRun', label: 'Single run', description: 'Finishes as soon as a search finds nothing more to install (the behaviour before schema 16).' },
+    ],
+    description:
+      'Windows Update often offers more updates and drivers after a restart or once other updates are installed. An empty search means no additional applicable updates were found during that search, not that nothing can become applicable later.',
+    applicability: APPLIES,
+    stages: ['firstLogon'],
+    mapping: `config.json › lifecycle (untilFinalization adds restartOwner = orchestrator); ready marker ${READY_MARKER}; finalize signal ${FINALIZE_SIGNAL}`,
+    advanced: false,
+    visibleWhen: on,
+    verification: 'unverified',
+  },
+  {
+    path: 'windowsUpdate.recheckIntervalHours',
+    section: 'windowsUpdate',
+    label: `Hours between searches while the deployment runs (${LIMITS.recheckIntervalHours[0]}-${LIMITS.recheckIntervalHours[1]})`,
+    control: 'number',
+    description: 'While Windows Update waits for the deployment to finish, it searches again this often (and sooner after a restart or a device change). Runs in between only check whether the deployment is finishing; they do not search.',
+    applicability: APPLIES,
+    stages: ['firstLogon'],
+    mapping: 'config.json › recheckIntervalHours',
+    advanced: true,
+    visibleWhen: (p: Profile) => p.windowsUpdate.enabled && p.windowsUpdate.lifecycle === 'untilFinalization',
+    verification: 'unverified',
   },
   {
     path: 'windowsUpdate.featureUpdates',
@@ -99,7 +147,7 @@ export const settings: SettingDef[] = [
       { value: 'install', label: 'Install (owner default)' },
     ],
     description:
-      'Updates Windows Update lists as optional (BrowseOnly), such as optional driver updates (for example chipset drivers). Windows still decides what is applicable and signed; feature updates, firmware and Insider builds are never included. Optional drivers also need "Drivers from Windows Update" to include drivers. Windows and .NET Framework preview updates have their own setting below.',
+      'Updates Windows Update lists as optional (BrowseOnly), such as optional driver updates (for example chipset drivers). Windows still decides what is applicable and signed; feature updates, firmware and Insider builds are never included. Optional driver updates follow the Drivers setting instead (allowed for devices that need them with "Resolve missing and necessary drivers", always with "All applicable Windows Update drivers"). Windows and .NET Framework preview updates have their own setting below.',
     applicability: APPLIES,
     stages: ['firstLogon'],
     mapping: 'config.json › optionalUpdates (IUpdate.BrowseOnly)',
@@ -135,8 +183,8 @@ export const settings: SettingDef[] = [
     verification: 'documented',
   },
   limit('maxReboots', 'Maximum restarts', 'The engine stops with status Failed instead of restarting more often than this.'),
-  limit('maxAttemptsPerUpdate', 'Attempts per update', 'An update that fails (or keeps being offered again) this many times is given up and reported.'),
-  limit('maxRuntimeHours', 'Maximum total runtime in hours', 'Counted from the first start. Afterwards the engine finishes as Failed, or Offline if it never had a network connection.'),
+  limit('maxAttemptsPerUpdate', 'Attempts per update', 'An update that fails (or keeps being offered again) this many times is given up and reported as unresolved. Searches never use up attempts, and an unresolved update never stops later searches.'),
+  limit('maxRuntimeHours', 'Maximum total runtime in hours', 'Single run: counted from the first start. Until the deployment finishes: only time spent searching and installing counts, not monitoring. Afterwards the engine finishes as Failed, or Offline if it never had a network connection.'),
   limit('networkWaitMinutes', 'Network wait per start in minutes', 'Without a connection the engine tries again at the next startup and every hour, until the runtime limit.'),
   limit('confirmationScans', 'Confirmation scans', 'Extra scans, one minute apart, after a scan finds nothing, before declaring success.'),
   {
@@ -178,10 +226,20 @@ export function validate(p: Profile, issues: Issue[]): void {
     const v = w[key];
     if (v < min || v > max) err(`windowsUpdate.${key}`, `Must be between ${min} and ${max}.`);
   }
-  if (w.drivers === 'include' && p.updates.excludeDrivers) {
+  // The policy (ExcludeWUDriversInQualityUpdate, written during specialize) hides drivers from the
+  // Windows Update Agent, so neither driver option could find any.
+  if ((w.drivers === 'include' || w.drivers === 'resolveMissing') && p.updates.excludeDrivers) {
     err(
       'windowsUpdate.drivers',
-      'Installing drivers conflicts with "Do not include drivers with Windows quality updates": that policy hides drivers from Windows Update. Turn the policy off or choose another driver option.',
+      `${w.drivers === 'resolveMissing' ? 'Resolving missing drivers' : 'Installing drivers'} conflicts with "Do not include drivers with Windows quality updates": that policy hides drivers from Windows Update. Turn the policy off or choose another driver option.`,
+    );
+  }
+  // Schema 16: "after Windows Update" waits for the stage to be final, and a stage kept open until
+  // finalization becomes final only after the applications: the two would wait for each other.
+  if (w.lifecycle === 'untilFinalization' && p.applications.enabled && p.applications.coordination === 'updatesFirst') {
+    err(
+      'applications.coordination',
+      'Applications "after Windows Update has finished" cannot be combined with Windows Update kept open until finalization (the stage finishes only after the applications). Install applications while Windows Update continues, or use the single-run lifecycle.',
     );
   }
   const { invalid } = parseKbList(w.excludedKbs);

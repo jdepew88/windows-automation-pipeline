@@ -98,15 +98,28 @@ function inventory(mutate?: (i: Record<string, unknown> & { devices: Record<stri
 }
 
 describe('driver policy and engine configuration', () => {
-  it('schema 14: new deployments leave drivers to Windows: the WDB driver engine is off and WDB update passes exclude drivers, without the system-wide policy', () => {
+  it('schema 16: WDB update passes resolve missing drivers; the WDB driver engine stays off and no system-wide driver block is written', () => {
     const p = ownerDefaults();
     expect(p.drivers.enabled).toBe(false);
-    expect(p.windowsUpdate.drivers).toBe('exclude');
+    expect(p.windowsUpdate.drivers).toBe('resolveMissing');
     expect(p.updates.excludeDrivers).toBe(false);
     const r = generateOk(baseProfile());
-    // Windows' own driver servicing is not blocked: no ExcludeWUDriversInQualityUpdate policy is written.
+    // Windows' own driver servicing is not blocked: no ExcludeWUDriversInQualityUpdate policy is written
+    // (it would also hide the drivers resolveMissing searches for).
     expect(r.embeddedFiles.find((x) => x.path.endsWith('Specialize.ps1'))!.content).not.toMatch(/reg\.exe add .*ExcludeWUDriversInQualityUpdate/);
     expect(r.embeddedFiles.some((x) => x.path.includes('\\Drivers\\'))).toBe(false);
+    const cfg = JSON.parse(r.embeddedFiles.find((x) => x.path.endsWith('WindowsUpdate\\config.json'))!.content) as { drivers: string };
+    expect(cfg.drivers).toBe('resolveMissing');
+    // The engine searches drivers for resolveMissing: only "exclude" narrows the search to software.
+    expect(wuEngineSource).toContain(`if ($Config.drivers -eq 'exclude') { $criteria += " and Type='Software'" }`);
+  });
+
+  it('schema 14 behaviour is kept for migrated profiles: "exclude" still leaves drivers to Windows', () => {
+    const p = baseProfile();
+    p.windowsUpdate.drivers = 'exclude';
+    const r = generateOk(p);
+    const cfg = JSON.parse(r.embeddedFiles.find((x) => x.path.endsWith('WindowsUpdate\\config.json'))!.content) as { drivers: string };
+    expect(cfg.drivers).toBe('exclude');
   });
 
   it('when turned on, the engine starts with safe defaults; the configuration carries the policy, timing and identification data', () => {
@@ -180,7 +193,7 @@ describe('deployment package integration', () => {
     expect(manifest.drivers).toMatchObject({ implemented: true, enabled: true, policy: { windowsUpdateDrivers: 'include' } });
     expect(manifest.files.some((f) => f.path === 'scripts/drivers/DriverEngine.ps1' && f.embedded === 'Drivers\\DriverEngine.ps1')).toBe(true);
     expect(applicationsConfig(p).coordination.drivers).toMatchObject({ enabled: true, taskName: 'Drivers' });
-    expect(orchestrationContract(p).stages.find((s) => s.id === 'applications')!.waitsFor).toEqual(['windowsUpdate', 'drivers']);
+    expect(orchestrationContract(p).stages.find((s) => s.id === 'applications')!.waitsFor).toEqual(['windowsUpdate:ready', 'drivers']); // schema 16 concurrent: the ready marker
     expect(driverAssets(p).map((a) => a.name)).toEqual(['DriverEngine.ps1', 'Install-DriverEngine.ps1', 'drivers-config.json', 'drivers-result.schema.json', 'README-Drivers.txt']);
   });
 
@@ -344,6 +357,7 @@ describe('Quick Deployment', () => {
     expect(s.drivers.detail).toMatch(/^Detected on the installed computer, not by this website\./);
     const off = ownerDefaults();
     off.drivers.enabled = false;
+    off.windowsUpdate.drivers = 'exclude';
     expect(reviewSummary(off).drivers.summary).toMatch(/^WDB driver engine off: Windows installs drivers itself .*health report lists any device still missing a driver/);
   });
 });

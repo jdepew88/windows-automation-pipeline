@@ -204,7 +204,9 @@ export function officeConfig(p: Profile) {
     maxAttempts: 2,
     networkWaitHours: 6,
     waitFor: {
-      windowsUpdate: { enabled: p.windowsUpdate.enabled, marker: 'state\\windows-update.done' },
+      // Schema 16: with the Windows Update lifecycle kept open until finalization, Office waits for
+      // the ready marker (servicing prerequisites and missing drivers handled), not for the end.
+      windowsUpdate: { enabled: p.windowsUpdate.enabled, marker: p.windowsUpdate.lifecycle === 'untilFinalization' ? 'state\\windows-update.ready.json' : 'state\\windows-update.done' },
       applications: { enabled: applicationsActive(p), marker: 'state\\applications.done', maxWaitHours: officeWaitForApplicationsHours(p) },
     },
     networkTest: ['https://officecdn.microsoft.com/', 'https://go.microsoft.com/'],

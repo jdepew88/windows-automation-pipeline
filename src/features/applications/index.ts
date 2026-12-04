@@ -78,12 +78,18 @@ export const settings: SettingDef[] = [
     control: 'radio',
     choices: [
       {
+        value: 'concurrent',
+        label: 'Install applications while Windows Update continues (recommended)',
+        description:
+          'Downloads, hash checks and availability checks start at once. Installations start as soon as Windows Update has handled its prerequisites and missing drivers (its ready marker), or when it is final, turned off or offline, or after the maximum wait below. Windows Update keeps searching meanwhile; the shared install lock lets only one installation run at a time and keeps either side from restarting during the other one\'s installation.',
+      },
+      {
         value: 'updatesFirst',
-        label: 'Updates first (conservative)',
-        description: 'Preparation runs in parallel; applications install after the Windows Update stage is final. A shared install lock keeps either side from restarting during the other one\'s installation.',
+        label: 'After Windows Update finishes',
+        description: 'Preparation and downloads run in parallel; applications install after the Windows Update stage is final (or after the maximum wait below).',
       },
     ],
-    description: 'Interleaved policies are planned for later; they will use the same install lock.',
+    description: 'Both policies share the install lock: an application installer and a Windows Update installation never run at the same time.',
     applicability: APPLIES,
     stages: ['firstLogon'],
     mapping: 'applications-config.json › coordination; orchestration.json',
@@ -297,6 +303,8 @@ export function validate(p: Profile, issues: Issue[]): void {
     // Removed from the automated catalog: the notice below warns; the deployment still generates
     // (the app stays in the profile for reference and is never installed).
     if (x.excludedFromCatalog?.removed) continue;
+    // Schema 16: an entry not installable unattended at the moment (its own notice warns; never installed).
+    if (x.unavailable) continue;
     if (isKnownSource(x.ref.source.toLowerCase())) err(path, `${x.displayName}: ${x.reason} Remove it or correct the identifier.`);
     else warn(path, `${x.displayName}: ${x.reason}`);
   }

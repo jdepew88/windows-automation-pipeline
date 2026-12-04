@@ -85,12 +85,53 @@ $tests['retry configurations: own folder, marker and task; selection per mode; t
     Assert-Equal "$($n.workFolder) $($n.markerName) $($n.taskName)" 'UpdateRetry\r1 windows-update-retry.done WindowsUpdateRetry' 'separate from the original run'
     # Tool 1.1.0: Windows updates as the deployment's policy allows (optional and previews included), no drivers.
     Assert-Equal "$($n.selection) $($n.drivers) $($n.optionalUpdates) $($n.previewUpdates)" 'normal exclude install True' 'Windows updates under the deployment policy, no drivers'
+    # Tool 1.2.0: RetryDrivers resolves missing drivers by default (optional driver updates included).
     $d = New-WurRunConfig $root 'drivers' 'r2'
-    Assert-Equal "$($d.selection) $($d.drivers) $($d.optionalUpdates)" 'drivers include install' 'drivers, optional ones included'
+    Assert-Equal "$($d.selection) $($d.drivers) $($d.optionalUpdates)" 'drivers resolveMissing install' 'drivers for devices that need one, optional ones included'
+    $di = New-WurRunConfig $root 'drivers' 'r2b' 'include'
+    Assert-Equal "$($di.drivers) $($di.optionalUpdates)" 'include install' '-DriverPolicy include: every applicable driver'
+    Assert-Equal "$($d.lifecycle) $($d.readyMarker) $($d.searchReason) [$($d.restartOwner)]" 'singleRun none recovery []' 'a retry is one self-restarting run; no ready marker; recovery search records'
     $a = New-WurRunConfig $root 'all' 'r3'
     Assert-Equal "$($a.selection) $($a.drivers) $($a.optionalUpdates) $($a.featureUpdates)" 'configured include install skip' 'everything the policy allows, never feature updates'
     Assert-Equal ($a.excludedKbs -join ',') 'KB5099999' 'excluded KBs kept'
     Assert-Equal $a.mutexName 'Global\WindowsDeploymentBuilder-WindowsUpdate' 'never runs beside the deployment engine'
+    # RetryAll follows the deployment's driver policy (schema 16: resolveMissing), unless -DriverPolicy is given.
+    Write-WurJson (Join-Path $root 'Updates\config.json') @{ drivers = 'resolveMissing'; optionalUpdates = 'install' }
+    Assert-Equal (New-WurRunConfig $root 'all' 'r4').drivers 'resolveMissing' 'deployment policy resolveMissing kept'
+    Assert-Equal (New-WurRunConfig $root 'all' 'r5' 'include').drivers 'include' '-DriverPolicy overrides it'
+    Write-WurJson (Join-Path $root 'Updates\config.json') @{ drivers = 'exclude'; optionalUpdates = 'install' }
+    Assert-Equal (New-WurRunConfig $root 'all' 'r6').drivers 'exclude' 'deployment policy exclude kept'
+    Assert-Equal (New-WurRunConfig $root 'normal' 'r7').drivers 'exclude' 'RetryUpdates never installs drivers'
+}
+
+$tests['tool 1.2.0: a fresh RetryDrivers run passes -DriverPolicy to its configuration'] = {
+    Reset-Sim
+    $root = New-DataRoot; Write-FieldResult $root
+    $run = Start-WurRetry $root 'drivers' -DriverPolicy 'include'
+    $cfg = Get-Content -LiteralPath $run.config -Raw | ConvertFrom-Json
+    Assert-Equal "$($cfg.drivers) $($cfg.selection) $($cfg.searchReason)" 'include drivers recovery' 'run configuration'
+    $script:Sim.Task = $null
+    Write-WurJson (Join-Path $run.folder 'state.json') @{ final = 'Succeeded' }
+    $run2 = Start-WurRetry $root 'drivers'
+    Assert-Equal (Get-Content -LiteralPath $run2.config -Raw | ConvertFrom-Json).drivers 'resolveMissing' 'default resolveMissing'
+}
+
+$tests['tool 1.2.0 status: a display adapter on the Microsoft Basic Display Adapter and Code 28 devices point at RetryDrivers'] = {
+    Reset-Sim
+    $root = New-DataRoot
+    Write-WurJson (Join-Path $root 'Updates\result.json') ([ordered]@{ status = 'Succeeded'; engineVersion = '2.3.0'; installed = @(); failed = @(); skipped = @() })
+    Write-WurJson (Join-Path $root 'Updates\config.json') @{ drivers = 'exclude'; optionalUpdates = 'install' }
+    $script:Sim.Devices = @([ordered]@{ name = 'Microsoft Basic Display Adapter'; deviceId = 'PCI\VEN_10DE&DEV_1B80\0'; problemCode = 0; kind = 'genericDriver' }, [ordered]@{ name = 'SM Bus Controller'; deviceId = 'PCI\VEN_8086&DEV_A123\0'; problemCode = 28; kind = 'problem' })
+    $s = Get-WurStatus $root
+    Assert-True (@($s.advice | Where-Object { $_ -like '2 device(s) have no driver or only the Microsoft Basic Display Adapter: -Mode RetryDrivers*' }).Count -eq 1) "advice: $($s.advice -join ' | ')"
+    Assert-True ((Show-WurStatus $s) -match 'generic  Microsoft Basic Display Adapter') 'shown'
+}
+
+$tests['tool 1.2.0: recovery results summarise search records and the device view, apart from the original'] = {
+    $r = @{ status = 'Succeeded'; engineVersion = '2.4.0'; installed = @(@{ title = 'd'; kbs = @('KB1') }); failed = @(); policy = @{ drivers = 'resolveMissing' }; hardware = @{ state = 'NoDeviceNeedsADriver' }
+        searches = @(@{ id = 1; reason = 'recovery' }, @{ id = 2; reason = 'recovery' }) }
+    $sum = Get-WurResultSummary $r 'retry'
+    Assert-Equal "$($sum.searches) $($sum.searchReasons -join ',') $($sum.driverPolicy) $($sum.hardwareState)" '2 recovery resolveMissing NoDeviceNeedsADriver' 'summary'
 }
 
 $tests['retry refuses without elevation or with Windows Update disabled; nothing is changed'] = {

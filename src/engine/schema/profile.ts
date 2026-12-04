@@ -11,7 +11,7 @@ import { HealthSchema } from './health';
  *
  * Bump {@link SCHEMA_VERSION} and add a migration in `migrations.ts` for any breaking change.
  */
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 
 export const ScriptTypeSchema = z.enum(['ps1', 'cmd', 'reg', 'vbs']);
 export type ScriptType = z.infer<typeof ScriptTypeSchema>;
@@ -196,7 +196,22 @@ export const ProfileSchema = z
     windowsUpdate: z
       .object({
         enabled: bool,
-        drivers: z.enum(['followPolicy', 'include', 'exclude']),
+        /**
+         * Schema 16 adds resolveMissing (recommended): Windows Update drivers for devices that have no
+         * working driver (problem codes such as 28, unknown devices) or run on a generic fallback
+         * driver (Microsoft Basic Display Adapter ...), including optional driver updates for them.
+         * include = every applicable Windows Update driver; exclude = Windows' own behaviour only.
+         */
+        drivers: z.enum(['followPolicy', 'include', 'exclude', 'resolveMissing']),
+        /**
+         * Schema 16: singleRun = the stage finishes when nothing applicable remains (schema 15 and
+         * earlier). untilFinalization = the stage stays open while the deployment runs: it searches
+         * again after restarts, after significant installations and every recheckIntervalHours, and
+         * finishes only after the final search the orchestrator requests at finalization.
+         */
+        lifecycle: z.enum(['singleRun', 'untilFinalization']),
+        /** Schema 16: hours between scheduled searches while the deployment is active (untilFinalization). */
+        recheckIntervalHours: z.number().int(),
         featureUpdates: z.enum(['skip', 'install']),
         optionalUpdates: z.enum(['skip', 'install']),
         /** Schema 10: optional Windows and .NET Framework preview updates (independent of optional drivers). */
@@ -334,6 +349,8 @@ export const ProfileSchema = z
             remoteDifferentialCompression: FeatureActionSchema,
             smbDirect: FeatureActionSchema,
             workFoldersClient: FeatureActionSchema,
+            /** Schema 16: .NET Framework 3.5 (NetFx3), moved here from the application catalog. */
+            netFx3: FeatureActionSchema,
           })
           .strict(),
         /** Schema 15: the volume label of the installed Windows system drive ('' = leave unchanged). */

@@ -67,7 +67,9 @@ administrator in it and run, in order:
 
 RetryUpdates installs every Windows update the deployment's policy allows (security,
 cumulative, .NET, Defender, MSRT, and the Windows and .NET preview updates when the policy
-includes previews); RetryDrivers installs drivers. -Mode RetryAll does both in one run. Firmware,
+includes previews); RetryDrivers installs drivers, optional driver updates included: by default
+only for devices that need one (problem code, unknown device, Microsoft Basic Display Adapter);
+add -DriverPolicy include for every applicable driver. -Mode RetryAll does both in one run. Firmware,
 feature updates and Insider builds are never installed. Add -Json for machine-readable output.
 
 A good result: no 0x80131508 anywhere; anything still failing carries a Windows Update code and

@@ -80,7 +80,9 @@ function Get-SimPackage { param([hashtable] $P) $script:Sim.Packages | Where-Obj
 
 # Engine adapters
 function Get-WdaNow { $script:Sim.Now }
-function Wait-Wda { param([int] $Seconds) $script:Sim.Waits += $Seconds; $script:Sim.Now = $script:Sim.Now.AddSeconds($Seconds) }
+function Wait-Wda { param([int] $Seconds) $script:Sim.Waits += $Seconds; $script:Sim.Now = $script:Sim.Now.AddSeconds($Seconds); Update-SimLateEvidence }
+# Engine 1.11.0: per-user evidence that is registered some time after the installer exited.
+function Update-SimLateEvidence { foreach ($s in @($script:Sim.Packages)) { if ($s.ContainsKey('LateEvidenceAt') -and $script:Sim.Now -ge $s.LateEvidenceAt) { $s.Remove('LateEvidenceAt'); Add-SimEvidence $s } } }
 function Get-WdaContext { @{ User = 'TEST\Alex'; IsSystem = $script:Sim.IsSystem; IsElevated = $true } }
 function Update-SimNetwork { if ($script:Sim.OnlineAt -and $script:Sim.Now -ge $script:Sim.OnlineAt) { $script:Sim.Online = $true; $script:Sim.OnlineAt = $null } }
 function Test-WdaNetwork { Update-SimNetwork; $script:Sim.Online }
@@ -182,6 +184,10 @@ function Install-SimPackageOnline {
         'ok'            { $s.Installed = $true; Add-SimEvidence $s; if ($s.Method -eq 'portable') { New-SimPortableFiles $s } }
         # Engine 1.6.0: installed with evidence, but WinGet's own record does not show it (winget list: no).
         'ok-unlisted'   { Add-SimEvidence $s }
+        # Engine 1.11.0: per-user registration that appears LateSeconds after the installer exited.
+        'ok-late'       { $s.LateEvidenceAt = $script:Sim.Now.AddSeconds([int] $s.LateSeconds) }
+        # Engine 1.11.0: the version of the verified download has left the source (a pinned install finds nothing).
+        'version-gone'  { if (@($s.Args) -contains '--version') { $code = 0x8A150014 } else { $s.Installed = $true; Add-SimEvidence $s } }
         'fail'          { $code = 0x8A150008 }
         'fail-once'     { if ($s.InstallCalls -ge 2) { $s.Installed = $true } else { $code = 0x8A150008 } }
         'hash'          { return @{ ExitCode = [int] 0x8A150011; TimedOut = $false; Output = (Get-SimHashOutput $s) } }
@@ -232,7 +238,7 @@ function Get-WdaUninstallEntries {
 }
 function Get-WdaAppxRegistered { param([string] $Name, [hashtable] $User) $script:Sim.Probes.Add("appx:$Name"); if (-not $User.Sid) { return $null }; , @($script:Sim.AppxRegistered | Where-Object { $_.Name -eq $Name }) }
 function Get-WdaAppxProvisioned { param([string] $Name) $script:Sim.Probes.Add("provisioned:$Name"); , @($script:Sim.AppxProvisioned | Where-Object { $_.Name -eq $Name }) }
-function Get-WdaFileEvidence { param([string] $Path) $script:Sim.Probes.Add("file:$Path"); if ($script:Sim.Files.ContainsKey($Path)) { @{ Path = $Path; Version = $script:Sim.Files[$Path] } } else { $null } }
+function Get-WdaFileEvidence { param([string] $Path) Update-SimLateEvidence; $script:Sim.Probes.Add("file:$Path"); if ($script:Sim.Files.ContainsKey($Path)) { @{ Path = $Path; Version = $script:Sim.Files[$Path] } } else { $null } }
 function Get-WdaRegistryValue {
     param([string] $Key, [string] $Name, [string] $View = '64')
     $script:Sim.Probes.Add("registry:$View`:$Key\$Name")
@@ -1573,7 +1579,8 @@ $tests['engine 1.8.0: every WinGet installer type is installed by winget install
     $a = @($script:Sim.Downloads | Where-Object { $_.Id -eq 'Git.Git' })[0].Arguments -join ' '
     Assert-Equal $a ('download --id Git.Git --exact --source winget --download-directory {0}\winget_git.git.partial --skip-dependencies --accept-package-agreements --accept-source-agreements --disable-interactivity' -f $cache) 'download command'
     Assert-True (@($script:Sim.Downloads | ForEach-Object { $_.Arguments } | Where-Object { $_ -match 'hash|ignore|force' }).Count -eq 0) 'no option that bypasses the hash check is ever used'
-    Assert-Equal ($script:Sim.Packages[0].Args -join ' ') 'install --id 7zip.7zip --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity' 'the installation is the ordinary winget install command'
+    # Engine 1.11.0: pinned to the version of the verified download (a newer manifest cannot make WinGet download again).
+    Assert-Equal ($script:Sim.Packages[0].Args -join ' ') 'install --id 7zip.7zip --exact --source winget --version 1.2.3 --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity' 'the installation is the ordinary winget install command, pinned to the downloaded version'
     $r = Get-Result $c
     Assert-Equal "$((Get-Pkg $r '7zip.7zip').installMethod) $((Get-Pkg $r '7zip.7zip').download.plan) $((Get-Pkg $r '9MSPC6MP8FM4').installMethod) $((Get-Pkg $r '9MSPC6MP8FM4').download.status)" 'cache cache online NotApplicable' 'install method and plan recorded'
     Assert-Equal "$($r.pipeline.fromCache) $($r.pipeline.online) $($r.pipeline.verified)" '8 1 9' 'pipeline counts'
@@ -2805,7 +2812,7 @@ $tests['engine 1.9.0: the audit records where each installer came from, both SHA
     $textPath = Join-Path $c.dataRoot 'Applications\audit.txt'
     Assert-True ((Test-Path -LiteralPath $auditPath) -and (Test-Path -LiteralPath $textPath)) 'audit.json and audit.txt written'
     $a = Get-Content -LiteralPath $auditPath -Raw | ConvertFrom-Json
-    Assert-Equal "$($a.format) $($a.schemaVersion) $($a.engine.version)" 'windows-deployment-builder/application-audit 1 1.10.0' 'format, schema and engine version'
+    Assert-Equal "$($a.format) $($a.schemaVersion) $($a.engine.version)" 'windows-deployment-builder/application-audit 1 1.11.0' 'format, schema and engine version'
     $x = @($a.packages | Where-Object { $_.packageIdentifier -eq 'Vendor.App' })[0]
     Assert-Equal $x.download.installerUrl 'https://dl.example.invalid/app/setup.exe?token=[hidden]&lang=en' 'URL from the manifest, without user name, password or token'
     Assert-True ($x.download.fileName -like 'Vendor.App_1.2.3_*.exe') "downloaded file name ($($x.download.fileName))"
@@ -2847,6 +2854,294 @@ $tests['engine 1.9.0: a download whose SHA-256 differs from the manifest records
     $x = @((Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\audit.json') -Raw | ConvertFrom-Json).packages | Where-Object { $_.packageIdentifier -eq 'Vendor.Bad' })[0]
     Assert-Equal "$($x.download.hashStatus) $($x.download.expectedSha256) $($x.download.actualSha256) $($x.installMethod)" "Mismatch $('CD' * 32) $('AB' * 32) online" 'both hashes and the fallback recorded'
     Assert-True (@($x.events | Where-Object { $_.text -match '^Download failed: The installer.s SHA-256' }).Count -eq 1) 'the timeline names the mismatch'
+}
+
+# ------------------------------------------------------------------------------------------------
+# Engine 1.11.0 (post-deployment 5): concurrent gate, restart requests, tiers, prefetch order,
+# per-user registration, telemetry, version-pinned cache installs and timing.
+# ------------------------------------------------------------------------------------------------
+
+function Set-SimWuState { param([hashtable] $Config, [string] $Json) $d = Split-Path -Parent $Config.coordination.windowsUpdate.stateFile; New-Item -ItemType Directory -Path $d -Force | Out-Null; Set-Content -LiteralPath $Config.coordination.windowsUpdate.stateFile -Value $Json }
+function Set-SimReadyMarker { param([hashtable] $Config) $d = Join-Path $Config.dataRoot 'state'; New-Item -ItemType Directory -Path $d -Force | Out-Null; Set-Content -LiteralPath (Join-Path $d 'windows-update.ready.json') -Value '{ "writtenUtc": "2026-10-19T14:30:00Z", "reason": "prerequisites and missing drivers handled", "driversInstalled": 3, "devicesStillMissing": 1 }' }
+function Get-SimStatus { param([hashtable] $Config) Get-Content -LiteralPath (Join-Path $Config.dataRoot 'Applications\status.json') -Raw | ConvertFrom-Json }
+
+$tests['engine 1.11.0: concurrent: downloads start at once, installation waits for the ready marker, then runs while Windows Update continues'] = {
+    $p = New-SimPackage 'Git.Git'; $p.Download = @{ Type = 'exe' }
+    Reset-Sim @($p)
+    $script:Sim.WuTask = $true
+    $c = New-DlConfig $script:Sim.Packages -Download @{ prefetchDuringUpdates = $false } -Overrides @{ gatePollMinutes = 2 }
+    $c.coordination.policy = 'concurrent'
+    $c.coordination.windowsUpdate.enabled = $true
+    Set-SimWuState $c '{ "final": null, "starts": 1, "phase": "Searching", "lifecycle": "Searching" }'
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForUpdates' 'no ready marker yet: waits'
+    Assert-Equal $p.InstallCalls 0 'nothing installed before the gate opens'
+    Assert-True ($script:Sim.Downloads.Count -ge 1) 'concurrent: downloads never wait, even with prefetchDuringUpdates off'
+    Assert-Equal $p.ShowCalls 1 'metadata resolved before the gate'
+    Assert-True ((Get-SimStatus $c).detail -match 'ready marker') 'the waiting reason names the ready marker'
+    Set-SimReadyMarker $c
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'the ready marker opens the gate (Windows Update not final)'
+    Assert-Equal $p.ReuseCount 1 'installed with its verified download'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\logs\engine.log') -Raw) -match 'ready for applications \(ready marker: prerequisites and missing drivers handled\)') 'the reason is logged'
+}
+
+$tests['engine 1.11.0: concurrent: an Offline Windows Update stage, or waitForUpdatesHours, also opens the gate; updatesFirst ignores the marker'] = {
+    Reset-Sim @((New-SimPackage 'Git.Git'))
+    $script:Sim.WuTask = $true
+    $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ gatePollMinutes = 2 }
+    $c.coordination.policy = 'concurrent'; $c.coordination.windowsUpdate.enabled = $true
+    Set-SimWuState $c '{ "final": null, "phase": "Offline" }'
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'offline Windows Update: applications do not wait'
+    Reset-Sim @((New-SimPackage 'Git.Git'))
+    $script:Sim.WuTask = $true
+    $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ waitForUpdatesHours = 2 }
+    $c.coordination.policy = 'concurrent'; $c.coordination.windowsUpdate.enabled = $true
+    Set-SimWuState $c '{ "final": null, "phase": "Installing" }'
+    $o = Invoke-Logons $c
+    Assert-True ($o -contains 'WaitingForUpdates') 'waited without a marker'
+    Assert-Equal $o[-1] 'Finished:Succeeded' 'the timeout fallback still applies'
+    Reset-Sim @((New-SimPackage 'Git.Git'))
+    $script:Sim.WuTask = $true
+    $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ gatePollMinutes = 2 }
+    $c.coordination.windowsUpdate.enabled = $true
+    Set-SimWuState $c '{ "final": null, "phase": "Installing" }'
+    Set-SimReadyMarker $c
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForUpdates' 'updatesFirst still waits for the final result'
+}
+
+$tests['engine 1.11.0: restartOwner = orchestrator: a restart request in this boot instead of a restart; nothing installs until the restart; then it resumes'] = {
+    Reset-Sim @((New-SimPackage 'Vendor.NeedsReboot' 'reboot-now'), (New-SimPackage 'Git.Git'))
+    $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ restartOwner = 'orchestrator' }
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForRestart' 'stops at a safe point'
+    Assert-False $script:Sim.RebootRequested 'the engine never restarts the computer itself'
+    $file = Join-Path $c.dataRoot 'state\restart-requests\applications.json'
+    Assert-True (Test-Path -LiteralPath $file) 'restart request written'
+    $req = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+    Assert-Equal "$($req.owner) $($req.bootTimeUtc) $($req.resume)" 'applications boot-0 install' 'owner, boot and resume point'
+    Assert-True ($req.reason -match 'NeedsReboot') "reason: $($req.reason)"
+    Assert-False (Test-Path -LiteralPath (Join-Path $c.dataRoot 'state\restart-pending.json')) 'no self-scheduled restart marker'
+    Assert-Equal (Get-SimStatus $c).phase 'WaitingForRestart' 'status phase'
+    $calls = (Get-SimPkg 'Git.Git').InstallCalls
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForRestart' 'the same boot: still waiting'
+    Assert-Equal (Get-SimPkg 'Git.Git').InstallCalls $calls 'nothing installed while the restart is outstanding'
+    # The orchestrator restarts the computer: the request is from the previous boot now.
+    $script:Sim.Boots++
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'resumes after the restart'
+    $r = Get-Result $c
+    Assert-Equal (Get-Pkg $r 'Vendor.NeedsReboot').status 'Succeeded' 'installed after the restart'
+    Assert-Equal $r.reboots 1 'the restart is counted'
+}
+
+$tests['engine 1.11.0: the queue follows the tiers (runtimes, Everyday Essentials, ..., heavy), the configuration order inside a tier, dependencies first'] = {
+    Reset-Sim @((New-SimPackage 'Valve.Steam'), (New-SimPackage 'Adobe.CreativeCloud'), (New-SimPackage 'Google.Chrome'), (New-SimPackage 'Microsoft.VCRedist.2015+.x64'), (New-SimPackage '7zip.7zip'), (New-SimPackage 'Docker.DockerDesktop' -After @('winget:microsoft.wsl')), (New-SimPackage 'Microsoft.WSL'))
+    $c = New-AppTestConfig $script:Sim.Packages
+    $tiers = @{ 'Valve.Steam' = 5; 'Adobe.CreativeCloud' = 6; 'Google.Chrome' = 1; 'Microsoft.VCRedist.2015+.x64' = 0; '7zip.7zip' = 1; 'Docker.DockerDesktop' = 6; 'Microsoft.WSL' = 3 }
+    foreach ($x in $c.packages) { $x.tier = $tiers[$x.packageIdentifier]; $x.iconId = 'chrome' }
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'all installed'
+    Assert-Equal ($script:Sim.Order -join ',') 'Microsoft.VCRedist.2015+.x64,Google.Chrome,7zip.7zip,Microsoft.WSL,Valve.Steam,Adobe.CreativeCloud,Docker.DockerDesktop' 'tier order; Essentials before gaming; heavy last'
+    $q = Get-WdaQueue $c
+    Assert-Equal (@($q | ForEach-Object { "$($_.tier)" }) -join ',') '0,1,1,3,5,6,6' 'tiers read from the configuration'
+    $c.packages[0].tier = 'nonsense'
+    $q = Get-WdaQueue $c
+    Assert-Equal (@($q) | Where-Object { $_.packageIdentifier -eq 'Valve.Steam' }).tier 2 'an unknown tier is tier 2'
+}
+
+$tests['engine 1.11.0: downloads start with the installers that install next (a package waiting for a dependency is downloaded later)'] = {
+    $a = New-SimPackage 'Vendor.Child' -After @('winget:vendor.base'); $a.Download = @{ Type = 'exe'; Seconds = 600 }
+    $b = New-SimPackage 'Vendor.Other'; $b.Download = @{ Type = 'exe'; Seconds = 600 }
+    $base = New-SimPackage 'Vendor.Base'; $base.Download = @{ Type = 'exe'; Seconds = 600 }
+    Reset-Sim @($a, $b, $base)
+    $script:Sim.WuTask = $true
+    $c = New-DlConfig $script:Sim.Packages -Download @{ concurrentDownloads = 2 } -Overrides @{ gatePollMinutes = 1 }
+    $c.coordination.windowsUpdate.enabled = $true
+    Set-SimWuState $c '{ "final": null }'
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForUpdates' 'downloads only'
+    Assert-Equal (@($script:Sim.Downloads | Select-Object -First 2 | ForEach-Object { $_.Id }) -join ',') 'Vendor.Other,Vendor.Base' 'the ready packages are downloaded first; the dependent one waits for a free slot'
+}
+
+$tests['engine 1.11.0: per-user registration that lags behind the installer is waited for (bounded), never assumed from the exit code'] = {
+    $late = New-VPkg 'Vendor.Squirrel' 'ok-late' @{ perUser = $true; files = @('%LocalAppData%\Squirrel\Update.exe') } @(@{ Kind = 'file'; Path = 'C:\Users\Alex\AppData\Local\Squirrel\Update.exe'; Version = '1.0.0.0' })
+    $late.LateSeconds = 30
+    Reset-Sim @($late)
+    $c = New-AppTestConfig $script:Sim.Packages
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'verified after the re-checks'
+    $p = Get-Pkg (Get-Result $c) 'Vendor.Squirrel'
+    Assert-Equal "$($p.verification) $($p.outcome)" 'Verified InstalledVerified' 'verified from the file'
+    Assert-True (($script:Sim.Waits | Where-Object { $_ -eq 20 }).Count -ge 2) 'waited in bounded steps'
+    # Registration later than the re-checks: checked once more at the end of the queue.
+    $late = New-VPkg 'Vendor.Slow' 'ok-late' @{ perUser = $true; files = @('%LocalAppData%\Slow\Update.exe') } @(@{ Kind = 'file'; Path = 'C:\Users\Alex\AppData\Local\Slow\Update.exe'; Version = '1.0.0.0' })
+    $late.LateSeconds = 300
+    $git = New-SimPackage 'Git.Git'; $git.Minutes = 10
+    Reset-Sim @($late, $git)
+    $c = New-AppTestConfig $script:Sim.Packages
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'verified by the end-of-queue check'
+    $p = Get-Pkg (Get-Result $c) 'Vendor.Slow'
+    Assert-Equal $p.verification 'Verified' 'verified late'
+    Assert-True ($p.message -match 'registration appeared later') "message: $($p.message)"
+    # Never registered: a failed verification (a follow-up), never a success.
+    $never = New-VPkg 'Vendor.Never' 'ok-late' @{ perUser = $true; files = @('%LocalAppData%\Never\Update.exe') } @()
+    $never.LateSeconds = 999999
+    Reset-Sim @($never)
+    $c = New-AppTestConfig $script:Sim.Packages
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:CompletedWithFollowUp' 'not green'
+    $p = Get-Pkg (Get-Result $c) 'Vendor.Never'
+    Assert-Equal "$($p.status) $($p.verification) $($p.outcome) $($p.failureClass)" 'Succeeded Failed InstallerSucceededVerificationFailed Verification' 'exit code 0 alone is not proof'
+    Assert-False (@($script:Sim.Probes) -match '(?i)systemprofile') 'the SYSTEM profile is never used for per-user evidence'
+}
+
+$tests['engine 1.11.0: status.json telemetry: currentPackage while installing, counts, downloads, lastProgressUtc, heartbeat, elapsed time'] = {
+    $p = New-SimPackage 'Git.Git'
+    Reset-Sim @($p, (New-SimPackage 'Gone.Package' 'notfound'))
+    $c = New-AppTestConfig $script:Sim.Packages
+    $c.packages[0].tier = 3; $c.packages[0].iconId = 'git'
+    $script:Seen = $null
+    $script:TestConfig = $c
+    $script:Sim.InstallCheck = { param($s) if (-not $script:Seen) { $script:Seen = Get-SimStatus $script:TestConfig } }
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:CompletedWithFailures' 'finished'
+    $cp = $script:Seen.currentPackage
+    Assert-Equal "$($cp.id) $($cp.name) $($cp.iconId) $($cp.tier) $($cp.operation)" 'winget:git.git App Git.Git git 3 install' 'currentPackage while installing'
+    Assert-True ([bool] $cp.startedUtc) 'currentPackage.startedUtc'
+    Assert-True ($null -ne $script:Seen.counts -and $null -ne $script:Seen.downloads) 'counts and downloads while installing'
+    $s = Get-SimStatus $c
+    Assert-Equal "$($s.counts.processed) $($s.counts.verified) $($s.counts.failed) $($s.counts.unverified) $($s.counts.pending)" '2 1 1 0 0' 'counts at the end'
+    Assert-Equal "$($s.downloads.active) $($s.downloads.verifiedCached)" '0 0' 'downloads'
+    Assert-True ([bool] $s.lastProgressUtc -and [bool] $s.heartbeatUtc) 'progress and heartbeat times'
+    Assert-True ($s.stageElapsedSeconds -ge 0) 'elapsed seconds'
+    Assert-Equal $s.currentPackage $null 'no current package when nothing is worked on'
+    Assert-True ($null -ne $s.breakdown -and $null -ne $s.pipeline) 'the existing fields are kept'
+}
+
+$tests['engine 1.11.0: a cached install is pinned to the downloaded version; if that version left the source it installs online, with the reason recorded'] = {
+    $v = New-SimPackage 'Vendor.Moved' 'version-gone'; $v.Download = @{ Type = 'exe'; Version = '2.0.0' }
+    $ok = New-SimPackage 'Vendor.Same'; $ok.Download = @{ Type = 'exe'; Version = '3.1.0' }
+    $fail = New-SimPackage 'Vendor.NoDownload'; $fail.Download = @{ Type = 'exe'; Exit = [int] 0x8A150008 }
+    Reset-Sim @($v, $ok, $fail)
+    $c = New-DlConfig $script:Sim.Packages
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'all installed'
+    Assert-True (($ok.Args -join ' ') -match '--version 3\.1\.0') "pinned: $($ok.Args -join ' ')"
+    Assert-Equal $v.InstallCalls 2 'pinned attempt, then online'
+    Assert-False ((@($v.AllArgs)[-1] -join ' ') -match '--version') 'the online install is not pinned'
+    $r = Get-Result $c
+    $x = Get-Pkg $r 'Vendor.Moved'
+    Assert-Equal "$($x.installMethod) $($x.cacheMissReason) $($x.attempts)" 'online versionLeftSource 1' 'reason recorded; one attempt'
+    Assert-Equal (Get-Pkg $r 'Vendor.Same').installMethod 'cache' 'the verified download was used'
+    $n = Get-Pkg $r 'Vendor.NoDownload'
+    Assert-Equal "$($n.installMethod) $($n.cacheMissReason)" 'online downloadFailed' 'a failed download is the reason it was downloaded again'
+    Assert-Equal "$($r.timing.cacheMissReasons.versionLeftSource) $($r.timing.cacheMissReasons.downloadFailed)" '1 1' 'counted in the stage timing'
+}
+
+$tests['engine 1.11.0: timing separates WinGet initialization, resolution, download, hash, staging, lock wait, installation, verification, retry delay and gaps'] = {
+    $a = New-SimPackage 'Vendor.A'; $a.Download = @{ Type = 'exe'; Seconds = 30 }; $a.Minutes = 2
+    $b = New-SimPackage 'Vendor.B' 'fail-once'; $b.Minutes = 1
+    Reset-Sim @($a, $b)
+    $c = New-DlConfig $script:Sim.Packages
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'installed'
+    $r = Get-Result $c
+    $bd = $r.timing.breakdownSeconds
+    foreach ($k in 'wingetInit', 'resolution', 'download', 'hash', 'waitingForDownload', 'staging', 'waitingForLock', 'install', 'verification', 'retryDelay', 'gapBetweenInstalls') { Assert-True ($null -ne $bd.$k) "breakdown $k" }
+    Assert-True ($bd.install -ge 180) "install time measured ($($bd.install))"
+    Assert-True ($bd.retryDelay -ge 60) "retry delay recorded ($($bd.retryDelay))"
+    Assert-True ($bd.gapBetweenInstalls -ge 0) 'gap recorded'
+    $pa = Get-Pkg $r 'Vendor.A'
+    foreach ($k in 'downloadSeconds', 'installSeconds', 'resolutionSeconds', 'lockWaitSeconds', 'stagingSeconds', 'verificationSeconds', 'hashSeconds') { Assert-True ($null -ne $pa.timing.$k) "package timing $k" }
+    Assert-False ((Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\logs\engine.log') -Raw) -match 'Win32_Product') 'no Win32_Product'
+}
+
+function Set-SimDeclined { param([string] $StateDir, [string] $Boot) New-Item -ItemType Directory -Path $StateDir -Force | Out-Null; Set-Content -LiteralPath (Join-Path $StateDir 'restart-declined.json') -Value ('{ "declinedUtc": "2026-10-19T15:00:00Z", "bootTimeUtc": "' + $Boot + '", "reason": "the coordinated restart limit (3) was reached" }') }
+
+$tests['engine 1.11.0: boot times are compared as dates with 240 s tolerance (text otherwise; unknown never matches)'] = {
+    Assert-True (Test-WdaSameBoot '2026-12-04T01:00:00Z' '2026-12-04T01:03:59Z') 'within 240 s'
+    Assert-False (Test-WdaSameBoot '2026-12-04T01:00:00Z' '2026-12-04T01:05:00Z') 'five minutes apart: another boot'
+    Assert-True (Test-WdaSameBoot '2026-12-04T01:00:00Z' '2026-12-04T01:00:01.5000000Z') 'different formats of the same instant'
+    Assert-False (Test-WdaSameBoot 'unknown' 'unknown') 'unknown is never the same boot'
+    Assert-False (Test-WdaSameBoot '' '2026-12-04T01:00:00Z') 'empty'
+    Assert-True (Test-WdaSameBoot 'boot-1' 'boot-1') 'text equality otherwise'
+}
+
+$tests['engine 1.11.0: the orchestrator declines further restarts: the request is withdrawn, the run continues, the packages become restart follow-ups'] = {
+    Reset-Sim @((New-SimPackage 'Vendor.NeedsReboot' 'reboot-now'), (New-SimPackage 'Vendor.Finish' 'reboot-finish'), (New-SimPackage 'Git.Git'))
+    $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ restartOwner = 'orchestrator' }
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForRestart' 'requested'
+    $req = Join-Path $c.dataRoot 'state\restart-requests\applications.json'
+    Assert-True (Test-Path -LiteralPath $req) 'request written'
+    # A refusal from an earlier boot does not apply.
+    Set-SimDeclined (Join-Path $c.dataRoot 'state') 'boot-9'
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForRestart' 'an old refusal is ignored'
+    Set-SimDeclined (Join-Path $c.dataRoot 'state') 'boot-0'
+    $o = Invoke-WdaMain $c
+    Assert-Equal $o 'Finished:CompletedWithFollowUp' 'continues without the restart'
+    Assert-False (Test-Path -LiteralPath $req) 'own request withdrawn'
+    Assert-False $script:Sim.RebootRequested 'never restarts itself'
+    $r = Get-Result $c
+    $n = Get-Pkg $r 'Vendor.NeedsReboot'
+    Assert-Equal $n.status 'RequiresRestart' 'needs-restart-first package is a restart follow-up'
+    Assert-True ($n.message -match 'Not installed: it needs a restart first, which the deployment declined') "message: $($n.message)"
+    Assert-Equal (Get-Pkg $r 'Git.Git').status 'Succeeded' 'the other packages were installed'
+    Assert-False (Test-Path -LiteralPath (Join-Path $c.dataRoot 'state\restart-requests\applications.json')) 'no new request after the refusal'
+}
+
+$tests['engine 1.11.0: the security run reads the refusal from the main state folder and requests below its own data folder'] = {
+    Reset-Sim @((New-SimPackage 'Vendor.Av' 'reboot-now'))
+    $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ restartOwner = 'orchestrator'; taskName = 'SecuritySoftware' }
+    $main = $c.dataRoot
+    $c.dataRoot = Join-Path $main 'Security'
+    $c.restartRequestsDir = 'C:\ProgramData\WindowsDeploymentBuilder\state\restart-requests' # informational only: never used
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForRestart' 'requested'
+    Assert-True (Test-Path -LiteralPath (Join-Path $main 'Security\state\restart-requests\securitySoftware.json')) 'request in its own data folder (the orchestrator reads it), owner securitySoftware'
+    Assert-False (Test-Path -LiteralPath (Join-Path $main 'state\restart-requests')) 'never the absolute configured folder'
+    Set-SimDeclined (Join-Path $main 'state') 'boot-0'
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:CompletedWithFollowUp' 'continues after the refusal'
+    Assert-Equal (Get-Pkg (Get-Result $c) 'Vendor.Av').status 'RequiresRestart' 'a restart follow-up'
+}
+
+$tests['engine 1.11.0: Request-WdaReboot saves the state first; a request that cannot be written is not counted'] = {
+    Reset-Sim @((New-SimPackage 'Vendor.NeedsReboot' 'reboot-now'))
+    $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ restartOwner = 'orchestrator' }
+    # The request folder cannot be created: a file has its name.
+    New-Item -ItemType Directory -Path (Join-Path $c.dataRoot 'state') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $c.dataRoot 'state\restart-requests') -Value 'x'
+    Assert-Equal (Invoke-WdaMain $c) 'RebootDeferred' 'deferred, never a self-restart'
+    Assert-False $script:Sim.RebootRequested 'no restart'
+    $st = Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\state.json') -Raw | ConvertFrom-Json
+    Assert-Equal $st.reboots 0 'not counted'
+    Remove-Item -LiteralPath (Join-Path $c.dataRoot 'state\restart-requests') -Force
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForRestart' 'the next start requests it'
+    $st = Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\state.json') -Raw | ConvertFrom-Json
+    Assert-Equal $st.reboots 1 'counted once, saved with the request'
+}
+
+$tests['engine 1.11.0: install-lock fairness: a waiting Windows Update goes first (bounded); stale or own waiting files are ignored; own wait is announced'] = {
+    Reset-Sim @((New-SimPackage 'Git.Git'), (New-SimPackage '7zip.7zip'))
+    $c = New-AppTestConfig $script:Sim.Packages
+    $wdir = Join-Path $c.dataRoot 'state\install-lock.waiting'
+    New-Item -ItemType Directory -Path $wdir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $wdir 'windowsUpdate.json') -Value ('{ "owner": "windowsUpdate", "sinceUtc": "' + $script:Sim.Now.ToString('o') + '", "bootTimeUtc": "boot-0" }')
+    Set-Content -LiteralPath (Join-Path $wdir 'applications.json') -Value ('{ "owner": "applications", "sinceUtc": "' + $script:Sim.Now.ToString('o') + '", "bootTimeUtc": "boot-0" }')
+    $start = $script:Sim.Now
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'installed after the pause'
+    $twos = @($script:Sim.Waits | Where-Object { $_ -eq 2 }).Count
+    Assert-True ($twos -ge 150 -and $twos -le 302) "paused in 2 s steps, at most 5 min per package ($twos)"
+    Assert-True ((Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\logs\engine.log') -Raw) -match 'windowsUpdate is waiting for the install lock; letting it go first') 'logged'
+    # Stale (older than 30 min) or from another boot: no pause.
+    Reset-Sim @((New-SimPackage 'Git.Git'))
+    $c = New-AppTestConfig $script:Sim.Packages
+    $wdir = Join-Path $c.dataRoot 'state\install-lock.waiting'
+    New-Item -ItemType Directory -Path $wdir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $wdir 'windowsUpdate.json') -Value ('{ "owner": "windowsUpdate", "sinceUtc": "' + $script:Sim.Now.AddMinutes(-31).ToString('o') + '", "bootTimeUtc": "boot-0" }')
+    Set-Content -LiteralPath (Join-Path $wdir 'drivers.json') -Value ('{ "owner": "drivers", "sinceUtc": "' + $script:Sim.Now.ToString('o') + '", "bootTimeUtc": "boot-7" }')
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'installed'
+    Assert-Equal @($script:Sim.Waits | Where-Object { $_ -eq 2 }).Count 0 'no pause for stale or other-boot waiters'
+    # While this engine waits for a lock held by another engine, its own waiting file exists; it is removed afterwards.
+    Reset-Sim @((New-SimPackage 'Git.Git'))
+    $c = New-AppTestConfig $script:Sim.Packages
+    $script:SawOwnWaiting = $false
+    $orig = ${function:Wait-WdbLockPoll}
+    $script:OwnWaitingFile = Join-Path $c.dataRoot 'state\install-lock.waiting\applications.json'
+    Set-Item -Path function:script:Wait-WdbLockPoll -Value { $script:Sim.LockPolls++; if (Test-Path -LiteralPath $script:OwnWaitingFile) { $script:SawOwnWaiting = $true } }
+    $held = Enter-WdbInstallLock $c.dataRoot 'WindowsUpdate' 0
+    try { Assert-Equal (Invoke-WdaMain $c) 'WaitingForLock' 'waits for the lock' }
+    finally { Exit-WdbInstallLock $held; Set-Item -Path function:script:Wait-WdbLockPoll -Value $orig }
+    Assert-True $script:SawOwnWaiting 'own waiting file written while waiting'
+    Assert-False (Test-Path -LiteralPath $script:OwnWaitingFile) 'removed afterwards'
 }
 
 $tests['engine 1.9.0: the data folder and task are data too: a share, a relative path or an unusual task name is refused'] = {

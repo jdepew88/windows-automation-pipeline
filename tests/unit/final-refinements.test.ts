@@ -34,20 +34,20 @@ const withApp = (id: string) => (p: Profile) => void p.applications.selection.ad
 describe('schema 15 factory defaults', () => {
   it('new profiles: five pins, printers & peripherals, optional features, drive label, OneNote excluded', () => {
     const p = ownerDefaults();
-    expect(SCHEMA_VERSION).toBe(15);
-    expect(p.schemaVersion).toBe(15);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(15);
+    expect(p.schemaVersion).toBe(SCHEMA_VERSION);
     expect(p.start.pinsMode).toBe('essentials');
     expect(p.system).toMatchObject({
       removePrintToPdf: true,
       removeXpsWriter: true,
       removeOneNotePrinter: true,
       printFeatures: { internetPrinting: 'unchanged', lpdService: 'disable', lprPortMonitor: 'disable', faxAndScan: 'disable' },
-      optionalFeatures: { virtualMachinePlatform: 'enable', windowsSubsystemForLinux: 'enable', remoteDifferentialCompression: 'unchanged', smbDirect: 'unchanged', workFoldersClient: 'unchanged' },
+      optionalFeatures: { virtualMachinePlatform: 'enable', windowsSubsystemForLinux: 'enable', remoteDifferentialCompression: 'unchanged', smbDirect: 'unchanged', workFoldersClient: 'unchanged', netFx3: 'unchanged' },
       systemDriveLabel: 'Windows SSD',
     });
     expect(p.office.excludeOneNote).toBe(true);
     // Kept from schema 14: Windows Update and driver policy, OOBE network page skipped.
-    expect(p.windowsUpdate).toMatchObject({ enabled: true, optionalUpdates: 'install', previewUpdates: true, microsoftUpdate: false, drivers: 'exclude', featureUpdates: 'skip' });
+    expect(p.windowsUpdate).toMatchObject({ enabled: true, optionalUpdates: 'install', previewUpdates: true, microsoftUpdate: false, drivers: 'resolveMissing', featureUpdates: 'skip' });
     expect(p.drivers.enabled).toBe(false);
     expect(p.wifi.mode).toBe('skip');
     expect(p.applications.maxRuntimeHours).toBe(4);
@@ -163,7 +163,8 @@ describe('installation priority and security software last', () => {
     });
     const keys = applicationsConfig(p).packages.map((x) => x.packageIdentifier);
     const at = (id: string) => keys.indexOf(id);
-    expect(at('Google.Chrome')).toBe(0);
+    // Schema 16: runtimes (tier 0, the Visual C++ runtimes of Core Essentials) come first, then Chrome.
+    expect(keys.slice(0, at('Google.Chrome')).every((id) => id.startsWith('Microsoft.VCRedist'))).toBe(true);
     expect(at('Google.Chrome')).toBeLessThan(at('TheDocumentFoundation.LibreOffice'));
     expect(at('TheDocumentFoundation.LibreOffice')).toBeLessThan(at('Microsoft.VisualStudioCode'));
     expect(at('Microsoft.VisualStudioCode')).toBeLessThan(at('Valve.Steam'));

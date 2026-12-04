@@ -48,6 +48,7 @@ import { customShell, type CustomRenderer } from './form';
 import { icon, type IconName } from './icons';
 import { profileLibrary } from './library';
 import { bulkSelectBar } from './bulk-select';
+import { EVERYDAY_ESSENTIAL_IDS, displayRank, guidanceBadges, guidanceNote, peripheralsPanel, securityPanel } from './app-guidance';
 
 /**
  * Application provisioning editor (Phase 4.2): profiles, device answers, one checkbox per catalog
@@ -200,6 +201,8 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
 
   // Schema 14: Install All / Clear All at the very top of the catalog.
   const bulk = bulkSelectBar({ prefix: 'app', mutate, scope: 'the application catalog' });
+  // Schema 16: the security choice near the top (Microsoft Defender recommended; antivirus installs last).
+  const security = securityPanel(mutate);
 
   // Toolbar -------------------------------------------------------------------------------------
   const stats = h('div', { class: 'app-stats', 'data-testid': 'app-stats', 'aria-live': 'polite', 'aria-atomic': 'true' });
@@ -423,7 +426,7 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
       },
     },
     h('option', { value: '' }, `All categories (${CATALOG.length})`),
-    ...(Object.entries(CATALOG_CATEGORIES) as [CatalogCategory, string][]).map(([v, l]) => h('option', { value: v }, `${l} (${CATALOG.filter((e) => e.category === v).length})`)),
+    ...(Object.entries(CATALOG_CATEGORIES) as [CatalogCategory, string][]).sort((a, b) => displayRank(a[0]) - displayRank(b[0])).map(([v, l]) => h('option', { value: v }, `${l} (${CATALOG.filter((e) => e.category === v).length})`)),
   );
   const filterChips = h('div', { class: 'app-filters', 'data-testid': 'app-filter' });
   const viewBox = h('div', { class: 'view-box' });
@@ -500,6 +503,7 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
     status,
     legacyBox,
     toolbar,
+    security.el,
     !show.profiles ? null : h(
       'div',
       { class: 'apps-block', id: 'app-profiles' },
@@ -550,6 +554,7 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
         h('details', { class: 'advanced' }, h('summary', {}, 'Full plan with every command (applications-plan.txt)'), planText),
       ),
     ),
+    peripheralsPanel(),
     !show.troubleshooting ? null : h(
       'details',
       { class: 'advanced troubleshooting' },
@@ -642,9 +647,11 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
           e.accountSignIn ? badge('sign-in after install', '', 'Installation is unattended; the customer signs in later. No account is configured.') : null,
           e.interaction === 'mayPrompt' ? badge('may prompt', 'warn', 'The installer is known to prompt or bundle offers in some versions.') : null,
           e.reboot === 'mayRequire' ? badge('may restart') : null,
+          ...guidanceBadges(e),
           h('span', { class: 'badge muted cat-badge' }, CATALOG_CATEGORIES[e.category]),
         ),
         h('span', { class: 'choice-desc', id: `${id}-d` }, e.description, conflictText ? ` ${conflictText}` : ''),
+        guidanceNote(e),
         e.selectionWarning && planned ? h('span', { class: 'app-warning' }, icon('alert'), e.selectionWarning) : null,
         isManual(e) && e.manual ? h('span', { class: 'choice-desc' }, `Manual follow-up: ${e.manual.instructions}`) : null,
         h(
@@ -750,10 +757,15 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
     }
     const keys = stateKeys(r);
     const entries = searchCatalog(query, category).filter((e) => inFilter(filter, e, keys));
+    // Schema 16: Everyday Essentials first (display only; installation order is priority.ts), then
+    // the categories in the website's display order.
+    const draw = (items: CatalogEntry[]) => (view === 'detailed' ? items.map((e) => appRow(e, sel, r)) : items.map((e) => renderTile(view as Exclude<CatalogView, 'detailed'>, itemModel(e, sel, r), (on) => setApp(e, on))));
+    const essentials = !query && !category ? EVERYDAY_ESSENTIAL_IDS.map((id) => entries.find((e) => e.id === id)).filter((e): e is CatalogEntry => !!e) : [];
+    if (essentials.length) list.append(h('h5', { class: 'app-group', 'data-key': 'group-essentials' }, 'Everyday Essentials', h('span', { class: 'chip-count' }, String(essentials.length))), h('div', { class: `app-items view-${view}`, 'data-key': 'items-essentials' }, draw(essentials)));
     const groups = new Map<CatalogCategory, CatalogEntry[]>();
-    for (const e of entries) groups.set(e.category, [...(groups.get(e.category) ?? []), e]);
-    for (const [cat, items] of [...groups].sort((a, b) => Object.keys(CATALOG_CATEGORIES).indexOf(a[0]) - Object.keys(CATALOG_CATEGORIES).indexOf(b[0]))) {
-      const drawn = view === 'detailed' ? items.map((e) => appRow(e, sel, r)) : items.map((e) => renderTile(view as Exclude<CatalogView, 'detailed'>, itemModel(e, sel, r), (on) => setApp(e, on)));
+    for (const e of entries) if (!essentials.includes(e)) groups.set(e.category, [...(groups.get(e.category) ?? []), e]);
+    for (const [cat, items] of [...groups].sort((a, b) => displayRank(a[0]) - displayRank(b[0]))) {
+      const drawn = draw(items);
       list.append(h('h5', { class: 'app-group', 'data-key': `group-${cat}` }, CATALOG_CATEGORIES[cat], h('span', { class: 'chip-count' }, String(items.length))), h('div', { class: `app-items view-${view}`, 'data-key': `items-${cat}` }, drawn));
     }
     // Packages added by custom ID (not in the catalog).
@@ -848,6 +860,7 @@ export function createApplicationsEditor(def: Parameters<CustomRenderer>[0], sto
 
     renderLegacy(selection);
     bulk.sync(selection, r);
+    security.sync(selection, r);
     patchChildren(builtinGrid, builtinProfiles(selectionRevision(selection)).filter((x) => isSelectableProfile(x.id)).map((p) => profileCard(p, selection, r)));
     patchChildren(customGrid, selection.profiles.length ? selection.profiles.map((p) => profileCard(p, selection, r)) : [h('p', { class: 'empty' }, 'No saved profiles yet. Set up the selection, then "Save as new profile…".')]);
     storageNote.textContent = profileLibrary.available

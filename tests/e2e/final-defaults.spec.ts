@@ -7,7 +7,7 @@ import { expect, test, type Page } from '@playwright/test';
  * Runs on desktop, tablet and phone.
  */
 
-const ELIGIBLE = 264; // 288 catalog entries minus 8 manual, 13 hardware-specific (vendor or manufacturer tools), 3 conflicting antivirus
+const ELIGIBLE = 254; // schema 16: 278 catalog entries minus manual, hardware-specific, conflicting antivirus, held (PowerISO) and bulk-excluded entries
 const wiz = (page: Page) => page.getByTestId('wizard');
 
 async function go(page: Page, id: string) {
