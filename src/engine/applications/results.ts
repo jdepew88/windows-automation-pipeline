@@ -57,6 +57,12 @@ export const OPERATION_OUTCOMES = [
 export const DEADLINE_STATES = ['notStarted', 'downloaded', 'interrupted', 'retry'] as const;
 /** Engine 1.8.0: download-first states of a package (Get-WdaDownload in ApplicationEngine.ps1). */
 export const DOWNLOAD_STATES = ['', 'Downloading', 'Verified', 'Failed', 'NotApplicable', 'Removed'] as const;
+/** Engine 1.11.0: why a package was installed without its verified download (Get-WdaCacheMissReason). */
+export const CACHE_MISS_REASONS = ['downloadFirstOff', 'notEligible', 'notDownloadedYet', 'downloadTimedOut', 'downloadHashMismatch', 'downloadFailed', 'installFromCacheOff', 'forcedOnline', 'removed', 'cacheRecheckFailed', 'stagingFailed', 'versionLeftSource', 'notUsedByWinGet'] as const;
+/** Engine 1.11.0: per-package timing fields besides downloadSeconds/installSeconds (seconds). */
+export const PACKAGE_TIMING_FIELDS = ['resolutionSeconds', 'lockWaitSeconds', 'downloadWaitSeconds', 'stagingSeconds', 'verificationSeconds', 'retryDelaySeconds', 'gapBeforeSeconds', 'hashSeconds'] as const;
+/** Engine 1.11.0: the stage's time per phase (result.json timing.breakdownSeconds). */
+export const TIMING_PHASES = ['wingetInit', 'resolution', 'download', 'hash', 'waitingForDownload', 'staging', 'waitingForLock', 'install', 'verification', 'retryDelay', 'gapBetweenInstalls'] as const;
 /** cache = winget install used the verified download (handed to WinGet's own download folder); online = winget install downloaded it. */
 export const INSTALL_METHODS = ['cache', 'online'] as const;
 /** Engine 1.8.0: runtime phases; only downloading, installing, verifying and retryWait count against the limit. */
@@ -212,6 +218,10 @@ export const TimingSchema = z
     needsPerson: n0,
     notAttempted: n0,
     failed: n0,
+    /** Engine 1.11.0: measured seconds per phase, summed over the packages (contracts 3 timing instrumentation). */
+    breakdownSeconds: z.record(z.enum(TIMING_PHASES), z.number().min(0)).optional(),
+    /** Engine 1.11.0: why packages were installed without their verified download, with counts. */
+    cacheMissReasons: z.record(z.enum([...CACHE_MISS_REASONS, 'unknown']), n0).optional(),
   })
   .strict();
 
@@ -239,8 +249,17 @@ const PackageResult = z
     /** Engine 1.8.0: why winget install did not use the verified download. */
     cacheFallback: z.object({ atUtc: z.string(), message: z.string() }).strict().optional(),
     download: Download.optional(),
-    /** Engine 1.8.0: measured seconds downloading and installing this package. */
-    timing: z.object({ downloadSeconds: z.number().min(0).nullable(), installSeconds: z.number().min(0).nullable() }).strict().optional(),
+    /** Engine 1.8.0: measured seconds downloading and installing this package; engine 1.11.0 adds the other phases. */
+    timing: z
+      .object({
+        downloadSeconds: z.number().min(0).nullable(),
+        installSeconds: z.number().min(0).nullable(),
+        ...Object.fromEntries(PACKAGE_TIMING_FIELDS.map((k) => [k, z.number().min(0).optional()])),
+      })
+      .strict()
+      .optional(),
+    /** Engine 1.11.0: why winget install downloaded the installer itself (installMethod online). */
+    cacheMissReason: z.enum(CACHE_MISS_REASONS).optional(),
   })
   .strict();
 
@@ -465,7 +484,13 @@ export const RESULTS_JSON_SCHEMA = {
           },
           installMethod: { enum: [...INSTALL_METHODS], description: 'Engine 1.8.0: cache = winget install used the verified download; online = winget install downloaded the installer itself.' },
           deadlineState: { enum: [...DEADLINE_STATES], description: 'Engine 1.8.0: what the runtime limit found a NotAttempted package doing.' },
-          timing: { type: 'object', additionalProperties: false, required: ['downloadSeconds', 'installSeconds'], properties: { downloadSeconds: { type: ['number', 'null'], minimum: 0 }, installSeconds: { type: ['number', 'null'], minimum: 0 } } },
+          timing: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['downloadSeconds', 'installSeconds'],
+            properties: { downloadSeconds: { type: ['number', 'null'], minimum: 0 }, installSeconds: { type: ['number', 'null'], minimum: 0 }, ...Object.fromEntries(PACKAGE_TIMING_FIELDS.map((k) => [k, { type: 'number', minimum: 0 }])) },
+          },
+          cacheMissReason: { enum: [...CACHE_MISS_REASONS], description: 'Engine 1.11.0: why winget install downloaded the installer itself.' },
           cacheFallback: { type: 'object', additionalProperties: false, required: ['atUtc', 'message'], properties: { atUtc: str, message: str } },
           download: {
             type: 'object',

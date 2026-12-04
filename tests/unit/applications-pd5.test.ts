@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { catalogRemovals, installable, resolveSelection } from '../../src/engine/applications/selection';
 import { CATALOG, CATALOG_EXCLUDED, catalogEntryById, catalogRef, unavailableUnattended } from '../../src/engine/applications/catalog';
 import { ESSENTIAL_ORDER, TIER_LABELS, installTier, installsLast } from '../../src/engine/applications/priority';
@@ -27,7 +27,7 @@ describe('.NET Framework 3.5 is a Windows feature now', () => {
 });
 
 /**
- * Post-deployment 5 (schema 16, contracts Â§6): owner removals with an import notice and no
+ * Post-deployment 5 (schema 16, contracts §6): owner removals with an import notice and no
  * substitution, PowerISO held back (hash mismatch), SUPERAntiSpyware out of Install All, and the
  * installation tiers (Everyday Essentials first, heavy software late, security software last).
  */
@@ -150,7 +150,22 @@ describe('availability and Install All', () => {
   });
 });
 
-describe('installation tiers (contracts Â§6)', () => {
+describe('engine 1.11.0 configuration', () => {
+  it('carries the ready marker, the restart owner and request folder, and each package tier and icon id', () => {
+    const p = profile((x) => (x.applications.selection = add('steam', 'chrome', 'vcredist-x64')));
+    const c = applicationsConfig(p);
+    expect(c.engineVersion).toBe('1.11.0');
+    expect(c.coordination.windowsUpdate.readyMarker).toBe('C:\\ProgramData\\WindowsDeploymentBuilder\\state\\windows-update.ready.json');
+    expect([c.restartOwner, c.restartRequestsDir]).toEqual(['orchestrator', 'C:\\ProgramData\\WindowsDeploymentBuilder\\state\\restart-requests']);
+    expect(c.packages.map((x) => [x.iconId, x.tier])).toEqual([['vcredist-x64', 0], ['chrome', 1], ['steam', 5]]);
+    const sec = applicationsConfig(profile((x) => (x.applications.selection = add('avira'))), undefined, 'security');
+    expect(sec.packages.map((x) => x.tier)).toEqual(['security']);
+    expect(sec.restartRequestsDir).toBe(c.restartRequestsDir); // the security run requests restarts in the same folder
+    expect(planPreview(p)).toMatch(/tier 1: Everyday Essentials/);
+  });
+});
+
+describe('installation tiers (contracts §6)', () => {
   it('every entry has a tier 0-6 or the security stage; the categories map as specified', () => {
     for (const e of CATALOG) expect([0, 1, 2, 3, 4, 5, 6, 'security'], e.id).toContain(installTier(e));
     const t = (id: string) => installTier(catalogEntryById(id));

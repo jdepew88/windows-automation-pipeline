@@ -4239,7 +4239,7 @@
       "packageIdentifier": "Canonical.Ubuntu.2404",
       "source": "winget",
       "category": "virtualization",
-      "description": "Ubuntu 24.04 for the Windows Subsystem for Linux. The Linux user is created at first start.",
+      "description": "Ubuntu 24.04 for the Windows Subsystem for Linux. Installed silently; the deployment never starts it. The first start (by you) asks for a new Linux user name and password: that is setup, not an installation failure.",
       "website": "https://ubuntu.com/desktop/wsl",
       "architectures": [
         "x64",
@@ -4251,7 +4251,7 @@
       "requires": [
         "winget:microsoft.wsl"
       ],
-      "interaction": "mayPrompt",
+      "interaction": "silent",
       "accountSignIn": false,
       "reboot": "unknown",
       "publisher": "Canonical Group Limited",
