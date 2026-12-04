@@ -4,6 +4,7 @@ import { ESSENTIAL_ORDER } from '../applications/priority';
 import { DATA_ROOT } from '../windows-update';
 import organizerScript from './scripts/Organize-StartMenu.ps1?raw';
 import rulesJson from './rules/start-menu-rules.json?raw';
+import launcherCmd from './scripts/Start-Menu-Organizer.cmd?raw';
 
 /**
  * Start Menu Organizer 1.0 (schema 17): the configuration the standalone organizer reads
@@ -16,6 +17,7 @@ export const ORGANIZER_VERSION = '1.0.0';
 export const ORGANIZER_SCRIPT = 'Organize-StartMenu.ps1';
 export const ORGANIZER_RULES = 'start-menu-rules.json';
 export const ORGANIZER_CONFIG = 'start-menu-config.json';
+export const ORGANIZER_LAUNCHER = 'Start-Menu-Organizer.cmd';
 /** Package folder (below WindowsDeployment\scripts) and data folders on the installed computer. */
 export const ORGANIZER_PACKAGE_DIR = 'start-menu';
 export const ORGANIZER_BACKUP_ROOT = `${DATA_ROOT}\\StartMenu\\Backups`;
@@ -142,6 +144,7 @@ export function organizerAssets(p: Profile): OrganizerAsset[] {
     { name: ORGANIZER_SCRIPT, content: organizerScript },
     { name: ORGANIZER_RULES, content: rulesJson },
     { name: ORGANIZER_CONFIG, content: JSON.stringify(organizerConfig(p), null, 2) + '\n' },
+    { name: ORGANIZER_LAUNCHER, content: launcherCmd },
   ];
 }
 
