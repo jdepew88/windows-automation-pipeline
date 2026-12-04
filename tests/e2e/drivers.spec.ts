@@ -143,8 +143,8 @@ test('Quick Deployment states what happens to drivers without implying the websi
   for (let i = 0; i < 3; i++) await wiz.locator('[data-wiz="top-next"]').click();
   await expect(wiz).toHaveAttribute('data-step', 'review');
   const r = wiz.getByTestId('final-review').getByTestId('review-drivers');
-  // Schema 14: Windows handles drivers by default; the health report lists any device still missing one.
-  await expect(r).toContainText('WDB driver engine off: Windows installs drivers itself (Plug and Play and its normal Windows Update servicing)');
+  // Schema 16: missing drivers come from Windows Update by default (the WDB driver engine stays off); the health report lists any device still missing one.
+  await expect(r).toContainText('Missing and generic drivers are resolved through Windows Update early in the deployment');
   await expect(r).toContainText('the health report lists any device still missing a driver');
 });
 

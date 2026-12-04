@@ -209,7 +209,8 @@ test('no horizontal page scroll on any section', async ({ page }) => {
 test('Windows Update automation: on by default, assets downloadable, policy conflicts shown', async ({ page }) => {
   await setName(page, 'Alex');
   await expect(checkbox(page, 'windowsUpdate.enabled')).toBeChecked();
-  await expect(radio(page, 'windowsUpdate.drivers', 'exclude')).toBeChecked();
+  // Schema 16: missing and necessary drivers are resolved through Windows Update by default.
+  await expect(radio(page, 'windowsUpdate.drivers', 'resolveMissing')).toBeChecked();
   await expect(radio(page, 'windowsUpdate.featureUpdates', 'skip')).toBeChecked();
   await expect(preview(page)).toContainText('WindowsUpdate\\Install-UpdateEngine.ps1');
 
@@ -221,7 +222,7 @@ test('Windows Update automation: on by default, assets downloadable, policy conf
   const [dl] = await Promise.all([page.waitForEvent('download'), assets.locator('[data-asset="config.json"] [data-action="download-asset"]').click()]);
   expect(dl.suggestedFilename()).toBe('config.json');
   const config = JSON.parse(await readFile((await dl.path())!, 'utf8'));
-  expect(config).toMatchObject({ drivers: 'exclude', featureUpdates: 'skip', maxReboots: 10, previewUpdates: true, settingsRefresh: true });
+  expect(config).toMatchObject({ drivers: 'resolveMissing', lifecycle: 'untilFinalization', recheckIntervalHours: 3, restartOwner: 'orchestrator', featureUpdates: 'skip', maxReboots: 10, previewUpdates: true, settingsRefresh: true });
 
   await page.getByRole('button', { name: 'Advanced', exact: true }).click();
   await go(page, 'windowsUpdate');
@@ -233,7 +234,7 @@ test('Windows Update automation: on by default, assets downloadable, policy conf
   await page.locator('input[name="windowsUpdate.excludedKbs"]').fill('KB5034441');
   await go(page, 'review');
   const [dl2] = await Promise.all([page.waitForEvent('download'), assets.locator('[data-asset="config.json"] [data-action="download-asset"]').click()]);
-  expect(JSON.parse(await readFile((await dl2.path())!, 'utf8'))).toMatchObject({ maxReboots: 3, excludedKbs: ['KB5034441'], previewUpdates: false, optionalUpdates: 'install', drivers: 'exclude' });
+  expect(JSON.parse(await readFile((await dl2.path())!, 'utf8'))).toMatchObject({ maxReboots: 3, excludedKbs: ['KB5034441'], previewUpdates: false, optionalUpdates: 'install', drivers: 'resolveMissing' });
 
   // The conflict with a policy that withholds drivers (an older profile's or an organization's choice).
   await go(page, 'updates');
@@ -730,7 +731,7 @@ test('Phase 5: Reliability & recovery settings have safe defaults and shape the 
   expect(files.has(tool)).toBe(true);
   expect(files.get('autounattend.xml')).toContain('C:\\Windows\\Setup\\Scripts\\Deployment\\scripts\\recovery\\DeploymentRecovery.ps1');
   let cfg = JSON.parse(files.get('WindowsDeployment/scripts/applications/applications-config.json')!);
-  expect(cfg).toMatchObject({ engineVersion: '1.10.0', maxAttemptsPerPackage: 3, retry: { automatic: true, continueAfterFailure: true, baseDelaySeconds: 60, maxDelaySeconds: 900 } });
+  expect(cfg).toMatchObject({ engineVersion: '1.11.0', maxAttemptsPerPackage: 3, retry: { automatic: true, continueAfterFailure: true, baseDelaySeconds: 60, maxDelaySeconds: 900 } });
   let manifest = JSON.parse(files.get('WindowsDeployment/deployment-manifest.json')!);
   expect(manifest.recovery).toMatchObject({ tool: 'scripts/recovery/DeploymentRecovery.ps1', automaticRetry: true, maxAttemptsPerPackage: 3 });
   expect(files.get('WindowsDeployment/README.txt')).toContain('Manual recovery');

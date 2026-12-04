@@ -46,8 +46,8 @@ test('Advanced: Review Install lists each application once with its exact WinGet
   const eng = page.getByTestId('engine-release');
   await expect(page.getByTestId('engine-key-fingerprint')).toHaveText('SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs');
   await expect(eng.getByRole('link', { name: /^commit [0-9a-f]{12}$/ })).toHaveAttribute('href', /\/tree\/[0-9a-f]{40}\/src\/engine\/applications\/scripts$/);
-  await expect(eng.getByRole('link', { name: 'app-engine-1.10.0' })).toHaveAttribute('href', 'https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.10.0');
-  await expect(eng.getByRole('link', { name: 'public key at the release tag' })).toHaveAttribute('href', /\/blob\/app-engine-1\.10\.0\/release-signing\/allowed_signers$/);
+  await expect(eng.getByRole('link', { name: 'app-engine-1.11.0' })).toHaveAttribute('href', 'https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.11.0');
+  await expect(eng.getByRole('link', { name: 'public key at the release tag' })).toHaveAttribute('href', /\/blob\/app-engine-1\.11\.0\/release-signing\/allowed_signers$/);
   for (const a of await eng.locator('a').all()) expect(await a.getAttribute('href')).not.toMatch(/\/(main|master)\//);
   // No horizontal scrolling with an application expanded.
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
