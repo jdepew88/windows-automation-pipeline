@@ -5,9 +5,9 @@
   "version": "1.11.0",
   "releaseTag": "app-engine-1.11.0",
   "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-  "sourceCommit": "3425e5c4559230ff3eca030872cf87a70aa0bad7",
+  "sourceCommit": "bf702c397ee24dffc50738f5a5bf6d674b7d7d93",
   "configSchemaVersion": 1,
-  "createdUtc": "2026-12-04T05:10:04Z",
+  "createdUtc": "2026-12-04T05:38:34Z",
   "signer": {
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
@@ -17,9 +17,9 @@
     {
       "name": "ApplicationEngine.ps1",
       "packagePath": "scripts/applications/ApplicationEngine.ps1",
-      "size": 343060,
-      "sha256": "3B2BC4A9C654102F5176601DCB35510A77858F9F153458DC45BFF7B166C986C5",
-      "textSha256": "C5723C6BB81C322173899FABA68DC4C8E26645F6D6CB48E57AC905219974C648",
+      "size": 343676,
+      "sha256": "7BCC5D946886933566BAF0298744AB3616979918386438D9C5175AE2FCAE3F40",
+      "textSha256": "861E0FFABDA6B33EFEF58894076FB134D3E59FC1E151EAB2D4D1960EAEF3B817",
       "required": true
     },
     {
