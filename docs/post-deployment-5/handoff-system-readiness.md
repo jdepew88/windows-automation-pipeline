@@ -275,9 +275,30 @@ test expects that one from `ProvisioningSim.ps1`.
 7. Add `tests/powershell/HealthReadiness.Tests.ps1 -Fixture <dir>` to `npm run test:ps`. It uses the
    main fixture and `<fixture>\security`.
 
-## Tests run (foreground, one suite at a time, against a fixture generated from this branch)
+## Tests run
 
-See the end of this file (filled in after the final runs).
+Each PowerShell suite ran on its own, one at a time, against a fixture generated from this branch's
+final scripts (`vite-node tests/powershell/make-deployment-fixture.ts <dir>`).
+
+| Suite | Result |
+| --- | --- |
+| `tests/powershell/HealthReadiness.Tests.ps1` (new) | 13 passed, 0 failed |
+| `tests/powershell/Display.Tests.ps1` | 21 passed, 0 failed |
+| `tests/powershell/Health.Tests.ps1 -Out <dir>` | 55 passed, 0 failed |
+| `tests/powershell/Deployment.Tests.ps1` | 82 passed, 0 failed |
+| `tests/powershell/Refinements.Tests.ps1` (lead's suite; touches the security finalization) | 16 passed, 0 failed |
+| `npx vitest run tests/unit/health.test.ts --maxWorkers=1` | 28 passed |
+
+**Health report schema.** The six `-Out` reports (A, B, E, F, K, W) were validated against
+`HealthReportSchema`, including the new `systemReadiness` section. All passed.
+
+**Baseline before the changes.** `Display.Tests` failed 10 of 19, because the schema-16 owner
+default is a fixed 125%. These are fixed.
+
+**Not run:**
+- the other PowerShell suites (Monitor, Experience, Power, Drivers, Office);
+- the full vitest suite;
+- `generate.test.ts`, whose snapshots will need `-u`.
 
 ## Limitations
 
