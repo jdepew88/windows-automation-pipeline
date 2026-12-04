@@ -601,7 +601,9 @@ Test-HealthScenario 'faults: lost network while applications wait -> Incomplete;
     Initialize-Embedded | Out-Null
     Set-EngineResult 'windowsUpdate' 'Succeeded' @{ installed = @(); failed = @(); skipped = @() }
     Set-DriverStage
-    $script:AppSim.Behaviour['Google.Chrome'] = 'net-drop'
+    # The network drops at the first package of the queue (schema 16: runtimes install first, tier 0), so
+    # nothing is installed before the restart of the simulation below (Reset-AppSim forgets installations).
+    $script:AppSim.Behaviour['Microsoft.VCRedist.2015+.x64'] = 'net-drop'
     Invoke-WdaMain (Get-SimAppConfig) | Out-Null
     $script:M.internet = $false
     $r = (Invoke-Verify).Report
