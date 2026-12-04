@@ -274,7 +274,7 @@ Test-Scenario 'schema 18 startup re-check at the end: an app that turned itself 
     Assert-True ($script:StartupCalls[1] -like '*|-Preview *') 'the re-check is a preview'
     $r = Read-WddJson $script:Paths.ReportJson
     Assert-Equal "$($r.startupRecheck.status) $(@($r.startupRecheck.reEnabled) -join ',')" 'reEnabled Discord' 'named'
-    Assert-True (@($r.remainingTasks) -match 'Startup: 1 ordinary application\(s\) start with Windows again since the cleanup: Discord') 'follow-up'
+    Assert-True (@($r.remainingTasks) -match 'Startup: 1 ordinary application\(s\) start with Windows at the end of the deployment \(enabled again since the cleanup: Discord\)') 'follow-up'
 }
 
 Test-Scenario 'schema 18 startup cleanup: a refusal is reported, nothing claimed; off = not run' {
