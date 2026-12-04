@@ -249,7 +249,7 @@ Test-Scenario 'schema 18 startup cleanup: automatic, after the Start Menu Organi
     Set-EngineResult 'applications' 'Succeeded'
     $out = Invoke-WddMonitor $script:Paths
     Assert-True ("$out" -like 'Completed:*') "completed ($out)"
-    Assert-Equal $script:StartupCalls.Count 1 'run once'
+    Assert-Equal @($script:StartupCalls | Where-Object { $_ -like '*|-Apply *' }).Count 1 'applied once (plus the read-only re-check at the end)'
     $call = $script:StartupCalls[0]
     Assert-True ($call -like '*scripts\startup\Invoke-StartupCleanup.ps1|-Apply *') "apply, no preview ($call)"
     Assert-True ($call -like "*-TargetUser $($script:SimUserSid) *") 'the deployment user'
@@ -262,6 +262,19 @@ Test-Scenario 'schema 18 startup cleanup: automatic, after the Start Menu Organi
     Assert-True ($h.summary -match '^14 startup entr\(ies\) found: 11 disabled, 1 already disabled, 2 essential kept') "summary ($($h.summary))"
     Assert-True ($h.message -match 'Settings > Apps > Startup') 'how to re-enable'
     Assert-True $script:Shortcuts.ContainsKey('WDB Startup Apps Cleanup') 'maintenance tool on the desktop'
+}
+
+Test-Scenario 'schema 18 startup re-check at the end: an app that turned itself back on is named in the final report (never changed silently)' {
+    Initialize-Embedded | Out-Null
+    $script:SimStartupReEnabled = @('Discord')
+    Set-EngineResult 'windowsUpdate' 'Succeeded'
+    Set-EngineResult 'applications' 'Succeeded'
+    Assert-True ("$(Invoke-WddMonitor $script:Paths)" -like 'Completed:*') 'completed'
+    Assert-Equal $script:StartupCalls.Count 2 'apply once, then one read-only preview'
+    Assert-True ($script:StartupCalls[1] -like '*|-Preview *') 'the re-check is a preview'
+    $r = Read-WddJson $script:Paths.ReportJson
+    Assert-Equal "$($r.startupRecheck.status) $(@($r.startupRecheck.reEnabled) -join ',')" 'reEnabled Discord' 'named'
+    Assert-True (@($r.remainingTasks) -match 'Startup: 1 ordinary application\(s\) start with Windows again since the cleanup: Discord') 'follow-up'
 }
 
 Test-Scenario 'schema 18 startup cleanup: a refusal is reported, nothing claimed; off = not run' {

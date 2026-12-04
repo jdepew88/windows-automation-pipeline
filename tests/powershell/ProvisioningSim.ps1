@@ -71,6 +71,7 @@ function Reset-Sim {
     # Schema 18: the startup cleanup process (never run for real in these suites).
     $script:StartupCalls = New-Object System.Collections.Generic.List[string]
     $script:SimStartupExit = 0
+    $script:SimStartupReEnabled = @()
 }
 
 <# Schema 18: replaces the startup cleanup process; writes the report the real engine writes and returns its exit code. #>
@@ -81,7 +82,8 @@ function Invoke-WddStartupProcess {
     $dir = $Arguments[$i + 1]
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Write-WddJson (Join-Path $dir 'startup-cleanup.json') ([ordered]@{ version = '1.0.0'; status = 'completed'; exitCode = $script:SimStartupExit
-        counts = [ordered]@{ discovered = 14; disabled = 11; alreadyDisabled = 1; preserved = 2; reportOnly = 0; failed = 0; skipped = 0 }
+        counts = [ordered]@{ discovered = 14; disabled = $(if ($Arguments -contains '-Preview') { 0 } else { 11 }); alreadyDisabled = 1; preserved = 2; reportOnly = 0; failed = 0; skipped = 0; wouldDisable = $(if ($Arguments -contains '-Preview') { @($script:SimStartupReEnabled).Count } else { 0 }) }
+        entries = @(if ($Arguments -contains '-Preview') { foreach ($n in @($script:SimStartupReEnabled)) { [ordered]@{ source = 'Run'; scope = 'user'; name = $n; classification = 'ordinary'; action = 'disable' } } })
         backup = [ordered]@{ id = '20261020-080100'; path = 'C:\ProgramData\WindowsDeploymentBuilder\Startup\Backups\20261020-080100' } })
     return $script:SimStartupExit
 }

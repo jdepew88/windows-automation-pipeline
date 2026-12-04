@@ -751,6 +751,32 @@ function Invoke-WddStartupProcess {
 }
 
 <#
+    Schema 18: the startup re-check at the very end (after any restart and the security software): a
+    read-only preview run of the same engine. Ordinary applications that turned their startup entry back
+    on since the cleanup are listed (never changed silently here); the maintenance tool or Settings ›
+    Apps › Startup turns them off again. Returns $null when the cleanup did not run.
+#>
+function Invoke-WddStartupRecheck {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State)
+    $hook = @(@($State['preSecurityHooks']) | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['id'] -eq 'startupCleanup' }) | Select-Object -First 1
+    if (-not $hook -or [string] $hook['status'] -notin 'completed', 'completedWithWarnings') { return $null }
+    $dir = Join-Path $Paths.Package 'scripts\startup'
+    $reportDir = Join-Path $Paths.Root 'reports\startup\final-check'
+    $sid = Get-WddInventorySid $State
+    $out = [ordered]@{ status = 'notChecked'; reEnabled = @(); message = '' }
+    if (-not $sid) { $out.message = 'The deployment user could not be determined; startup entries were not checked again.'; return $out }
+    $checkArgs = @('-Preview', '-ConfigPath', (Join-Path $dir 'startup-config.json'), '-RulesPath', (Join-Path $dir 'startup-rules.json'), '-TargetUser', $sid, '-ReportPath', $reportDir, '-BackupRoot', (Join-Path $Paths.Root 'Startup\Backups'))
+    try { [void] (Invoke-WddStartupProcess (Join-Path $dir 'Invoke-StartupCleanup.ps1') $checkArgs 5) } catch { $out.message = "Startup entries could not be checked again: $($_.Exception.Message)"; return $out }
+    $r = Read-WddJson (Join-Path $reportDir 'startup-cleanup.json')
+    if ($r -isnot [System.Collections.IDictionary]) { $out.message = 'Startup entries could not be checked again (no report).'; return $out }
+    $names = @(@($r['entries']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['classification'] -eq 'ordinary' -and [string] $_['action'] -eq 'disable' } | ForEach-Object { [string] $_['name'] } | Select-Object -Unique)
+    $out.reEnabled = @($names)
+    if ($names.Count) { $out.status = 'reEnabled'; $out.message = "$($names.Count) ordinary application(s) start with Windows again since the cleanup: $($names -join ', '). Turn them off with the WDB Startup Apps Cleanup tool (option 2) or in Settings > Apps > Startup." }
+    else { $out.status = 'clean'; $out.message = 'Checked again at the end of the deployment: no ordinary application starts with Windows.' }
+    return $out
+}
+
+<#
     Schema 18: Startup Application Cleanup 1.0 (Invoke-StartupCleanup.ps1). Runs once, automatically, after
     the Start Menu Organizer and before the primary report and the security software, for the deployment
     user (by SID) and all users. Ordinary applications' startup entries are disabled the way Task Manager
@@ -1599,8 +1625,15 @@ function Complete-WddDeployment {
         $pv = Get-WddPowerView $Paths
         if ($pv) { $Snapshot.power = $pv }
     }
+    # Schema 18: startup entries checked again after the last restart and the security software (read-only).
+    $startupRecheck = $null
+    try { $startupRecheck = Invoke-WddStartupRecheck $Manifest $Paths $State } catch { Write-WddLog "Startup re-check: $($_.Exception.Message)" 'WARN' }
     $report = New-WddReport $Manifest $Paths $State $Snapshot $overall $reason
     $report.reportKind = 'final'
+    if ($startupRecheck) {
+        $report.startupRecheck = $startupRecheck
+        if ($startupRecheck.status -eq 'reEnabled') { $report.remainingTasks = @(@($report.remainingTasks) + "Startup: $($startupRecheck.message)") }
+    }
     if ($readiness) { $report.deviceReadiness = $readiness }
     if ($secResult) {
         $report.securityResult = $secResult
