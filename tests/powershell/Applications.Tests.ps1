@@ -3046,6 +3046,103 @@ $tests['engine 1.11.0: timing separates WinGet initialization, resolution, downl
     Assert-False ((Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\logs\engine.log') -Raw) -match 'Win32_Product') 'no Win32_Product'
 }
 
+function Set-SimDeclined { param([string] $StateDir, [string] $Boot) New-Item -ItemType Directory -Path $StateDir -Force | Out-Null; Set-Content -LiteralPath (Join-Path $StateDir 'restart-declined.json') -Value ('{ "declinedUtc": "2026-10-19T15:00:00Z", "bootTimeUtc": "' + $Boot + '", "reason": "the coordinated restart limit (3) was reached" }') }
+
+$tests['engine 1.11.0: boot times are compared as dates with 240 s tolerance (text otherwise; unknown never matches)'] = {
+    Assert-True (Test-WdaSameBoot '2026-12-04T01:00:00Z' '2026-12-04T01:03:59Z') 'within 240 s'
+    Assert-False (Test-WdaSameBoot '2026-12-04T01:00:00Z' '2026-12-04T01:05:00Z') 'five minutes apart: another boot'
+    Assert-True (Test-WdaSameBoot '2026-12-04T01:00:00Z' '2026-12-04T01:00:01.5000000Z') 'different formats of the same instant'
+    Assert-False (Test-WdaSameBoot 'unknown' 'unknown') 'unknown is never the same boot'
+    Assert-False (Test-WdaSameBoot '' '2026-12-04T01:00:00Z') 'empty'
+    Assert-True (Test-WdaSameBoot 'boot-1' 'boot-1') 'text equality otherwise'
+}
+
+$tests['engine 1.11.0: the orchestrator declines further restarts: the request is withdrawn, the run continues, the packages become restart follow-ups'] = {
+    Reset-Sim @((New-SimPackage 'Vendor.NeedsReboot' 'reboot-now'), (New-SimPackage 'Vendor.Finish' 'reboot-finish'), (New-SimPackage 'Git.Git'))
+    $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ restartOwner = 'orchestrator' }
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForRestart' 'requested'
+    $req = Join-Path $c.dataRoot 'state\restart-requests\applications.json'
+    Assert-True (Test-Path -LiteralPath $req) 'request written'
+    # A refusal from an earlier boot does not apply.
+    Set-SimDeclined (Join-Path $c.dataRoot 'state') 'boot-9'
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForRestart' 'an old refusal is ignored'
+    Set-SimDeclined (Join-Path $c.dataRoot 'state') 'boot-0'
+    $o = Invoke-WdaMain $c
+    Assert-Equal $o 'Finished:CompletedWithFollowUp' 'continues without the restart'
+    Assert-False (Test-Path -LiteralPath $req) 'own request withdrawn'
+    Assert-False $script:Sim.RebootRequested 'never restarts itself'
+    $r = Get-Result $c
+    $n = Get-Pkg $r 'Vendor.NeedsReboot'
+    Assert-Equal $n.status 'RequiresRestart' 'needs-restart-first package is a restart follow-up'
+    Assert-True ($n.message -match 'Not installed: it needs a restart first, which the deployment declined') "message: $($n.message)"
+    Assert-Equal (Get-Pkg $r 'Git.Git').status 'Succeeded' 'the other packages were installed'
+    Assert-False (Test-Path -LiteralPath (Join-Path $c.dataRoot 'state\restart-requests\applications.json')) 'no new request after the refusal'
+}
+
+$tests['engine 1.11.0: the security run reads the refusal from the main state folder and requests in the main request folder'] = {
+    Reset-Sim @((New-SimPackage 'Vendor.Av' 'reboot-now'))
+    $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ restartOwner = 'orchestrator'; taskName = 'SecuritySoftware' }
+    $main = $c.dataRoot
+    $c.dataRoot = Join-Path $main 'Security'
+    $c.restartRequestsDir = Join-Path $main 'state\restart-requests'
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForRestart' 'requested'
+    Assert-True (Test-Path -LiteralPath (Join-Path $main 'state\restart-requests\securitySoftware.json')) 'request in the main folder, owner securitySoftware'
+    Set-SimDeclined (Join-Path $main 'state') 'boot-0'
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:CompletedWithFollowUp' 'continues after the refusal'
+    Assert-Equal (Get-Pkg (Get-Result $c) 'Vendor.Av').status 'RequiresRestart' 'a restart follow-up'
+}
+
+$tests['engine 1.11.0: Request-WdaReboot saves the state first; a request that cannot be written is not counted'] = {
+    Reset-Sim @((New-SimPackage 'Vendor.NeedsReboot' 'reboot-now'))
+    $c = New-AppTestConfig $script:Sim.Packages -Overrides @{ restartOwner = 'orchestrator' }
+    # The request folder cannot be created: a file has its name.
+    New-Item -ItemType Directory -Path (Join-Path $c.dataRoot 'state') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $c.dataRoot 'state\restart-requests') -Value 'x'
+    Assert-Equal (Invoke-WdaMain $c) 'RebootDeferred' 'deferred, never a self-restart'
+    Assert-False $script:Sim.RebootRequested 'no restart'
+    $st = Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\state.json') -Raw | ConvertFrom-Json
+    Assert-Equal $st.reboots 0 'not counted'
+    Remove-Item -LiteralPath (Join-Path $c.dataRoot 'state\restart-requests') -Force
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForRestart' 'the next start requests it'
+    $st = Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\state.json') -Raw | ConvertFrom-Json
+    Assert-Equal $st.reboots 1 'counted once, saved with the request'
+}
+
+$tests['engine 1.11.0: install-lock fairness: a waiting Windows Update goes first (bounded); stale or own waiting files are ignored; own wait is announced'] = {
+    Reset-Sim @((New-SimPackage 'Git.Git'), (New-SimPackage '7zip.7zip'))
+    $c = New-AppTestConfig $script:Sim.Packages
+    $wdir = Join-Path $c.dataRoot 'state\install-lock.waiting'
+    New-Item -ItemType Directory -Path $wdir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $wdir 'windowsUpdate.json') -Value ('{ "owner": "windowsUpdate", "sinceUtc": "' + $script:Sim.Now.ToString('o') + '", "bootTimeUtc": "boot-0" }')
+    Set-Content -LiteralPath (Join-Path $wdir 'applications.json') -Value ('{ "owner": "applications", "sinceUtc": "' + $script:Sim.Now.ToString('o') + '", "bootTimeUtc": "boot-0" }')
+    $start = $script:Sim.Now
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'installed after the pause'
+    $twos = @($script:Sim.Waits | Where-Object { $_ -eq 2 }).Count
+    Assert-True ($twos -ge 150 -and $twos -le 302) "paused in 2 s steps, at most 5 min per package ($twos)"
+    Assert-True ((Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\logs\engine.log') -Raw) -match 'windowsUpdate is waiting for the install lock; letting it go first') 'logged'
+    # Stale (older than 30 min) or from another boot: no pause.
+    Reset-Sim @((New-SimPackage 'Git.Git'))
+    $c = New-AppTestConfig $script:Sim.Packages
+    $wdir = Join-Path $c.dataRoot 'state\install-lock.waiting'
+    New-Item -ItemType Directory -Path $wdir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $wdir 'windowsUpdate.json') -Value ('{ "owner": "windowsUpdate", "sinceUtc": "' + $script:Sim.Now.AddMinutes(-31).ToString('o') + '", "bootTimeUtc": "boot-0" }')
+    Set-Content -LiteralPath (Join-Path $wdir 'drivers.json') -Value ('{ "owner": "drivers", "sinceUtc": "' + $script:Sim.Now.ToString('o') + '", "bootTimeUtc": "boot-7" }')
+    Assert-Equal (Invoke-WdaMain $c) 'Finished:Succeeded' 'installed'
+    Assert-Equal @($script:Sim.Waits | Where-Object { $_ -eq 2 }).Count 0 'no pause for stale or other-boot waiters'
+    # While this engine waits for a lock held by another engine, its own waiting file exists; it is removed afterwards.
+    Reset-Sim @((New-SimPackage 'Git.Git'))
+    $c = New-AppTestConfig $script:Sim.Packages
+    $script:SawOwnWaiting = $false
+    $orig = ${function:Wait-WdbLockPoll}
+    $script:OwnWaitingFile = Join-Path $c.dataRoot 'state\install-lock.waiting\applications.json'
+    Set-Item -Path function:script:Wait-WdbLockPoll -Value { $script:Sim.LockPolls++; if (Test-Path -LiteralPath $script:OwnWaitingFile) { $script:SawOwnWaiting = $true } }
+    $held = Enter-WdbInstallLock $c.dataRoot 'WindowsUpdate' 0
+    try { Assert-Equal (Invoke-WdaMain $c) 'WaitingForLock' 'waits for the lock' }
+    finally { Exit-WdbInstallLock $held; Set-Item -Path function:script:Wait-WdbLockPoll -Value $orig }
+    Assert-True $script:SawOwnWaiting 'own waiting file written while waiting'
+    Assert-False (Test-Path -LiteralPath $script:OwnWaitingFile) 'removed afterwards'
+}
+
 $tests['engine 1.9.0: the data folder and task are data too: a share, a relative path or an unusual task name is refused'] = {
     Reset-Sim @()
     $c = New-AppTestConfig @()
