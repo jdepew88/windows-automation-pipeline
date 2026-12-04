@@ -64,6 +64,29 @@ function Reset-Sim {
     Reset-PowerSim
     Reset-DisplaySim
     Reset-ExperienceSim
+    # Schema 17: the Start Menu Organizer process (never run for real in these suites).
+    $script:OrganizerCalls = New-Object System.Collections.Generic.List[string]
+    $script:SimOrganizerExit = 0
+    $script:SimOrganizerThrows = $false
+}
+
+<# Schema 17: replaces the organizer process; writes the report the real organizer writes and returns its exit code. #>
+function Invoke-WddOrganizerProcess {
+    param([string] $Script, [string[]] $Arguments)
+    $script:OrganizerCalls.Add("$Script|$($Arguments -join ' ')")
+    if ($script:SimOrganizerThrows) { throw 'simulated: the process could not be started' }
+    $i = [array]::IndexOf($Arguments, '-ReportPath')
+    $dir = $Arguments[$i + 1]
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $actions = @(
+        [ordered]@{ path = 'Programs\7-Zip\Uninstall.lnk'; scope = 'machine'; kind = 'uninstaller'; action = 'remove'; result = 'done' },
+        [ordered]@{ path = 'Programs\7-Zip\7-Zip File Manager.lnk'; scope = 'machine'; kind = 'application'; action = 'move'; destination = 'Programs\7-Zip.lnk'; result = 'done' }
+    )
+    $counts = [ordered]@{ inspected = 42; uninstallers = 5; documentation = 7; websites = 3; promotional = 1; duplicates = 2; flattened = 9; emptyFolders = 9; renamed = 4; categorized = 0; collectionsPreserved = 3; protected = 6; unresolved = 1; systemProfileTargets = 0; errors = 0 }
+    Write-WddJson (Join-Path $dir 'start-menu-organizer.json') ([ordered]@{ version = '1.0.0'; mode = 'Flatten'; preview = $false; counts = $counts; actions = $actions
+        backup = [ordered]@{ id = '20261020-080000'; path = 'C:\ProgramData\WindowsDeploymentBuilder\StartMenu\Backups\20261020-080000'; manifest = 'backup-manifest.json' }
+        restore = [ordered]@{ command = 'Organize-StartMenu.ps1 -Restore -BackupId 20261020-080000' } })
+    return $script:SimOrganizerExit
 }
 
 # ------------------------------------------------------------------------------------------------

@@ -194,6 +194,60 @@ Test-Scenario 'deadline reached: the finalize signal is written so Windows Updat
     Assert-True (Test-Path -LiteralPath $script:Paths.FinalizeSignal) 'signal written at the deadline'
 }
 
+Test-Scenario 'schema 17 Start Menu Organizer: staged, run once for the deployment user before the report, backed up, restorable; desktop tool' {
+    Initialize-Embedded | Out-Null
+    $sm = $script:Manifest.startMenu
+    Assert-Equal "$($sm.enabled) $($sm.mode) $($sm.shortcut)" 'True Flatten WDB Start Menu Organizer' 'manifest block'
+    foreach ($f in 'Organize-StartMenu.ps1', 'start-menu-config.json', 'start-menu-rules.json', 'Start-Menu-Organizer.cmd') { Assert-True (Test-Path -LiteralPath (Join-Path $script:Paths.Package "scripts\start-menu\$f")) "$f staged" }
+    Set-EngineResult 'windowsUpdate' 'Succeeded'
+    Set-EngineResult 'applications' 'Succeeded'
+    $out = Invoke-WddMonitor $script:Paths
+    Assert-True ("$out" -like 'Completed:*') "completed ($out)"
+    Assert-Equal $script:OrganizerCalls.Count 1 'run once'
+    $call = $script:OrganizerCalls[0]
+    Assert-True ($call -like '*scripts\start-menu\Organize-StartMenu.ps1|-Apply *') "apply mode ($call)"
+    Assert-True ($call -like "*-TargetUser $($script:SimUserSid) *") 'the deployment user, never SYSTEM'
+    Assert-True ($call -like "*-BackupRoot $(Join-Path $script:Paths.Root 'StartMenu\Backups')*") 'backups in the WDB data folder'
+    Assert-True ($call -like "*-ReportPath $(Join-Path $script:Paths.Root 'reports\start-menu') *") 'report folder'
+    $r = Read-WddJson $script:Paths.ReportJson
+    $h = @($r.integrationHooks | Where-Object { $_.id -eq 'startMenuOrganizer' })[0]
+    Assert-Equal "$($h.status) $($h.changed) $($h.mode)" 'completed True Flatten' 'recorded in the report'
+    Assert-True ($h.summary -match '^42 shortcut\(s\) inspected: 5 uninstaller, 7 documentation') "summary ($($h.summary))"
+    Assert-True ($h.backup -like '*StartMenu\Backups\20261020-080000') 'backup location reported'
+    Assert-True ([IO.File]::ReadAllText($script:Paths.ReportText) -match 'startMenuOrganizer: completed\. Start menu organized \(Flatten\)') 'text report'
+    Assert-True $script:Shortcuts.ContainsKey('WDB Start Menu Organizer') 'maintenance tool on the desktop'
+    [void] (Invoke-WddPreSecurityHooks $script:Manifest $script:Paths (Read-WddDeploymentState $script:Paths).State)
+    Assert-Equal $script:OrganizerCalls.Count 1 'never twice'
+}
+
+Test-Scenario 'schema 17 Start Menu Organizer: a refusal (exit 20) or a process that cannot start is reported; the deployment still finishes' {
+    Initialize-Embedded | Out-Null
+    $script:SimOrganizerExit = 20
+    $st = Get-State
+    $h = Invoke-WddStartMenuOrganizerHook $script:Manifest $script:Paths $st
+    Assert-Equal $h.status 'failed' 'refused'
+    Assert-True ($h.message -match 'did not change the Start menu \(exit code 20') "message ($($h.message))"
+    $script:SimOrganizerThrows = $true
+    $h2 = Invoke-WddStartMenuOrganizerHook $script:Manifest $script:Paths $st
+    Assert-True ($h2.status -eq 'failed' -and $h2.message -match 'could not be started.*Nothing was changed') 'cannot start'
+    $script:SimUserSid = ''
+    $script:SimOrganizerThrows = $false
+    $h3 = Invoke-WddStartMenuOrganizerHook $script:Manifest $script:Paths $st
+    Assert-True ($h3.status -eq 'skipped' -and $h3.message -match 'never works on SYSTEM') 'no deployment user: skipped'
+}
+
+Test-Scenario 'schema 17 Start Menu Organizer off: not run, recorded as off' {
+    Initialize-Embedded | Out-Null
+    $m = $script:Manifest
+    $saved = $m['startMenu']
+    try {
+        $m.Remove('startMenu')
+        $h = Invoke-WddStartMenuOrganizerHook $m $script:Paths (Get-State)
+        Assert-Equal $h.status 'notConfigured' 'off'
+        Assert-Equal $script:OrganizerCalls.Count 0 'not run'
+    } finally { $m['startMenu'] = $saved }
+}
+
 Test-Scenario 'security last: the primary report is written before the security software is released' {
     $script:Fixture2 = Join-Path $Fixture 'security'
     $script:Manifest = Read-WddManifest (Join-Path $script:Fixture2 'usb\WindowsDeployment\deployment-manifest.json')

@@ -262,7 +262,7 @@ Test-Scenario 'primary report before the security software: written once with "f
     Assert-Equal "$($j.reportKind) $($j.final) $($j.overall) $($j.outcome) $($j.mainDeploymentOverall)" 'primary False SecurityInstallationPending InProgress Succeeded' 'never called complete'
     Assert-Equal $j.securityResult.state 'pending' 'security pending'
     Assert-Equal "$($j.deviceReadiness.counts.missingDriver) $($j.deviceReadiness.counts.signature) $($j.deviceReadiness.graphics.state)" '3 2 ready' 'device readiness'
-    Assert-Equal (@($j.integrationHooks | ForEach-Object { "$($_.id)=$($_.status)" }) -join ',') 'startMenuOrganizer=notImplemented,startupCleanup=notImplemented' 'hooks are clearly named no-op placeholders'
+    Assert-Equal (@($j.integrationHooks | ForEach-Object { "$($_.id)=$($_.status)" }) -join ',') 'startMenuOrganizer=completed,startupCleanup=notImplemented' 'schema 17: the organizer ran (simulated); startup cleanup is still a named no-op placeholder'
     Assert-True ($j.inventory.startMenu.shortcuts -ge 1 -and $j.inventory.startup.entries -ge 1) 'Start and startup inventories'
     Assert-True (@($j.remainingTasks) -match '^Security software: final installation pending') 'outstanding task'
     if ($script:Manifest.ContainsKey('office') -and $script:Manifest.office) { Assert-True ($j.officeDetails.activation.status -in 'NotRequested', 'NotAttempted') "activation never assumed: $($j.officeDetails.activation.status)" }
