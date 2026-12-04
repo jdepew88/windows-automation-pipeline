@@ -318,6 +318,11 @@ function Get-WddPaths {
         State         = Join-Path $state 'deployment.json'
         Marker        = Join-Path $state 'deployment.done'
         RestartMarker = Join-Path $state 'restart-pending.json'
+        # Schema 16: restart requests of the engines (one file per owner; the orchestrator restarts),
+        # the finalization signal for the Windows Update lifecycle and its ready marker.
+        RestartRequests = Join-Path $state 'restart-requests'
+        FinalizeSignal  = Join-Path $state 'finalize-requested.json'
+        UpdatesReady    = Join-Path $state 'windows-update.ready.json'
         Reports       = $reports
         ReportJson    = Join-Path $reports 'deployment-report.json'
         ReportText    = Join-Path $reports 'deployment-report.txt'
@@ -838,6 +843,41 @@ function Test-WddRestartPending {
     return (Test-WddRestartMarker $Paths.RestartMarker)
 }
 
+<#
+    Schema 16: restart requests. An engine that needs a restart and finds restartOwner=orchestrator in
+    its configuration writes <dataRoot>\state\restart-requests\<owner>.json (owner, reason,
+    requestedUtc, bootTimeUtc, resume) and stops at a safe point; the orchestrator's restart
+    coordinator does the restart. A request is valid only in the boot it was written in. The security
+    run of the application engine keeps its own folder (Security\state\restart-requests).
+#>
+function Get-WddRestartRequests {
+    param([hashtable] $Paths)
+    $boot = $(try { Get-WddBootTime } catch { $null })
+    $dirs = @($Paths['RestartRequests'])
+    if ($Paths.ContainsKey('Root')) { $dirs += (Join-Path $Paths.Root 'Security\state\restart-requests') }
+    $list = @()
+    foreach ($d in $dirs) {
+        if (-not $d -or -not (Test-Path -LiteralPath $d)) { continue }
+        foreach ($f in @(Get-ChildItem -LiteralPath $d -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+            $r = Read-WddJson $f.FullName
+            if ($r -isnot [hashtable]) { continue }
+            $rb = ConvertTo-WddDate $r['bootTimeUtc']
+            $valid = [bool] ($boot -and $rb -and [Math]::Abs(($rb - $boot).TotalSeconds) -le 2)
+            $list += [ordered]@{ owner = $(if ($r['owner']) { [string] $r['owner'] } else { $f.BaseName }); reason = [string] $r['reason']; requestedUtc = [string] $r['requestedUtc']; valid = $valid; file = $f.FullName }
+        }
+    }
+    return , $list
+}
+
+<# Removes restart requests written in an earlier boot (they were satisfied by the restart). Never throws. #>
+function Clear-WddStaleRestartRequests {
+    param([hashtable] $Paths)
+    try {
+        $all = Get-WddRestartRequests $Paths
+        foreach ($r in @(@($all) | Where-Object { $_ -is [System.Collections.IDictionary] -and -not $_['valid'] })) { Remove-Item -LiteralPath $r.file -Force -ErrorAction SilentlyContinue }
+    } catch { }
+}
+
 function Test-WddRestartMarker {
     param([string] $File)
     $m = Read-WddJson $File
@@ -953,6 +993,8 @@ $script:WaitingPhases = @{
     WaitingForDrivers   = 'Waiting for the driver stage to finish first.'
     WaitingForApplications = 'Waiting for the WinGet applications to finish first.'
     WaitingForRestart   = 'Waiting for the scheduled restart.'
+    Monitoring          = 'No additional applicable updates were found during the last search. Windows Update searches again on schedule, after restarts and before the deployment finishes.'
+    UpToDate            = 'No additional applicable updates were found during the last search. Windows Update searches again on schedule, after restarts and before the deployment finishes.'
     WaitingForReboot    = 'Waiting for a restart.'
     RebootDeferred      = 'A restart is needed; it waits until the current installation has finished.'
     Rebooting           = 'Restarting Windows; the deployment continues after the restart.'
@@ -1030,7 +1072,9 @@ function Set-WddStageNarrative {
     }
     # No progress for longer than the limit. Never while Windows Update is still servicing.
     $max = $(if ($phase -in $script:LongPhases -and $Stage.id -eq 'windowsUpdate') { $long } else { $limit })
-    if ($O.condition -ne 'idle' -and $age -ge $max -and $phase -notin 'Rebooting') {
+    # Schema 16: a Windows Update stage that is monitoring between scheduled searches is not stalled
+    # (its task runs hourly; a missing task is still detected as Stalled above).
+    if ($O.condition -ne 'idle' -and $age -ge $max -and $phase -notin 'Rebooting', 'Monitoring', 'UpToDate') {
         $servicing = $false
         if ($Stage.id -eq 'windowsUpdate' -or $phase -eq 'WaitingForInstaller') { try { $servicing = [bool] (Test-WddUpdateServicing) } catch { } }
         if (-not $servicing) {

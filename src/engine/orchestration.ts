@@ -24,7 +24,11 @@ export function orchestrationContract(p: Profile) {
     coordination: {
       policy: p.applications.coordination,
       description:
-        'updatesFirst: preparation (network, WinGet check, package availability) may run while Windows Update works; application installation starts only after the Windows Update stage is final. Installing anything and scheduling a restart both require the install lock.',
+        p.applications.coordination === 'concurrent'
+          ? 'concurrent: preparation (network, WinGet check, package availability, verified downloads) starts at once; application installation starts when Windows Update has written its ready marker (servicing prerequisites and missing drivers handled) and then shares the install lock with Windows Update, so installers and Windows servicing never overlap. Searches, downloads and hash checks never take the lock.'
+          : 'updatesFirst: preparation (network, WinGet check, package availability) may run while Windows Update works; application installation starts only after the Windows Update stage is final. Installing anything and scheduling a restart both require the install lock.',
+      readyMarker: p.windowsUpdate.enabled ? 'state\\windows-update.ready.json' : null,
+      finalizeSignal: p.windowsUpdate.enabled && p.windowsUpdate.lifecycle === 'untilFinalization' ? 'state\\finalize-requested.json' : null,
       installLock: INSTALL_LOCK,
       restartMarker: RESTART_MARKER,
       lockSemantics: 'Exclusive file handle; released by Windows when the holder exits. restart-pending.json is valid only in the boot it was written in (and for 30 minutes).',
@@ -54,7 +58,7 @@ export function orchestrationContract(p: Profile) {
         marker: APP_MARKER,
         finalStatuses: [...FINAL_STATUSES],
         markerStatuses: [...MARKER_STATUSES],
-        waitsFor: [...(p.windowsUpdate.enabled ? ['windowsUpdate'] : []), ...(driversActive(p) ? ['drivers'] : [])],
+        waitsFor: [...(p.windowsUpdate.enabled ? [p.applications.coordination === 'concurrent' ? 'windowsUpdate:ready' : 'windowsUpdate'] : []), ...(driversActive(p) ? ['drivers'] : [])],
         includes: ['winget packages', 'additionalSoftware'],
       },
       {
@@ -89,7 +93,7 @@ export function orchestrationContract(p: Profile) {
               result: OFFICE_STAGE.resultFile,
               marker: OFFICE_STAGE.marker,
               finalStatuses: [...OFFICE_FINAL_STATUSES],
-              waitsFor: [...(p.windowsUpdate.enabled ? ['windowsUpdate'] : []), ...(applicationsActive(p) ? ['applications'] : [])],
+              waitsFor: [...(p.windowsUpdate.enabled ? [p.windowsUpdate.lifecycle === 'untilFinalization' ? 'windowsUpdate:ready' : 'windowsUpdate'] : []), ...(applicationsActive(p) ? ['applications'] : [])],
               note: 'Installs Office LTSC under the install lock after the applications, then verifies it. Never activates it.',
             },
           ]

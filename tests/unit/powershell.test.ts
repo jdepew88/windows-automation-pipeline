@@ -122,6 +122,22 @@ describe.skipIf(!onWindows)('PowerShell (Windows only)', () => {
     }
   }, 240_000);
 
+  it('schema 16 lifecycle scenarios pass: finalization signal, monitoring, restart requests, primary report before security', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wdd-lifecycle-'));
+    try {
+      writeDeploymentFixture(dir);
+      let out: string;
+      try {
+        out = await psAsync(['-File', script('../powershell/Lifecycle.Tests.ps1'), '-Fixture', dir]);
+      } catch (e) {
+        throw new Error(`Lifecycle.Tests.ps1 failed:\n${(e as { stdout?: string }).stdout ?? e}`);
+      }
+      expect(out).toMatch(/\b\d+ passed, 0 failed/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 240_000);
+
   it('deployment monitor scenarios pass: token, sanitized status, read-only, LAN rule, final report, real HTTP on 127.0.0.1', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wdb-monitor-fixture-'));
     try {

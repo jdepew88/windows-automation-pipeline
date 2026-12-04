@@ -562,6 +562,20 @@ export function buildManifest(p: Profile) {
      * automatic sign-in (Windows Setup's counted AutoLogon) is switched off. Absent in older
      * manifests, which the orchestrator treats as both off.
      */
+    // Schema 16: the Windows Update lifecycle and the files the orchestrator and the engines share
+    // (docs/post-deployment-5/contracts.md). Only for packages with Windows Update automation.
+    ...(p.windowsUpdate.enabled
+      ? {
+          updateLifecycle: {
+            lifecycle: p.windowsUpdate.lifecycle,
+            recheckIntervalHours: p.windowsUpdate.recheckIntervalHours,
+            readyMarker: 'state\\windows-update.ready.json',
+            finalizeSignal: 'state\\finalize-requested.json',
+            restartRequests: 'state\\restart-requests',
+            applications: p.applications.coordination,
+          },
+        }
+      : {}),
     temporaryOverrides: {
       preventSleep: p.system.preventSleepDuringDeployment && deploymentActive(p),
       autoLogon: p.accounts.accountMode === 'unattendedLocal' && p.accounts.autoLogon === 'deploymentOnly' ? { deploymentOnly: true } : null,
@@ -596,7 +610,7 @@ export function buildManifest(p: Profile) {
         networkWaitMinutes: a.networkWaitMinutes,
       },
       ...(drv ? { drivers: { ...driverTiming(p), maxAttemptsPerOperation: 2, maxReboots: p.drivers.maxReboots } } : {}),
-      orchestrator: { ...ORCHESTRATOR_LIMITS, deadlineHours: deadlineHours(p) },
+      orchestrator: { ...ORCHESTRATOR_LIMITS, deadlineHours: deadlineHours(p), ...(p.windowsUpdate.enabled && p.windowsUpdate.lifecycle === 'untilFinalization' ? { restartOwner: 'orchestrator' } : {}) },
     },
     drivers: drv
       ? {

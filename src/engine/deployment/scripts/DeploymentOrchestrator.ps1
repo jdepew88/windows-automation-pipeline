@@ -79,6 +79,11 @@ function Step-WddRestartCheck {
         $mb = ConvertTo-WddDate $m['bootTimeUtc']
         if ($mb -and [Math]::Abs(($mb - $prev).TotalSeconds) -le 2) { $planned = $true; $by = [string] $m['owner']; $reason = [string] $m['reason'] }
     }
+    if (-not $planned -and (Get-Command Get-WddRestartRequests -ErrorAction SilentlyContinue)) {
+        $all = Get-WddRestartRequests $Paths
+        $req = @(@($all) | Where-Object { $_ -is [System.Collections.IDictionary] -and -not $_['valid'] } | Select-Object -First 1)
+        if ($req.Count) { $planned = $true; $by = $req[0].owner; $reason = $req[0].reason }
+    }
     $seen = $(if ($State['seenReboots'] -is [hashtable]) { $State['seenReboots'] } else { @{} })
     $phases = $(if ($State['seenPhases'] -is [hashtable]) { $State['seenPhases'] } else { @{} })
     foreach ($s in Get-WddEngineStages $Manifest) {
@@ -90,6 +95,8 @@ function Step-WddRestartCheck {
     $rec = [ordered]@{ bootUtc = $boot.ToString('o'); previousBootUtc = $prev.ToString('o'); detectedUtc = (Get-WddNow).ToString('o'); planned = $planned; by = $by; reason = $reason }
     $State.restarts = @(@(@($State['restarts']) | Where-Object { $_ }) + @($rec) | Select-Object -Last 50)
     $State.recoveringUntilUtc = (Get-WddNow).AddMinutes(10).ToString('o')
+    # Schema 16: restart requests of the previous boot were satisfied by this restart.
+    if (Get-Command Clear-WddStaleRestartRequests -ErrorAction SilentlyContinue) { Clear-WddStaleRestartRequests $Paths }
     $msg = $(if ($planned) { "Windows restarted (scheduled by $(if ($by) { $by } else { 'the deployment' })$(if ($reason) { ": $reason" })). Restoring deployment progress and checking unfinished tasks." }
              else { 'Windows restarted unexpectedly (the deployment had not scheduled a restart). Restoring deployment progress and checking unfinished tasks; interrupted operations are resumed or reported.' })
     Add-WddActivity $Paths $msg $(if ($planned) { 'info' } else { 'warning' })
@@ -192,7 +199,7 @@ function Step-WddStageActivity {
 # ------------------------------------------------------------------------------------------------
 
 # Stage phases during which a restart interrupts nothing (the engine is not working; it continues after the boot).
-$script:RestartSafePhases = @('RebootDeferred', 'WaitingForRestart', 'WaitingForReboot', 'WaitingForLock', 'WaitingForNetwork', 'WaitingForUpdates', 'WaitingForDrivers', 'WaitingForApplications', 'Error')
+$script:RestartSafePhases = @('RebootDeferred', 'WaitingForRestart', 'WaitingForReboot', 'WaitingForLock', 'WaitingForNetwork', 'WaitingForUpdates', 'WaitingForDrivers', 'WaitingForApplications', 'Error', 'Monitoring', 'UpToDate')
 
 function Get-WddOrchestratorLimit {
     param([hashtable] $Manifest, [string] $Name, [int] $Default)
@@ -207,12 +214,17 @@ function Get-WddOrchestratorLimit {
     "restart required". Device problems that a restart does not fix are not reasons.
 #>
 function Get-WddRestartNeed {
-    param($Snapshot)
+    param($Snapshot, [hashtable] $Paths)
     $reasons = @(Get-WddServicingRestart | Where-Object { $_ })
     try {
         $dev = @(Get-WddPnpDevices | Where-Object { $_ -is [System.Collections.IDictionary] -and [int] $_['problemCode'] -eq 14 })
         if ($dev.Count) { $reasons += "$($dev.Count) device(s) need a restart to finish installing their driver ($((@($dev | ForEach-Object { [string] $_['name'] }) | Select-Object -First 3) -join ', '))" }
     } catch { }
+    # Schema 16: restart requests of the engines (valid in this boot only).
+    if ($Paths) {
+        $all = Get-WddRestartRequests $Paths
+        foreach ($r in @(@($all) | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['valid'] })) { $reasons += "$($r.owner) requested a restart$(if ($r.reason) { ": $($r.reason)" })" }
+    }
     foreach ($s in @($Snapshot.stages)) {
         if ($s.state -ne 'Final' -or $s.result -isnot [hashtable] -or -not $s.result.ContainsKey('packages')) { continue }
         $apps = @(@($s.result['packages']) | Where-Object { $_ -is [hashtable] -and [string] $_['status'] -eq 'RequiresRestart' })
@@ -247,7 +259,7 @@ function Step-WddRestartCoordinator {
     $boot = $(try { (Get-WddBootTime).ToString('o') } catch { '' })
     if ($rc['lastRestartBoot'] -and [string] $rc['lastRestartBoot'] -eq $boot -and $rc['status'] -eq 'Restarting') { return 'Restarting' }
     if ($Snapshot.restartPending) { $rc.status = 'EngineRestartScheduled'; $rc.message = 'An engine has scheduled a restart.'; return $rc.status }
-    $need = Get-WddRestartNeed $Snapshot
+    $need = Get-WddRestartNeed $Snapshot $Paths
     if (-not $need.Required) {
         if ($rc['status'] -in 'Announced', 'Blocked') { Add-WddActivity $Paths 'Windows no longer reports a pending restart; no restart is needed.' }
         $rc.status = 'NotRequired'; $rc.reasons = @(); $rc.blockers = @(); $rc.message = ''; $rc.pendingSinceUtc = $null
@@ -322,6 +334,58 @@ function Step-WddRestartCoordinator {
 }
 
 <#
+    Schema 16: the Windows Update lifecycle (lifecycle = untilFinalization). The Windows Update stage
+    stays open while the deployment runs (Monitoring between searches) and finishes only after a final
+    search. The orchestrator owns the deployment lifecycle, so it tells the stage when the deployment
+    enters finalization: once every other stage that does not wait for Windows Update is final
+    (applications, Office ...; the security software and the opt-in driver engine come after it),
+    it writes state\finalize-requested.json once. Closing a browser or the monitor window is never a
+    signal. Returns '', Waiting, Requested or AlreadyRequested.
+#>
+function Step-WddFinalizationSignal {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State, $Snapshot, [switch] $DeadlineNear)
+    $lc = $Manifest['updateLifecycle']
+    if ($lc -isnot [hashtable] -or [string] $lc['lifecycle'] -ne 'untilFinalization') { return '' }
+    $wu = @(@($Snapshot.stages) | Where-Object { $_.id -eq 'windowsUpdate' } | Select-Object -First 1)
+    if (-not $wu.Count -or $wu[0].state -eq 'Final') { return '' }
+    if ($State['finalizationRequestedUtc']) {
+        if (-not (Test-Path -LiteralPath $Paths.FinalizeSignal)) { try { Write-WddJson $Paths.FinalizeSignal ([ordered]@{ requestedUtc = [string] $State['finalizationRequestedUtc']; by = 'orchestrator'; reason = [string] $State['finalizationReason'] }) } catch { } }
+        return 'AlreadyRequested'
+    }
+    $after = @('windowsUpdate', 'security', 'drivers')
+    $open = @(@($Snapshot.stages) | Where-Object { $_.id -notin $after -and $_.state -ne 'Final' })
+    if ($open.Count -and -not $DeadlineNear) { return 'Waiting' }
+    $reason = $(if ($open.Count) { "the deployment deadline is near ($(@($open | ForEach-Object { $_.name }) -join ', ') not final yet)" } else { 'the applications, Office and the other stages are final' })
+    $now = (Get-WddNow).ToString('o')
+    Write-WddJson $Paths.FinalizeSignal ([ordered]@{ requestedUtc = $now; by = 'orchestrator'; reason = $reason })
+    $State.finalizationRequestedUtc = $now; $State.finalizationReason = $reason
+    $msg = "The deployment is entering finalization ($reason): Windows Update runs its final search, installs what remains (drivers included, per the policy) and verifies."
+    Add-WddActivity $Paths $msg
+    Write-WddLog $msg
+    # Start the Windows Update task now instead of waiting for its hourly trigger.
+    $stage = Get-WddStage $Manifest 'windowsUpdate'
+    if ($stage) { try { $info = Get-WddTaskInfo $stage.task.path $stage.task.name; if ($info.Exists -and $info.State -ne 'Running') { Start-WddTask $stage.task.path $stage.task.name } } catch { Write-WddLog "Windows Update task: $($_.Exception.Message)" 'WARN' } }
+    return 'Requested'
+}
+
+<# Schema 16: what the Windows Update stage reports about its lifecycle (status.json), for the monitor and the report. #>
+function Get-WddUpdateLifecycleView {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State)
+    $lc = $Manifest['updateLifecycle']
+    if ($lc -isnot [hashtable]) { return $null }
+    $stage = Get-WddStage $Manifest 'windowsUpdate'
+    $st = $(if ($stage -and $stage['status']) { Read-WddJson (Join-Path $Paths.Root $stage.status) } else { $null })
+    $v = [ordered]@{ lifecycle = [string] $lc['lifecycle']; recheckIntervalHours = $lc['recheckIntervalHours']; ready = (Test-Path -LiteralPath $Paths.UpdatesReady)
+                     finalizationRequestedUtc = $State['finalizationRequestedUtc']; state = $null; currentActivity = $null; lastSearchUtc = $null; lastSuccessfulSearchUtc = $null; nextSearchUtc = $null
+                     lastProgressUtc = $null; pendingRestart = $null; finalVerification = $null; counts = $null }
+    if ($st -is [hashtable]) {
+        $v.state = $st['lifecycle']; $v.currentActivity = $st['currentActivity']
+        foreach ($k in 'lastSearchUtc', 'lastSuccessfulSearchUtc', 'nextSearchUtc', 'lastProgressUtc', 'pendingRestart', 'finalVerification', 'counts') { if ($st.ContainsKey($k)) { $v[$k] = $st[$k] } }
+    }
+    return $v
+}
+
+<#
     Schema 15: releases the security-software stage (third-party real-time antivirus) once every other
     stage is final and no restart is announced or running. First the Windows settings of the end of
     the deployment (printers, optional features, Start; WindowsExperience.ps1), then the main
@@ -343,6 +407,12 @@ function Step-WddSecurityRelease {
         try { [void] (Invoke-WddWindowsExperience $Manifest $Paths $State); $State.experience['beforeSecurity'] = $true } catch { Write-WddLog "Windows settings before the security software: $($_.Exception.Message)" 'WARN' }
     }
     $now = (Get-WddNow).ToString('o')
+    # Schema 16: the primary deployment report (every result of the main deployment) is written and
+    # kept before the security software can scan, quarantine or restart anything. Never overwritten.
+    if (-not $rec['primaryReportUtc'] -and (Get-Command Write-WddPrimaryReport -ErrorAction SilentlyContinue)) {
+        try { [void] (Write-WddPrimaryReport $Manifest $Paths $State $Snapshot); $rec.primaryReportUtc = $now }
+        catch { Write-WddLog "Primary report before the security software: $($_.Exception.Message)" 'WARN'; Add-WddActivity $Paths "The primary deployment report could not be written before the security software: $($_.Exception.Message)" 'warning' }
+    }
     $main = Join-Path $Paths.Root 'reports\main-deployment.json'
     if (-not (Test-Path -LiteralPath $main)) {
         try { Write-WddJson $main ([ordered]@{ packageId = $Manifest.packageId; savedUtc = $now; note = 'Stage results of the main deployment, saved before the security software was installed.'; stages = @($others | ForEach-Object { [ordered]@{ id = $_.id; name = $_.name; status = $_.status; outcome = $_.outcome; detail = $_.detail; reboots = $_.reboots } }) }) } catch { Write-WddLog "Main deployment results: $($_.Exception.Message)" 'WARN' }
@@ -544,6 +614,13 @@ function Invoke-WddMonitor {
         }
         $deadline = ConvertTo-WddDate $state.deadlineUtc
         $deadlineReached = [bool] ($deadline -and (Get-WddNow) -ge $deadline)
+        # Schema 16: tell the Windows Update lifecycle when the deployment enters finalization (also
+        # 3 hours before the deadline, so the final search still fits).
+        if (-not $deadlineReached) {
+            $near = [bool] ($deadline -and (Get-WddNow) -ge $deadline.AddHours(-3))
+            try { $fin = Step-WddFinalizationSignal $manifest $Paths $state $snapshot -DeadlineNear:$near; if ($fin) { $snapshot.finalization = $fin } } catch { Write-WddLog "Finalization signal: $($_.Exception.Message)" 'WARN' }
+        }
+        try { $ul = Get-WddUpdateLifecycleView $manifest $Paths $state; if ($ul) { $snapshot.updateLifecycle = $ul } } catch { }
         # Orchestrator 1.3.0: a restart Windows needs, before finishing and whenever no stage is working.
         $restart = 'NotRequired'
         if (-not $deadlineReached) {
