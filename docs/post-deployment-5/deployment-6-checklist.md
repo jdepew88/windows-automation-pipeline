@@ -3,7 +3,26 @@
 - **Computer:** the owner's spare desktop (Intel Core i7-7700K, NVIDIA GeForce GTX 1080, Gigabyte
   Z170-series board, Windows 11 Pro).
 - **Built from:** the production website (https://deploy.88pockets.app, fallback
-  https://deploy-wdb.pages.dev) after the post-deployment 5 release (profile schema 16).
+  https://deploy-wdb.pages.dev) after the post-deployment 5 release:
+  - profile schema 16;
+  - Windows Update engine 2.4.0;
+  - signed application engine 1.11.0;
+  - health 1.5.0;
+  - display scaling 1.1.0.
+- **Released as:** PR #13, merge `f0fba65`, Cloudflare Pages production deployment `3092d24d`.
+
+**Production package verified on 2026-12-03.** A ZIP generated on the live site with these choices
+(owner defaults, Bitdefender Free selected) was checked file by file:
+
+- every manifest hash matches;
+- the signed engine files match release `app-engine-1.11.0`;
+- Windows Update config: `resolveMissing`, `untilFinalization`, every 3 h,
+  `restartOwner=orchestrator`;
+- applications: `concurrent`, ordered by tier (runtimes, then Chrome, 7-Zip, SumatraPDF, Notepad++,
+  Bitwarden ...);
+- Bitdefender Free is listed as a manual follow-up;
+- display fixed at 125 %;
+- the reusable profile is schema 16 and contains no passwords.
 
 > **Before the final physical run:** the Start Menu Organizer and the startup-application cleanup are
 > **not integrated yet** (they stay planned for the next phase). The deployment has hooks for them

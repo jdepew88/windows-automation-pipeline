@@ -1,3 +1,4 @@
+import { SCHEMA_VERSION } from '../../src/engine/schema/profile';
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -129,7 +130,7 @@ test('Quick Deployment end to end under the production policy: live counts, Fina
   expect(paths.filter((p) => !p.includes('/')).sort()).toEqual(['Windows-Deployment-Builder.json', 'autounattend.xml']);
   expect(paths.every((p) => p === 'autounattend.xml' || p === 'Windows-Deployment-Builder.json' || p.startsWith('WindowsDeployment/'))).toBe(true);
   const reusable = JSON.parse(new TextDecoder().decode(entries.find((e) => e.path === 'Windows-Deployment-Builder.json')!.data)) as { schemaVersion: number; accounts: { personName: string } };
-  expect(reusable.schemaVersion).toBe(13);
+  expect(reusable.schemaVersion).toBe(SCHEMA_VERSION); // the current schema (16 since post-deployment 5)
   expect(reusable.accounts.personName).toBe('Sam');
   const manifest = JSON.parse(new TextDecoder().decode(entries.find((e) => e.path === 'WindowsDeployment/deployment-manifest.json')!.data)) as { files: { path: string; sha256: string }[] };
   for (const f of manifest.files) {
