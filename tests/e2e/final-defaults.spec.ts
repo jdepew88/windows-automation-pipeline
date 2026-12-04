@@ -53,7 +53,7 @@ test('Advanced catalog: Install All selects every eligible package, held ones st
   await expect(summary).toContainText(`${ELIGIBLE} unique package(s)`);
   await expect(page.getByTestId('app-bulk-interaction')).not.toContainText('Malwarebytes'); // schema 18: never selected by Install All
   await expect(summary).toContainText('not raised automatically');
-  await expect(page.getByTestId('app-bulk-held')).toContainText('Not selected by Install All (24)');
+  await expect(page.getByTestId('app-bulk-held')).toContainText('Not selected by Install All (26)');
   await page.locator('[data-filter="all"]').click();
   for (const id of ['intel-xtu', 'avast', 'dell-command-update']) await expect(page.locator(`[data-app="${id}"] input`)).not.toBeChecked();
   for (const id of ['chrome', 'vlc', 'git']) await expect(page.locator(`[data-app="${id}"] input`)).toBeChecked();
