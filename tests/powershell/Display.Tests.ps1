@@ -42,7 +42,15 @@ function Complete-Stages {
 }
 function Get-DisplayReport { Read-WddJson (Join-Path $script:Paths.Root 'reports\display-scaling.json') }
 function Set-OneDisplay { param([int] $W, [int] $H, [int] $Wcm, [int] $Hcm, [string] $Name = 'Panel') $script:SimDisplays = @(@{ id = "DISPLAY\$Name\1"; name = $Name; width = $W; height = $H; widthCm = $Wcm; heightCm = $Hcm }) }
-function Get-Rules { Get-WdscRuleSet $script:Manifest }
+<# The rule tables of the "recommended" rule (the owner default is now a fixed 125%; older profiles keep "recommended"). #>
+function Get-Rules { $r = Get-WdscRuleSet $script:Manifest; $r.rule = 'recommended'; return $r }
+<# Runs the step directly with the "recommended" rule (or another), as a profile with that rule would. #>
+function Invoke-Scaling {
+    param([string] $Rule = 'recommended', $Graphics = $null, [hashtable] $State = @{ initializedBy = 'PC\Alex' })
+    $m = $script:Manifest.Clone(); $m.display = $script:Manifest.display.Clone(); $m.display.rule = $Rule
+    if ($Rule -eq 'fixed' -and $null -eq $m.display.fixedPercent) { $m.display.fixedPercent = 125 }
+    Invoke-WddDisplayScaling $m $script:Paths $State $Graphics
+}
 
 # ------------------------------------------------------------------------------------------------
 # Contract and rules
@@ -51,7 +59,9 @@ function Get-Rules { Get-WdscRuleSet $script:Manifest }
 Test-Scenario 'manifest contract: display block with the rules, DisplayScaling.ps1 shipped and embedded' {
     $d = $script:Manifest.display
     Assert-True ($d -is [hashtable]) 'display block present (owner defaults: on)'
-    Assert-Equal $d.rule 'recommended' 'rule'
+    # Schema 16 owner default: a fixed 125% (post-deployment 5); the rule tables still ship for "recommended".
+    Assert-Equal "$($d.rule) $($d.fixedPercent)" 'fixed 125' 'rule (owner default)'
+    Assert-Equal $d.engineVersion '1.1.0' 'display step 1.1.0'
     Assert-Equal (@($d.resolutionRules | ForEach-Object { "$($_.maxShortSide):$($_.percent)" }) -join ' ') '800:100 1200:125 1600:125 2160:150 :200' 'resolution rules'
     Assert-Equal "$($d.densityRules.lowDensityBelowPpi) $($d.densityRules.small1080pFromPpi) $($d.densityRules.small1440pFromPpi) $($d.densityRules.small4kFromPpi)" '105 160 180 200' 'density rules'
     $f = @($script:Manifest.files | Where-Object { $_.path -eq 'scripts/common/DisplayScaling.ps1' })
@@ -91,28 +101,40 @@ Test-Scenario 'rules: adjusted for the display size (the same table as the websi
     Assert-True ($null -eq $u.percent -and $u.basis -eq 'unknown') 'no EDID: unknown'
     $fixed = $r.Clone(); $fixed.rule = 'fixed'; $fixed.fixed = 175
     Assert-Equal (Get-WdscScale @{ width = 1920; height = 1080; widthCm = 53; heightCm = 30 } $fixed).percent 175 'fixed rule'
+    # Post-deployment 5: a fixed value needs no resolution (a display without EDID still gets it).
+    $nf = Get-WdscScale @{ width = 0; height = 0; widthCm = 0; heightCm = 0 } $fixed
+    Assert-Equal "$($nf.percent) $($nf.basis)" '175 fixed' 'fixed rule without EDID'
 }
 
 # ------------------------------------------------------------------------------------------------
 # At the end of the deployment
 # ------------------------------------------------------------------------------------------------
 
-Test-Scenario 'single laptop display: 150% set for the deployment user (LogPixels 144, Win8DpiScaling 1), verified, reported' {
+Test-Scenario 'owner default fixed 125% on a small laptop display (the rules would say 150%): 125% set (LogPixels 120), never 150%; requested, actual, verified, sign-out reported' {
     Set-OneDisplay 1920 1080 29 17 'Laptop'
     Initialize-Embedded | Out-Null
     Complete-Stages
     Assert-Equal (Invoke-WddMonitor $script:Paths) 'Completed:Succeeded' 'finished (display scaling never changes the outcome)'
     $d = Get-DisplayReport
-    Assert-Equal "$($d.status) $($d.percent) $($d.logPixels)" 'Applied 150 144' 'display report'
-    Assert-Equal "$($script:SimUserDesktop['LogPixels']) $($script:SimUserDesktop['Win8DpiScaling'])" '144 1' 'user registry values'
-    Assert-Equal (@($script:SimUserRegistryCalls) -join ', ') "Get $($script:SimUserSid) 0, Set $($script:SimUserSid) 144, Get $($script:SimUserSid) 0" 'read, write, read back'
+    Assert-Equal "$($d.status) $($d.percent) $($d.logPixels) $($d.rule)" 'Applied 125 120 fixed' 'display report'
+    Assert-Equal "$($d.requested) $($d.actual) $($d.verified) $($d.signOutRequired)" '125 125 True True' 'requested, actual (read back), verified, sign-out required'
+    Assert-Equal "$($script:SimUserDesktop['LogPixels']) $($script:SimUserDesktop['Win8DpiScaling'])" '120 1' 'user registry values'
+    Assert-Equal (@($script:SimUserRegistryCalls) -join ', ') "Get $($script:SimUserSid) 0, Set $($script:SimUserSid) 120, Get $($script:SimUserSid) 0" 'read, write, read back'
     $r = Read-WddJson $script:Paths.ReportJson
-    Assert-Equal "$($r.display.status) $($r.display.percent)" 'Applied 150' 'deployment report display section'
+    Assert-Equal "$($r.display.status) $($r.display.percent)" 'Applied 125' 'deployment report display section'
     Assert-True (-not (@($r.remainingTasks) -match 'Display scaling')) 'no remaining task'
     $text = [IO.File]::ReadAllText($script:Paths.ReportText)
     Assert-True ($text -match 'Display scaling \(after the graphics drivers\)') 'text report section'
-    Assert-True ($text -match '1920 x 1080, 13\.2 in -> 150%') "text report display line"
+    Assert-True ($text -match '1920 x 1080, 13\.2 in -> 125%') "text report display line"
+    Assert-True ($text -match 'Requested 125% \(fixed\); actual 125%; verified True; sign-out required True') 'requested and actual in the text'
     Assert-True ($text -match 'Turn off custom scaling and sign out') 'how to go back'
+    Assert-True ($text -notmatch '-> 150%') 'no 150% substituted'
+}
+
+Test-Scenario 'recommended rule (older profiles): 150% for the small laptop display by its size' {
+    Set-OneDisplay 1920 1080 29 17 'Laptop'
+    $d = Invoke-Scaling 'recommended'
+    Assert-Equal "$($d.status) $($d.percent) $($d.logPixels) $($d.requested) $($d.verified)" 'Applied 150 144 150 True' 'recommended rule'
 }
 
 Test-Scenario 'the order: scaling runs after the power plan is restored and before the report and the health check' {
@@ -121,27 +143,21 @@ Test-Scenario 'the order: scaling runs after the power plan is restored and befo
     Complete-Stages
     $script:Order = New-Object System.Collections.Generic.List[string]
     $real = ${function:Invoke-WddDisplayScaling}
-    function Invoke-WddDisplayScaling { param($Manifest, $Paths, $State) $script:Order.Add("display after power=$((Read-WddJson $Paths.Power).status) report=$(Test-Path -LiteralPath $Paths.ReportJson)"); & $real $Manifest $Paths $State }
+    function Invoke-WddDisplayScaling { param($Manifest, $Paths, $State, $Graphics) $script:Order.Add("display after power=$((Read-WddJson $Paths.Power).status) report=$(Test-Path -LiteralPath $Paths.ReportJson) graphics=$($Graphics.state)"); & $real $Manifest $Paths $State $Graphics }
     Invoke-WddMonitor $script:Paths | Out-Null
-    Assert-Equal ($script:Order -join '') 'display after power=Restored report=False' 'after the power restoration, before the report'
-    Assert-Equal (Get-DisplayReport).percent 200 'small 4K: 200%'
+    Assert-Equal ($script:Order -join '') 'display after power=Restored report=False graphics=ready' 'after the power restoration and the graphics readiness check, before the report'
+    Assert-Equal (Get-DisplayReport).percent 125 'small 4K: the fixed 125% of the owner default'
 }
 
-Test-Scenario '100% expected (24" desktop): Windows keeps its own choice, no custom scaling is switched on' {
-    Initialize-Embedded | Out-Null
-    Complete-Stages
-    Invoke-WddMonitor $script:Paths | Out-Null
-    $d = Get-DisplayReport
+Test-Scenario 'recommended rule, 100% expected (24" desktop): Windows keeps its own choice, no custom scaling is switched on' {
+    $d = Invoke-Scaling 'recommended'
     Assert-Equal "$($d.status) $($d.percent)" 'KeptWindowsRecommendation 100' 'kept'
     Assert-Equal $script:SimUserRegistryCalls.Count 0 'registry not touched'
 }
 
 Test-Scenario 'mixed displays (laptop 150% + external 24" 100%): each keeps Windows'' per-display recommendation' {
     $script:SimDisplays = @(@{ id = 'A'; name = 'Built-in'; width = 1920; height = 1080; widthCm = 29; heightCm = 17 }, @{ id = 'B'; name = 'External'; width = 1920; height = 1080; widthCm = 53; heightCm = 30 })
-    Initialize-Embedded | Out-Null
-    Complete-Stages
-    Invoke-WddMonitor $script:Paths | Out-Null
-    $d = Get-DisplayReport
+    $d = Invoke-Scaling 'recommended'
     Assert-Equal $d.status 'KeptWindowsRecommendation' 'not forced'
     Assert-Equal (@($d.displays | ForEach-Object { $_.percent }) -join ',') '150,100' 'both measured'
     Assert-Equal $script:SimUserRegistryCalls.Count 0 'registry not touched'
@@ -155,25 +171,49 @@ Test-Scenario 'two identical 1440p 24" displays: one value for both is applied' 
     Assert-Equal "$((Get-DisplayReport).status) $((Get-DisplayReport).percent)" 'Applied 125' 'applied'
 }
 
-Test-Scenario 'basic display driver only: nothing set, manual follow-up in the report' {
-    $script:SimVideo = @(@{ name = 'Microsoft Basic Display Adapter'; pnpId = 'ROOT\BASICDISPLAY\0000'; basic = $true })
-    Set-OneDisplay 3840 2160 34 19
+Test-Scenario 'basic display driver only (deployment 5: 1024 x 768 at 100%): scaling deferred with the reason, nothing written, remaining task; readiness says Basic Display' {
+    $script:SimVideo = @(@{ name = 'Microsoft Basic Display Adapter'; pnpId = 'PCI\VEN_10DE&DEV_1B80&SUBSYS_37311458&REV_A1\4&1&0&0008'; basic = $true })
+    Set-OneDisplay 2560 1440 60 34
     Initialize-Embedded | Out-Null
     Complete-Stages
     Invoke-WddMonitor $script:Paths | Out-Null
     $d = Get-DisplayReport
-    Assert-Equal $d.status 'ManualFollowUp' 'follow-up'
-    Assert-True ($d.message -match 'graphics driver is not installed') $d.message
+    Assert-Equal "$($d.status) $($d.graphicsState) $($d.requested)" 'Deferred basicDisplay 125' 'deferred, not failed; the requested value is kept'
+    Assert-True ($d.deferredReason -match 'Microsoft Basic Display Adapter' -and $d.deferredReason -match '1024 x 768') $d.deferredReason
+    Assert-True ($null -eq $d.actual -and -not $d.verified -and -not $d.signOutRequired) 'nothing set, nothing verified'
     Assert-Equal $script:SimUserRegistryCalls.Count 0 'registry not touched'
-    Assert-True (@((Read-WddJson $script:Paths.ReportJson).remainingTasks) -match '^Display scaling: ') 'remaining task'
+    $r = Read-WddJson $script:Paths.ReportJson
+    Assert-True (@($r.remainingTasks) -match '^Display scaling: .*deferred') 'remaining task'
+    Assert-Equal "$($r.deviceReadiness.graphics.state) $($r.deviceReadiness.graphics.basicDisplay) $($r.deviceReadiness.graphics.recommended)" 'basicDisplay True 2560 x 1440' 'graphics readiness in the report'
+    Assert-True ([IO.File]::ReadAllText($script:Paths.ReportText) -match 'Deferred: Windows still uses the Microsoft Basic Display Adapter') 'text says why'
 }
 
-Test-Scenario 'no EDID (virtual display) and WMI failure: manual follow-up, never a failed deployment' {
+Test-Scenario 'graphics driver installed later: the finalization re-applies (Applied), a second run is idempotent (AlreadySet, sign-out still owed in the same boot, not after a restart)' {
+    Set-OneDisplay 2560 1440 60 34
+    $basic = [ordered]@{ state = 'basicDisplay'; resolution = '1024 x 768'; recommended = '2560 x 1440' }
+    $st = @{ initializedBy = 'PC\Alex' }
+    $d = Invoke-Scaling 'fixed' $basic $st
+    Assert-Equal $d.status 'Deferred' 'deferred from the readiness check (-Graphics)'
+    Assert-Equal $script:SimUserRegistryCalls.Count 0 'no registry access while deferred'
+    $ready = [ordered]@{ state = 'ready'; resolution = '2560 x 1440'; recommended = '2560 x 1440' }
+    $d = Invoke-Scaling 'fixed' $ready $st
+    Assert-Equal "$($d.status) $($d.requested) $($d.actual) $($d.verified) $($d.signOutRequired) $($d.currentResolution)" 'Applied 125 125 True True 2560 x 1440' 'applied after the driver'
+    $d = Invoke-Scaling 'fixed' $ready $st
+    Assert-Equal "$($d.status) $($d.actual) $($d.verified) $($d.signOutRequired)" 'AlreadySet 125 True True' 'idempotent; the sign-out is still owed'
+    Assert-Equal @($script:SimUserRegistryCalls | Where-Object { $_ -like 'Set *' }).Count 1 'written once'
+    Invoke-SimBoot
+    $d = Invoke-Scaling 'fixed' $ready $st
+    Assert-Equal "$($d.status) $($d.signOutRequired)" 'AlreadySet False' 'after a restart the new value is in effect'
+    Assert-True ($d.resolutionChanged -eq $false) 'the resolution is never changed'
+}
+
+Test-Scenario 'no EDID (virtual display) and WMI failure: manual follow-up with the recommended rule, the fixed value still applies; never a failed deployment' {
     Set-OneDisplay 0 0 0 0 'Virtual'
+    Assert-Equal (Invoke-Scaling 'recommended').status 'ManualFollowUp' 'unknown resolution (recommended rule)'
     Initialize-Embedded | Out-Null
     Complete-Stages
     Assert-Equal (Invoke-WddMonitor $script:Paths) 'Completed:Succeeded' 'finished'
-    Assert-Equal (Get-DisplayReport).status 'ManualFollowUp' 'unknown resolution'
+    Assert-Equal "$((Get-DisplayReport).status) $((Get-DisplayReport).percent)" 'Applied 125' 'the fixed value needs no resolution'
     Reset-Sim
     $script:SimDisplayThrows = $true
     Initialize-Embedded | Out-Null
@@ -190,10 +230,10 @@ Test-Scenario 'registry write refused: Failed with the manual step; already set:
     Complete-Stages
     Invoke-WddMonitor $script:Paths | Out-Null
     $d = Get-DisplayReport
-    Assert-True ($d.status -eq 'Failed' -and $d.followUp -match 'Scale to 150%') "$($d.status): $($d.followUp)"
+    Assert-True ($d.status -eq 'Failed' -and $d.followUp -match 'Scale to 125%') "$($d.status): $($d.followUp)"
     Reset-Sim
     Set-OneDisplay 1920 1080 29 17
-    $script:SimUserDesktop = @{ LogPixels = 144; Win8DpiScaling = 1 }
+    $script:SimUserDesktop = @{ LogPixels = 120; Win8DpiScaling = 1 }
     Initialize-Embedded | Out-Null
     Complete-Stages
     Invoke-WddMonitor $script:Paths | Out-Null
@@ -218,7 +258,7 @@ Test-Scenario 'review fix: the user is not signed in: Skipped (no hive is loaded
     $d = Get-DisplayReport
     Assert-True ($d.detail -match 'NTUSER') 'the exception is kept in the local detail'
     $tasks = @((Read-WddJson $script:Paths.ReportJson).remainingTasks) -join ' '
-    Assert-True ($tasks -match 'Display scaling: Scaling 150% could not be set\.' -and $tasks -notmatch 'NTUSER|Users\\') "remaining tasks: $tasks"
+    Assert-True ($tasks -match 'Display scaling: Scaling 125% could not be set\.' -and $tasks -notmatch 'NTUSER|Users\\') "remaining tasks: $tasks"
     Assert-True ($d.message -notmatch 'Alex') 'no account name in the message'
 }
 
@@ -229,7 +269,7 @@ Test-Scenario 'no deployment user known (started as SYSTEM): Skipped, the value 
     Complete-Stages
     Invoke-WddMonitor $script:Paths | Out-Null
     $d = Get-DisplayReport
-    Assert-True ($d.status -eq 'Skipped' -and $d.followUp -match '150%') "$($d.status): $($d.followUp)"
+    Assert-True ($d.status -eq 'Skipped' -and $d.followUp -match '125%') "$($d.status): $($d.followUp)"
 }
 
 Test-Scenario 'the user SID comes from the deployment state; SYSTEM or no user gives none' {
@@ -321,6 +361,8 @@ Test-Scenario 'final monitor model: the groups come from the result counts' {
 Test-Scenario 'safety: the tests never read or change the real displays or user registry' {
     Assert-True ((Get-Command Get-WdscDisplays).ScriptBlock.ToString() -match 'SimDisplays') 'displays are simulated'
     Assert-True ((Get-Command Invoke-WdscUserRegistry).ScriptBlock.ToString() -match 'SimUserDesktop') 'user registry is simulated'
+    Assert-True ((Get-Command Get-WddGraphicsAdapters).ScriptBlock.File -like '*HealthSim.ps1') 'graphics adapters are simulated'
+    Assert-True ((Get-Command Get-WddMonitors).ScriptBlock.File -like '*HealthSim.ps1') 'monitors are simulated'
     Assert-Equal $env:WDB_NO_SYSTEM_CHANGES '1' 'second line of defence set'
     $refused = & {
         . $script:DisplaySource
