@@ -36,6 +36,15 @@
     user evidence that cannot be read yet is reported as pending. Visual C++ runtimes are listed by
     family and architecture (x86 and x64 separately).
 
+    Health engine 1.5.0 (post-deployment 5) adds a "systemReadiness" section to
+    deployment-health.json for the deployment monitor: device problems by kind (missingDriver,
+    hardwareFailure, signature, disabled, other) with hardware IDs and problem codes, generic fallback
+    drivers, devices waiting for a restart, graphics readiness (adapter, driver provider and version,
+    Microsoft Basic Display Adapter, current mode), the display scaling result, the security state
+    (reports\security-result.json beside Windows Security now) and the outstanding tasks. A code 52
+    (driver signature not verified) is reported as a signature problem, never as a missing driver;
+    nothing is ever turned off or bypassed. No percentages or time estimates are invented.
+
     It can run at any time later, without replaying the deployment:
         powershell.exe -ExecutionPolicy Bypass -File C:\ProgramData\WindowsDeploymentBuilder\Package\scripts\health\DeploymentHealth.ps1 -Mode Verify
         ... -Mode Dashboard   (verifies, then opens the technician report)
@@ -75,7 +84,7 @@ $script:WdhArgs = @{ Mode = $Mode; Trigger = $Trigger; ScanUpdates = [bool] $Sca
 if (-not (Get-Command Read-WddManifest -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot '..\common\DeploymentCommon.ps1') }
 Set-StrictMode -Version 2.0
 
-$script:WdhVersion = '1.4.0'
+$script:WdhVersion = '1.5.0'
 $script:WdhScriptRoot = $PSScriptRoot
 $script:WdhStates = @('Ready', 'ReadyWithWarnings', 'NeedsAttention', 'Incomplete', 'Unverifiable', 'Failed')
 $script:WdhExitCodes = @{ Ready = 0; ReadyWithWarnings = 10; NeedsAttention = 20; Incomplete = 30; Unverifiable = 50; Failed = 60 }
@@ -317,8 +326,16 @@ function Get-WdhOrchestratorScan {
     @{ lastSuccessfulScanUtc = $utc; isScanning = [bool] $m.IsScanning; isWorking = [bool] $m.IsWorking }
 }
 
-<# Display adapters: name and PnP device id (vendor and device ids), for the manufacturer software recommendations. #>
-function Get-WdhVideoControllers { @(Get-CimInstance -ClassName Win32_VideoController -Property Name, PNPDeviceID -ErrorAction Stop | ForEach-Object { @{ name = ([string] $_.Name).Trim(); pnpDeviceId = [string] $_.PNPDeviceID } }) }
+<#
+    Display adapters: name and PnP device id (vendor and device ids), for the manufacturer software
+    recommendations; health engine 1.5.0 also the driver version, the INF provider (AdapterCompatibility)
+    and the current mode, for the graphics readiness.
+#>
+function Get-WdhVideoControllers {
+    @(Get-CimInstance -ClassName Win32_VideoController -Property Name, PNPDeviceID, DriverVersion, AdapterCompatibility, CurrentHorizontalResolution, CurrentVerticalResolution -ErrorAction Stop | ForEach-Object {
+        @{ name = ([string] $_.Name).Trim(); pnpDeviceId = [string] $_.PNPDeviceID; driverVersion = [string] $_.DriverVersion; provider = [string] $_.AdapterCompatibility; currentWidth = [int] $_.CurrentHorizontalResolution; currentHeight = [int] $_.CurrentVerticalResolution }
+    })
+}
 
 <# Processors: name and manufacturer only. #>
 function Get-WdhProcessors { @(Get-CimInstance -ClassName Win32_Processor -Property Name, Manufacturer -ErrorAction Stop | ForEach-Object { @{ name = ([string] $_.Name).Trim(); manufacturer = [string] $_.Manufacturer } }) }
@@ -359,11 +376,11 @@ function Get-WdhRetryRuns {
     return $out
 }
 
-<# Present Plug and Play devices: name, class, service, problem code, the first hardware ID and the device instance id. #>
+<# Present Plug and Play devices: name, class, service, problem code, the first hardware ID (and, 1.5.0, up to five) and the device instance id. #>
 function Get-WdhPnpDevices {
     @(Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction Stop | Where-Object { $_.Present -ne $false } | ForEach-Object {
         @{ name = [string] $_.Name; class = [string] $_.PNPClass; service = [string] $_.Service; problemCode = [int] $_.ConfigManagerErrorCode
-           hardwareId = $(if ($_.HardwareID) { [string] @($_.HardwareID)[0] } else { '' }); deviceId = [string] $_.PNPDeviceID }
+           hardwareId = $(if ($_.HardwareID) { [string] @($_.HardwareID)[0] } else { '' }); hardwareIds = @(@($_.HardwareID) | Where-Object { $_ } | Select-Object -First 5 | ForEach-Object { [string] $_ }); deviceId = [string] $_.PNPDeviceID }
     })
 }
 
@@ -1131,7 +1148,9 @@ function Test-WdhUpdates {
         $in = @('security and quality updates'); $out = @()
         if ($pol.featureUpdates -eq 'install') { $in += 'feature updates' } else { $out += 'feature updates (a new Windows version) are skipped' }
         if ($pol.optionalUpdates -eq 'skip') { $out += 'optional updates are excluded by policy' } elseif ($pol.optionalUpdates) { $in += 'optional updates' }
-        if ($pol.drivers -eq 'exclude') { $out += 'drivers from Windows Update are excluded by policy' } elseif ($pol.drivers) { $in += 'drivers that Windows Update offers' }
+        if ($pol.drivers -eq 'exclude') { $out += 'drivers from Windows Update are excluded by policy' }
+        elseif ($pol.drivers -eq 'resolveMissing') { $in += 'Windows Update drivers for devices without a working driver (missing, unknown or generic)'; $out += 'drivers for devices that already work are not installed (policy resolveMissing)' }
+        elseif ($pol.drivers) { $in += 'drivers that Windows Update offers' }
         $pv = $(if ($pol.previewSource -eq 'optionalUpdates') { ' (this engine had no separate preview setting: previews followed the optional-update policy)' } else { '' })
         if ($pol.previewUpdates -eq $false) { $out += "preview updates are intentionally excluded by policy$pv" } elseif ($pol.previewUpdates -eq $true) { $in += "preview updates$pv" }
         Add-WdhFinding $C 'updates.scope' 'updates' 'Update policy' 'Info' 'Informational' "Installed by policy: $($in -join ', ')" $(if ($out.Count) { "Not installed by design: $($out -join '; '). This report does not claim that excluded updates are installed" } else { 'Nothing is excluded by policy' }) "Policy of the engine's result.json, else the deployment configuration (here: $($pol.source))" $(if ($curData) { $curFile } else { 'health-config.json' }) -Required $false | Out-Null
@@ -1189,8 +1208,10 @@ function Test-WdhUpdates {
     }
     $ex = Get-WdhRegValue 'HKLM' 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate'
     $blocked = $null -ne $ex -and [int] $ex -eq 1
-    if ([string] $wu['drivers'] -eq 'include' -and $blocked) { Add-WdhFinding $C 'updates.driverPolicy' 'updates' 'Drivers from Windows Update' 'Warning' 'Warning' 'Windows Update may offer drivers' 'Blocked by policy (ExcludeWUDriversInQualityUpdate = 1, set by an organization or an older profile)' 'HKLM Policies WindowsUpdate' 'Registry' 'Leave it if an organization manages updates; otherwise drivers come only from the driver stage or Device Manager.' -Required $false | Out-Null }
-    else { Add-WdhFinding $C 'updates.driverPolicy' 'updates' 'Drivers from Windows Update' 'Info' 'Informational' $(if ([string] $wu['drivers'] -eq 'include') { 'Windows Update may offer drivers' } else { 'Windows Update does not install drivers (configured)' }) $(if ($blocked) { 'Blocked by policy' } else { 'Allowed' }) 'HKLM Policies WindowsUpdate ExcludeWUDriversInQualityUpdate' 'Registry' -Required $false | Out-Null }
+    $wantDrivers = [string] $wu['drivers'] -in 'include', 'resolveMissing'
+    $driverWords = $(switch ([string] $wu['drivers']) { 'include' { 'Windows Update may offer drivers' } 'resolveMissing' { 'Windows Update drivers for devices with a missing, unknown or generic driver' } default { 'Windows Update does not install drivers (configured)' } })
+    if ($wantDrivers -and $blocked) { Add-WdhFinding $C 'updates.driverPolicy' 'updates' 'Drivers from Windows Update' 'Warning' 'Warning' $driverWords 'Blocked by policy (ExcludeWUDriversInQualityUpdate = 1, set by an organization or an older profile)' 'HKLM Policies WindowsUpdate' 'Registry' 'Leave it if an organization manages updates; otherwise drivers come only from the driver stage or Device Manager.' -Required $false | Out-Null }
+    else { Add-WdhFinding $C 'updates.driverPolicy' 'updates' 'Drivers from Windows Update' 'Info' 'Informational' $driverWords $(if ($blocked) { 'Blocked by policy' } else { 'Allowed' }) 'HKLM Policies WindowsUpdate ExcludeWUDriversInQualityUpdate' 'Registry' -Required $false | Out-Null }
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -1983,7 +2004,8 @@ function Find-WdhPreviousDevice {
       hardwareMalfunction the device reported a problem or could not start (10, 24, 41, 43)
       firmware            disabled by the firmware, or resources the firmware assigned (29, 12)
       unsupported         Windows blocked its driver as incompatible (48)
-      driverProblem       a driver is present but damaged, unsigned or failed to load
+      driverProblem       a driver is present but damaged or failed to load
+      signatureFailure    (1.5.0) code 52: the driver's signature could not be verified; never bypassed
       unknown             anything else, or an unrecognised device: investigate by its hardware ID
     Guidance only: nothing is repaired, installed or reset automatically.
 #>
@@ -2000,7 +2022,12 @@ function Get-WdhDeviceDiagnosis {
     if ($Code -in 29, 12) { return @{ kind = 'firmware'; label = 'Possible hardware or firmware problem (firmware setting or resources)'; next = 'Check the device''s setting in the UEFI/BIOS setup (enabled, resources). Windows Deployment Builder never changes firmware settings or installs firmware.'; recovery = '' } }
     if ($Code -eq 48) { return @{ kind = 'unsupported'; label = 'Unsupported: Windows blocked the driver as incompatible'; next = 'Look for a driver from the manufacturer that supports this Windows version; a blocked driver must not be forced.'; recovery = '' } }
     if ($Code -in 24, 41, 43) { return @{ kind = 'hardwareMalfunction'; label = 'Possible hardware or firmware problem'; next = 'Check the hardware (seating, cables, firmware settings) before replacing drivers.'; recovery = '' } }
-    if ($Code -in 1, 3, 18, 19, 31, 32, 37, 39, 40, 52) { return @{ kind = 'driverProblem'; label = 'Not working (driver problem)'; next = 'Open Device Manager for details; reinstall or update the driver from Windows Update or the manufacturer.'; recovery = '' } }
+    # Health engine 1.5.0: a driver whose signature Windows could not verify is its own kind, never a missing driver.
+    if ($Code -eq 52) {
+        $sas = $name -match '(?i)^SAS(KUTIL|DIFSV|ENUM|WINLO)' -or [string] $Device['deviceId'] -match '(?i)LEGACY_SAS(KUTIL|DIFSV|ENUM|WINLO)'
+        return @{ kind = 'signatureFailure'; label = 'Driver signature could not be verified (not loaded)'; next = "Windows could not verify this driver's digital signature, so it was not loaded. $(if ($sas) { 'SASKUTIL and SASDIFSV are kernel drivers of SUPERAntiSpyware: update it from superantispyware.com, or uninstall it if it is not needed.' } else { 'Update or uninstall the software or device that installed it (its publisher''s support page).' }) Do not turn off driver signature enforcement, Secure Boot or memory integrity."; recovery = '' }
+    }
+    if ($Code -in 1, 3, 18, 19, 31, 32, 37, 39, 40) { return @{ kind = 'driverProblem'; label = 'Not working (driver problem)'; next = 'Open Device Manager for details; reinstall or update the driver from Windows Update or the manufacturer.'; recovery = '' } }
     $unknownDevice = (-not $class -or $class -eq 'Unknown' -or -not $name -or $name -match '(?i)^unknown')
     if ($Code -eq 10 -and -not $unknownDevice) { return @{ kind = 'hardwareMalfunction'; label = 'Not working'; next = 'Open Device Manager for details; reinstall the driver or check the hardware.'; recovery = '' } }
     return @{ kind = 'unknown'; label = $(if ($unknownDevice) { 'Unknown device requiring investigation' } else { 'Not working' }); next = 'Open Device Manager for details and identify the device by its hardware ID before changing anything.'; recovery = '' }
@@ -2109,6 +2136,9 @@ function Test-WdhDisplayScaling {
     }
     $screens = @(ConvertTo-WdhList $d['displays'] | Where-Object { $_ } | ForEach-Object { "$($_['width'])x$($_['height'])$(if ($_['diagonalInches']) { " $($_['diagonalInches']) in" }) -> $(if ($null -ne $_['percent']) { "$($_['percent'])%" } else { 'unknown' })" })
     $observed = "$([string] $d['status']): $([string] $d['message'])$(if ($screens.Count) { " Displays: $($screens -join '; ')." })"
+    # Health engine 1.5.0 (display step 1.1.0): requested vs actual, sign-out, and why it was deferred.
+    if ($d.ContainsKey('requested')) { $observed += " Requested $(if ($null -ne $d['requested']) { "$($d['requested'])%" } else { '-' }), actual $(if ($null -ne $d['actual']) { "$($d['actual'])%" } else { 'not read' }), verified $([bool] $d['verified']), sign-out required $([bool] $d['signOutRequired'])." }
+    if ([string] $d['deferredReason']) { $observed += " Deferred: $([string] $d['deferredReason'])" }
     $status = switch ([string] $d['status']) { 'Applied' { 'Pass' } 'AlreadySet' { 'Pass' } 'KeptWindowsRecommendation' { 'Info' } default { 'Warning' } }
     Add-WdhFinding $C 'drivers.displayScaling' 'drivers' 'Display scaling' $status $(if ($status -eq 'Warning') { 'Warning' } else { 'Informational' }) $(if ($d['percent']) { "$($d['percent'])% (custom scaling, next sign-in)" } else { 'Scaling suited to each display' }) $observed 'WMI root\wmi (EDID) and the deployment user''s LogPixels, recorded at the end of the deployment' 'reports\display-scaling.json' $(if ($status -eq 'Warning') { [string] $d['followUp'] } else { '' }) -Required $false -TechnicianRequired ($status -eq 'Warning') | Out-Null
 }
@@ -2210,6 +2240,28 @@ function Test-WdhSecurity {
     elseif ($third.Count) { Add-WdhFinding $C 'security.antivirus' 'security' 'Antivirus' 'Pass' 'Critical' 'Real-time protection on' "Protected by $(($third | ForEach-Object { $_.name }) -join ', ') (registered with Windows Security; Defender hands over to it)" 'Windows Security Center (SecurityCenter2) product state' 'SecurityCenter2' | Out-Null }
     elseif (-not $def -and -not $sc) { Add-WdhFinding $C 'security.antivirus' 'security' 'Antivirus' 'Unverifiable' 'Critical' 'Real-time protection on' 'Neither Defender nor Windows Security Center could be read' 'Get-MpComputerStatus, SecurityCenter2' 'Defender, SecurityCenter2' 'Run the check again as administrator; open Windows Security to confirm.' | Out-Null }
     else { Add-WdhFinding $C 'security.antivirus' 'security' 'Antivirus' 'Fail' 'Critical' 'Real-time protection on' "No active antivirus: $(if ($def) { "Defender service $($def.amServiceEnabled), antivirus $($def.antivirusEnabled), real-time $($def.realTimeProtectionEnabled)" } else { 'Defender unavailable' }), and no other product is registered" 'Get-MpComputerStatus, Windows Security Center' 'Defender, SecurityCenter2' 'Turn real-time protection on in Windows Security (nothing was changed by this check). Do not deliver an unprotected computer.' | Out-Null }
+    # Health engine 1.5.0: the security stage's outcome as the deployment recorded it, beside Windows Security now.
+    if ($C.Manifest -and (Get-WddStage $C.Manifest 'security')) {
+        $r = Read-WdhSource $C 'security' 'reports\security-result.json' 'windows-deployment-builder/security-result'
+        $C.Security = [ordered]@{ selected = $true; recordedState = ''; recordedUtc = ''; products = @(); activeProtection = @(); securityCenterRead = [bool] $sc }
+        if ($sc) { $C.Security.activeProtection = @(@($sc.antivirus) | Where-Object { $_.enabled } | ForEach-Object { [string] $_.name }) }
+        if (-not $r.Data) {
+            Add-WdhFinding $C 'security.thirdParty' 'security' 'Security software (installed last)' $(if ($C.Snapshot.allFinal) { 'Warning' } else { 'Pending' }) 'Warning' 'Protection active (reported by Windows Security)' $(if ($r.Source.state -eq 'corrupt') { 'security-result.json is damaged' } else { 'No security result yet: the security stage runs last' }) 'reports\security-result.json' 'reports\security-result.json' 'Wait for the security stage, then open Windows Security.' -Required $false | Out-Null
+        } else {
+            $C.Security.recordedState = [string] $r.Data['state']; $C.Security.recordedUtc = [string] $r.Data['generatedUtc']
+            $parts = @(); $allOn = $true
+            foreach ($p in @(ConvertTo-WdhList $r.Data['products'])) {
+                if ($p -isnot [System.Collections.IDictionary]) { continue }
+                $brand = (([string] $p['name']).Trim() -split '\s+')[0].ToLowerInvariant() -replace '[^a-z0-9]', ''
+                $now = $(if (-not $sc) { $null } elseif (@(@($sc.antivirus) | Where-Object { $_.enabled -and $brand -and ([string] $_.name).ToLowerInvariant() -match [regex]::Escape($brand) }).Count) { 'on' } elseif (@(@($sc.antivirus) | Where-Object { $brand -and ([string] $_.name).ToLowerInvariant() -match [regex]::Escape($brand) }).Count) { 'registeredNotOn' } else { 'notRegistered' })
+                if ($now -ne 'on') { $allOn = $false }
+                $C.Security.products += , [ordered]@{ name = [string] $p['name']; recordedState = [string] $p['state']; protectionNow = $(if ($null -eq $now) { 'unverifiable' } else { $now }) }
+                $parts += "$($p['name']): recorded $($p['state']), now $(if ($null -eq $now) { 'not verifiable' } elseif ($now -eq 'on') { 'protection on' } elseif ($now -eq 'registeredNotOn') { 'registered, protection not on' } else { 'not registered with Windows Security' })"
+            }
+            $status = $(if ([string] $r.Data['state'] -eq 'pending') { 'Pending' } elseif ($allOn -and $parts.Count) { 'Pass' } else { 'Warning' })
+            Add-WdhFinding $C 'security.thirdParty' 'security' 'Security software (installed last)' $status 'Warning' 'Protection active (reported by Windows Security)' "$($parts -join '; '). $([string] $r.Data['message'])" 'reports\security-result.json beside Windows Security Center (SecurityCenter2) now' 'reports\security-result.json, SecurityCenter2' $(if ($status -eq 'Warning') { 'Open the security product and finish its setup (first start, account or activation); check Windows Security > Virus & threat protection. Nothing was changed by this check.' } else { '' }) -Required $false | Out-Null
+        }
+    }
     $fw = Invoke-WdhProbe $C 'firewall' { Get-WdhFirewall }
     if ($null -eq $fw) { Add-WdhFinding $C 'security.firewall' 'security' 'Firewall' 'Unverifiable' 'Critical' 'On for every profile' 'Could not be read' 'Get-NetFirewallProfile' 'Firewall' | Out-Null }
     else {
@@ -2597,6 +2649,70 @@ function Get-WdhOutstanding {
     return $out
 }
 
+<#
+    Health engine 1.5.0: the system readiness telemetry for the deployment monitor, from this
+    verification's own probes (devices, graphics adapters, Windows Security) and the deployment's
+    result files (display-scaling.json, security-result.json). Device problem kinds follow the
+    deployment's contract: missingDriver, hardwareFailure, signature, disabled, other. Counts and
+    states only: no percentages, no time estimates.
+#>
+$script:WdhReadinessKinds = @{ missingDriver = 'missingDriver'; enumerationFailure = 'hardwareFailure'; hardwareMalfunction = 'hardwareFailure'; firmware = 'hardwareFailure'; signatureFailure = 'signature'; driverProblem = 'other'; unsupported = 'other'; unknown = 'other' }
+function Get-WdhSystemReadiness {
+    param($C, [object[]] $Outstanding)
+    $devices = $C.Obs['devices']
+    $dv = [ordered]@{ checked = ($null -ne $devices); devices = 0; ok = 0; problems = @(); generic = @(); pendingRestart = @()
+                      counts = [ordered]@{ missingDriver = 0; hardwareFailure = 0; signature = 0; disabled = 0; other = 0; pendingRestart = 0; generic = 0 }; problemCodes = [ordered]@{}; summary = '' }
+    foreach ($d in @(ConvertTo-WdhList $devices)) {
+        if ($d -isnot [System.Collections.IDictionary]) { continue }
+        $dv.devices++
+        $code = [int] $d['problemCode']; $name = [string] $d['name']; $class = [string] $d['class']
+        if ($code -in 45, 47) { $dv.ok++; continue }
+        if ($code) { $k = [string] $code; $dv.problemCodes[$k] = [int] $dv.problemCodes[$k] + 1 }
+        $ids = @(@(ConvertTo-WdhList $d['hardwareIds']) + @([string] $d['hardwareId']) | Where-Object { $_ } | ForEach-Object { [string] $_ } | Select-Object -Unique)
+        $e = [ordered]@{ name = $(if ($name) { $name } else { 'Unknown device' }); class = $class; problemCode = $code; hardwareIds = @($ids); kind = ''; detail = ''; guidance = '' }
+        $unknown = ($class -eq 'Unknown' -or -not $name -or $name -match '(?i)^unknown device$')
+        if ($code -eq 22) { $e.kind = 'disabled'; $e.detail = 'disabledByUser'; $e.guidance = 'Disabled in Device Manager; not treated as broken.'; $dv.problems += , $e; $dv.counts.disabled++ }
+        elseif ($code -eq 14) { $e.detail = 'restartRequired'; $e.guidance = 'Restart the computer to finish installing its driver.'; $dv.pendingRestart += , $e; $dv.counts.pendingRestart++ }
+        elseif ($code -or $unknown) {
+            $diag = Get-WdhDeviceDiagnosis $d $(if ($code) { $code } else { 28 }) $null
+            $e.kind = $(if ($script:WdhReadinessKinds.ContainsKey([string] $diag.kind)) { $script:WdhReadinessKinds[[string] $diag.kind] } else { 'other' }); $e.detail = [string] $diag.kind; $e.guidance = [string] $diag.next
+            $dv.problems += , $e; $dv.counts[$e.kind] = [int] $dv.counts[$e.kind] + 1
+        }
+        elseif ($class -eq 'Display' -and ([string] $d['service'] -eq 'BasicDisplay' -or $name -like 'Microsoft Basic Display*')) { $e.detail = 'basicDisplay'; $e.guidance = 'Works with Windows'' generic display driver (no acceleration).'; $dv.generic += , $e; $dv.counts.generic++; $dv.ok++ }
+        else { $dv.ok++ }
+    }
+    $dv.summary = $(if (-not $dv.checked) { 'Device health is unverified: the device list could not be read.' }
+                    elseif (-not $dv.problems.Count -and -not $dv.pendingRestart.Count) { "No device problems detected ($($dv.devices) devices)." }
+                    else { "$($dv.problems.Count) device problem(s), $($dv.pendingRestart.Count) waiting for a restart, of $($dv.devices) devices." })
+    # Graphics (the adapters probed for the manufacturer recommendations; read again only if that probe did not run).
+    $gpus = Invoke-WdhProbe $C 'videoControllers' { Get-WdhVideoControllers }
+    $gl = @(ConvertTo-WdhList $gpus | Where-Object { $_ -is [System.Collections.IDictionary] })
+    $basicOf = { param($g) ([string] $g['name'] -match '(?i)^(Microsoft Basic Display Adapter|Standard VGA Graphics Adapter)$') -or ([string] $g['pnpDeviceId'] -like 'ROOT\BASICDISPLAY*') }
+    $vendorGpus = @($gl | Where-Object { -not (& $basicOf $_) })
+    $pg = $(if ($vendorGpus.Count) { $vendorGpus[0] } elseif ($gl.Count) { $gl[0] } else { $null })
+    $graphics = [ordered]@{ checked = ($null -ne $gpus); state = $(if ($null -eq $gpus) { 'unknown' } elseif (-not $gl.Count) { 'noAdapter' } elseif ($vendorGpus.Count) { 'ready' } else { 'basicDisplay' })
+                            adapter = $(if ($pg) { [string] $pg['name'] } else { '' }); provider = $(if ($pg) { [string] $pg['provider'] } else { '' }); version = $(if ($pg) { [string] $pg['driverVersion'] } else { '' })
+                            basicDisplay = $(if ($null -eq $gpus -or -not $gl.Count) { $null } else { -not $vendorGpus.Count })
+                            resolution = $(if ($pg -and [int] $pg['currentWidth'] -gt 0) { "$([int] $pg['currentWidth']) x $([int] $pg['currentHeight'])" } else { '' }) }
+    # Display scaling as the deployment recorded it.
+    $ds = Read-WddJson (Join-Path $C.Paths.Root 'reports\display-scaling.json')
+    $display = $(if ($ds -is [System.Collections.IDictionary]) { [ordered]@{ status = [string] $ds['status']; requested = $ds['requested']; actual = $ds['actual']; signOutRequired = [bool] $ds['signOutRequired']; verified = [bool] $ds['verified']; deferredReason = [string] $ds['deferredReason']; checkedUtc = [string] $ds['checkedUtc'] } } else { $null })
+    $sc = $C.Obs['securityCenter']
+    $security = $(if ($C.Security) { $C.Security } else { [ordered]@{ selected = $false; recordedState = 'notSelected'; recordedUtc = ''; products = @(); activeProtection = @(if ($sc) { @($sc.antivirus) | Where-Object { $_.enabled } | ForEach-Object { [string] $_.name } }); securityCenterRead = [bool] $sc } })
+    $restart = @($C.Findings | Where-Object { $_.id -eq 'windows.restart' -and $_.status -eq 'Pending' }).Count -gt 0
+    return [ordered]@{
+        checkedUtc = (Get-WdhTime).ToString('o')
+        devices = $dv
+        missingDrivers = @($dv.problems | Where-Object { $_.kind -eq 'missingDriver' } | ForEach-Object { [ordered]@{ name = $_.name; hardwareIds = @($_.hardwareIds); problemCode = $_.problemCode } })
+        graphics = $graphics
+        display = $display
+        security = $security
+        restartPending = ($restart -or $dv.pendingRestart.Count -gt 0)
+        outstandingTasks = @(@($Outstanding) | Where-Object { $_ } | ForEach-Object { [ordered]@{ name = [string] $_['name']; state = [string] $_['lifecycle']; action = [string] $_['action'] } })
+        note = 'Counts and states only; no percentages or time estimates.'
+    }
+}
+
 # ------------------------------------------------------------------------------------------------
 # Writing the reports, history and comparison
 # ------------------------------------------------------------------------------------------------
@@ -2684,6 +2800,8 @@ function New-WdhContext {
         # Engine 1.4.0 sections: device diagnoses, applications resolved since the deployment, Windows features / printers / system drive.
         DeviceDiagnoses = New-Object System.Collections.Generic.List[object]; Resolved = New-Object System.Collections.Generic.List[object]
         WindowsFeatures = New-Object System.Collections.Generic.List[object]; SystemDrive = $null
+        # Engine 1.5.0: the security stage's recorded outcome beside Windows Security now (systemReadiness).
+        Security = $null
     }
 }
 
@@ -2733,6 +2851,21 @@ function Format-WdhTextReport {
         $l.Add('')
         $l.Add('Device problems now, by kind (guidance only; nothing is repaired automatically)')
         foreach ($d in @(ConvertTo-WdhList $Report['deviceDiagnoses'])) { $l.Add("  $($d['kind']): $($d['name']) (code $($d['problemCode']); $($d['hardwareId']))"); $l.Add("      $($d['guidance'])") }
+    }
+    $sr = $Report['systemReadiness']
+    if ($sr) {
+        $l.Add('')
+        $l.Add('System readiness (counts and states only)')
+        $dc = $sr['devices']
+        if ($dc) { $l.Add("  Devices: $($dc['summary']) Missing driver $($dc['counts']['missingDriver']), hardware failure $($dc['counts']['hardwareFailure']), signature $($dc['counts']['signature']), disabled $($dc['counts']['disabled']), other $($dc['counts']['other']), waiting for a restart $($dc['counts']['pendingRestart']), generic driver $($dc['counts']['generic'])") }
+        foreach ($x in @(ConvertTo-WdhList $sr['missingDrivers'])) { $l.Add("  Missing driver: $($x['name']) [$(@($x['hardwareIds']) -join '; ')]") }
+        $g = $sr['graphics']
+        if ($g) { $l.Add("  Graphics: $($g['state'])$(if ($g['adapter']) { " - $($g['adapter']) ($($g['provider']) $($g['version']))" })$(if ($g['resolution']) { ", current mode $($g['resolution'])" })") }
+        $d = $sr['display']
+        if ($d) { $l.Add("  Display scaling: $($d['status']); requested $($d['requested']), actual $($d['actual']), verified $($d['verified']), sign-out required $($d['signOutRequired'])$(if ($d['deferredReason']) { ". $($d['deferredReason'])" })") }
+        $s = $sr['security']
+        if ($s) { $l.Add("  Security: $(if ($s['selected']) { "recorded $($s['recordedState'])" } else { 'no third-party product selected' }); protection on now (Windows Security): $(if (@($s['activeProtection']).Count) { @($s['activeProtection']) -join ', ' } else { 'none reported' })") }
+        $l.Add("  Restart pending: $($sr['restartPending']); outstanding tasks: $(@(ConvertTo-WdhList $sr['outstandingTasks']).Count)")
     }
     if (@(ConvertTo-WdhList $Report['windowsFeatures']).Count -or $Report['systemDrive']) {
         $l.Add('')
@@ -2820,6 +2953,9 @@ function Invoke-WdhVerify {
     $limitations += 'Verification is read-only and tested with simulated computers; physical validation on real hardware is outstanding.'
     $limitations += 'Applications are verified with the evidence their catalog entry names (uninstall records, Store packages, files, registry values) and by name; an installer that leaves no evidence is reported as unverified, never as missing on that basis alone, and per-user evidence that cannot be read now as pending.'
     if (-not $C.CheckAppUpdates) { $limitations += 'Application updates were not listed (run with -CheckAppUpdates as the deployment user for a read-only WinGet listing).' }
+    $outstanding = @(Get-WdhOutstanding $C)
+    $readiness = $null
+    try { $readiness = Get-WdhSystemReadiness $C $outstanding } catch { $limitations += "System readiness summary not built: $($_.Exception.Message)" }
     $report = [ordered]@{
         format = 'windows-deployment-builder/deployment-health'; schemaVersion = 1; engineVersion = $script:WdhVersion
         verificationId = ([guid]::NewGuid().ToString('N')).Substring(0, 16); deploymentId = [string] $Manifest.packageId; generatedUtc = $script:WdhNow.ToString('o'); trigger = $Trigger; readOnly = $true
@@ -2830,7 +2966,7 @@ function Invoke-WdhVerify {
         categories = @(Get-WdhCategories $C)
         findings = $findings
         applications = $C.Apps.ToArray()
-        outstanding = @(Get-WdhOutstanding $C)
+        outstanding = $outstanding
         manualActions = @($C.Manual | Group-Object { $_.id } | ForEach-Object { $_.Group[0] })
         checklist = @(Get-WdhChecklist $C)
         recovery = (Get-WdhRecoveryActions $C)
@@ -2853,6 +2989,8 @@ function Invoke-WdhVerify {
         resolvedSinceDeployment = $C.Resolved.ToArray()
         windowsFeatures = $C.WindowsFeatures.ToArray()
         systemDrive = $C.SystemDrive
+        # Engine 1.5.0: system readiness telemetry for the deployment monitor.
+        systemReadiness = $readiness
     }
     Write-WddJson $current $report
     # The template beside this script first: a newer audit (for example from a recovery download) run on a
