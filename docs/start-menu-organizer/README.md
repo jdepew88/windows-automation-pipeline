@@ -45,8 +45,9 @@ Name options:
   `desktop.ini` files are copied to `C:\ProgramData\WindowsDeploymentBuilder\StartMenu\Backups\<id>`
   with `backup-manifest.json` (hashes, planned and applied actions). If the backup fails, nothing
   changes (exit code 20).
-- **Restore** puts the original layout back and never overwrites a newer unrelated shortcut; it
-  reports collisions instead.
+- **Restore** works as an undo stack. `-Restore` undoes the last change; `-Restore -All` undoes every
+  run, newest first, back to the original layout. Shortcuts added in between stay, nothing newer and
+  unrelated is overwritten, and collisions are reported. An Apply that changes nothing creates no backup.
 - **Protected entries:** Windows folders (Accessibility, Windows Tools / Administrative Tools, System
   Tools, Startup), File Explorer, Settings, Microsoft Store, Control Panel, Windows Security, every
   WDB shortcut, and the pinned shortcuts.

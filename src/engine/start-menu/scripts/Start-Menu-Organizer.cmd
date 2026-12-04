@@ -28,8 +28,9 @@ echo.
 echo   1  Preview (shows what would change; changes nothing)
 echo   2  Apply the saved rules (backs up first)
 echo   3  Restore the layout before the last change
-echo   4  View the last report
-echo   5  Open the backups folder
+echo   4  Restore the original layout (undo every change, newest first)
+echo   5  View the last report
+echo   6  Open the backups folder
 echo   Q  Quit
 echo.
 set "WDB_CHOICE="
@@ -37,8 +38,9 @@ set /p "WDB_CHOICE=Choice: "
 if /i "%WDB_CHOICE%"=="1" goto preview
 if /i "%WDB_CHOICE%"=="2" goto apply
 if /i "%WDB_CHOICE%"=="3" goto restore
-if /i "%WDB_CHOICE%"=="4" goto report
-if /i "%WDB_CHOICE%"=="5" goto backups
+if /i "%WDB_CHOICE%"=="4" goto restoreall
+if /i "%WDB_CHOICE%"=="5" goto report
+if /i "%WDB_CHOICE%"=="6" goto backups
 if /i "%WDB_CHOICE%"=="Q" exit /b 0
 goto menu
 
@@ -61,6 +63,14 @@ set "WDB_OK="
 set /p "WDB_OK=Restore the Start menu as it was before the last change? (Y/N): "
 if /i not "%WDB_OK%"=="Y" goto menu
 "%WDB_PS%" -NoProfile -ExecutionPolicy Bypass -File "%WDB_DIR%Organize-StartMenu.ps1" -Restore -TargetUser "%WDB_TARGET%" -ReportPath "%WDB_REPORTS%" -BackupRoot "%WDB_BACKUPS%"
+echo Exit code %ERRORLEVEL%.
+goto menu
+
+:restoreall
+set "WDB_OK="
+set /p "WDB_OK=Undo every Start Menu Organizer change and restore the original layout? Shortcuts added since then stay. (Y/N): "
+if /i not "%WDB_OK%"=="Y" goto menu
+"%WDB_PS%" -NoProfile -ExecutionPolicy Bypass -File "%WDB_DIR%Organize-StartMenu.ps1" -Restore -All -TargetUser "%WDB_TARGET%" -ReportPath "%WDB_REPORTS%" -BackupRoot "%WDB_BACKUPS%"
 echo Exit code %ERRORLEVEL%.
 goto menu
 
