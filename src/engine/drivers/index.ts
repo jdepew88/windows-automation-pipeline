@@ -194,7 +194,7 @@ What happens
   1. First start: every present device is inspected (identifiers, driver, problem code).
      If no network adapter has a working driver, verified offline packages are tried first.
   2. ${p.windowsUpdate.enabled && p.drivers.useWindowsUpdate ? `Waits for the Windows Update stage to finish and for its restart (at most ${t.waitForUpdatesHours} h).` : 'Does not wait for Windows Update.'}
-     Windows Update drivers: ${resolveDrivers(p) === 'include' ? 'allowed (Windows Update may install drivers itself)' : 'not allowed by this deployment\'s update policy'}.
+     Windows Update drivers: ${resolveDrivers(p) === 'include' ? 'allowed (Windows Update may install drivers itself)' : resolveDrivers(p) === 'resolveMissing' ? 'allowed for devices that need one (Windows Update resolves missing drivers itself)' : 'not allowed by this deployment\'s update policy'}.
   3. Inspects again. What works is kept; nothing is replaced because a newer version exists.
   4. ${p.drivers.resolveMissing ? 'For a missing or broken driver only: the Windows driver store, the pinned offline bundle, then technician-verified packages (SHA-256, Microsoft-signed INF only).' : 'Resolution from verified sources is off: missing drivers are reported.'}
      Windows' own driver ranking makes the final choice (pnputil /add-driver /install).

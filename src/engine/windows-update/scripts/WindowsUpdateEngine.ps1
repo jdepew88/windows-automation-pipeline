@@ -112,6 +112,39 @@
     keep their attempt. When Windows needs a restart first, the ordinary restart path runs. A
     ServicingBusy failure that still happens uses at most one attempt of the update in total (later
     ones, up to servicingBusyRetries, are retried after the wait without counting).
+
+    Engine 2.4.0 (post-deployment 5: drivers, lifecycle, restart coordination):
+      - Driver policy resolveMissing (drivers=resolveMissing): a Windows Update driver (Type 2) is
+        installed only when its DriverHardwareID matches a hardware or compatible ID of a PRESENT
+        device (Win32_PnPEntity, read-only) that has a problem code, is an unknown device, or runs on a
+        generic fallback driver (Microsoft Basic Display Adapter / Basic Render, Standard VGA, an inbox
+        "Standard"/"Generic" driver for display, system, storage, net or media). Optional (BrowseOnly)
+        drivers are allowed for such devices. Every other offered driver is recorded as
+        "excluded: policy resolveMissing (...)" with its device. Drivers for absent hardware are never
+        installed. The search does not add Type='Software' for resolveMissing (only for exclude).
+        drivers=include installs every applicable Windows Update driver, optional ones included.
+      - Pass M (missing and necessary drivers) runs after pass A, in the order net, display,
+        system/chipset, storage, audio, other. Afterwards (in both lifecycles) the ready marker
+        <dataRoot>\state\windows-update.ready.json tells the application engine that it may start;
+        it is also written when readiness cannot finish (offline, an engine error, a final state).
+      - lifecycle=untilFinalization: when a search finds nothing eligible the stage is not final. It
+        enters Monitoring (status.json phase Monitoring, restart-safe) and searches again after a
+        restart, after a device change and every recheckIntervalHours; a run before nextSearchUtc
+        only checks the finalize signal and writes a heartbeat (no Windows Update search). When
+        <dataRoot>\state\finalize-requested.json appears the engine makes the final search, installs
+        what remains, restarts if needed, searches again and writes the final result. An empty search
+        means "no additional applicable updates were found during this search", never that nothing
+        can become applicable. maxRuntimeHours bounds active installation time, not monitoring
+        (bounded by maxMonitoringHours and the finalize signal). lifecycle=singleRun behaves as 2.3.0.
+      - Every search is a record (searches[] in state.json, status.json and result.json) with its
+        reason: initial, readiness, afterInstall, afterRestart, afterDriverChange, scheduled, final,
+        recovery. Searches never use up an update's attempts; an update that keeps failing becomes
+        unresolved and never stops later searches; failing searches back off (bounded).
+      - restartOwner=orchestrator: instead of shutdown.exe the engine saves its state, writes
+        <dataRoot>\state\restart-requests\windowsUpdate.json and stops at a safe point with phase
+        WaitingForRestart; it continues after the restart. Without restartOwner it restarts itself.
+      - Searches and downloads never hold the install lock; only each installation batch does, so
+        the application engine can install in between.
 #>
 [CmdletBinding()]
 param(
@@ -123,7 +156,12 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '2.3.0'
+$script:EngineVersion = '2.4.0'
+# Engine 2.4.0: when this run began, and whether it did active work (searching or installing).
+$script:WduRunStart = $null
+$script:WduActiveRun = $false
+$script:WduFinalizing = $false
+$script:WduLifecycleMode = 'singleRun'
 # Engine 2.2.0: the phase the status shows and when it began (Set-WduStatus).
 $script:WduPhase = ''
 $script:WduPhaseSince = ''
@@ -396,6 +434,18 @@ $script:ConfigDefaults = @{
     workFolder                  = 'Updates'              # below dataRoot
     markerName                  = 'windows-update.done'  # in dataRoot\state
     selection                   = 'configured'           # configured | normal (no drivers/optional) | drivers
+    # Engine 2.4.0
+    lifecycle                   = 'singleRun'            # singleRun | untilFinalization
+    recheckIntervalHours        = 3                      # scheduled searches while Monitoring
+    maxMonitoringHours          = 168                    # Monitoring without a finalize signal (the task's hourly trigger lasts 7 days)
+    searchBackoffMinutes        = 15                     # first backoff after a search that keeps failing (doubles, at most recheckIntervalHours)
+    maxSearchFailureRuns        = 3                      # final search: runs whose search kept failing before the stage stops
+    maxSearchRecords            = 100                    # search records kept in state.json
+    finalizeSignal              = ''                     # '' = <dataRoot>\state\finalize-requested.json (untilFinalization only)
+    readyMarker                 = ''                     # '' = <dataRoot>\state\windows-update.ready.json for the deployment run; 'none' = never
+    restartRequests             = ''                     # '' = <dataRoot>\state\restart-requests
+    restartOwner                = ''                     # 'orchestrator' = request restarts instead of restarting
+    searchReason                = ''                     # forces the reason of every search record (Retry Windows Update: recovery)
 }
 
 function Get-WduConfig {
@@ -414,6 +464,13 @@ function Get-WduPaths {
     $folder = $(if ($Config.ContainsKey('workFolder') -and $Config.workFolder) { [string] $Config.workFolder } else { 'Updates' })
     $marker = $(if ($Config.ContainsKey('markerName') -and $Config.markerName) { [string] $Config.markerName } else { 'windows-update.done' })
     $root = Join-Path $Config.dataRoot $folder
+    $stateDir = Join-Path $Config.dataRoot 'state'
+    # Engine 2.4.0: the ready marker belongs to the deployment's own run (Retry Windows Update has none).
+    $ready = $(if ($Config.ContainsKey('readyMarker') -and $Config.readyMarker) { [string] $Config.readyMarker } else { '' })
+    if ($ready -eq 'none') { $ready = '' }
+    elseif (-not $ready -and $folder -eq 'Updates') { $ready = Join-Path $stateDir 'windows-update.ready.json' }
+    $finalize = $(if ($Config.ContainsKey('finalizeSignal') -and $Config.finalizeSignal) { [string] $Config.finalizeSignal } else { Join-Path $stateDir 'finalize-requested.json' })
+    $requests = $(if ($Config.ContainsKey('restartRequests') -and $Config.restartRequests) { [string] $Config.restartRequests } else { Join-Path $stateDir 'restart-requests' })
     @{
         Root     = $root
         Logs     = Join-Path $root 'logs'
@@ -421,8 +478,12 @@ function Get-WduPaths {
         State    = Join-Path $root 'state.json'
         Status   = Join-Path $root 'status.json'
         Result   = Join-Path $root 'result.json'
-        MarkerDir = Join-Path $Config.dataRoot 'state'
-        Marker   = Join-Path (Join-Path $Config.dataRoot 'state') $marker
+        MarkerDir = $stateDir
+        Marker   = Join-Path $stateDir $marker
+        Ready    = $ready
+        Finalize = $finalize
+        RestartRequests = $requests
+        RestartRequest = Join-Path $requests 'windowsUpdate.json'
     }
 }
 
@@ -469,6 +530,21 @@ function Set-WduStatus {
         $o.installedPreviews = @($State.installed | Where-Object { $_ -is [hashtable] -and $_['preview'] }).Count
         # Given up so far (permanent or out of attempts), and updates that need a person.
         $o.failed = @($State.attempts.Values | Where-Object { $_ -and $_['gaveUp'] }).Count
+        # Engine 2.4.0: lifecycle telemetry for the deployment monitor and the orchestrator.
+        $o.lifecycle = Get-WduLifecycle $Phase $State
+        $o.lifecycleMode = $script:WduLifecycleMode
+        $o.currentActivity = $Detail
+        $o.heartbeatUtc = $o.updatedUtc
+        $o.lastSearchUtc = $State['lastSearchUtc']
+        $o.lastSuccessfulSearchUtc = $State['lastSuccessfulSearchUtc']
+        $o.nextSearchUtc = $(if ($State['monitoring']) { $State['nextSearchUtc'] } else { $null })
+        $o.lastProgressUtc = $State['lastProgressUtc']
+        $o.counts = Get-WduCounts $State
+        $o.pendingRestart = [bool] ($State['pendingRestart'] -or $Phase -in 'Rebooting', 'RebootDeferred', 'WaitingForRestart')
+        $o.finalVerification = Get-WduFinalVerification $State
+        $o.readyMarkerWritten = [bool] $State['readyMarker']
+        $o.hardware = Get-WduHardwareSummary $State
+        $o.searches = @(@($State['searches']) | Where-Object { $_ } | Select-Object -Last 10)
     }
     # Engine 1.2.0: what it is doing now. Download progress is never estimated (not exposed by the calls used).
     foreach ($k in 'current', 'attempt', 'maxAttempts', 'lastError', 'lastErrorUtc', 'queued') { if ($script:Activity.ContainsKey($k)) { $o[$k] = $script:Activity[$k] } }
@@ -517,6 +593,25 @@ function New-WduState {
         settingsRefresh = $null   # the last Update Orchestrator scan request (what Settings shows)
         settingsRefreshes = 0     # how many were made (at most 2 per run)
         installedAtRefresh = -1   # installed count when the last one was made
+        # Engine 2.4.0
+        searches        = @()     # search records { id, reason, startedUtc, completedUtc, found, ... }
+        lastSearchUtc   = $null
+        lastSuccessfulSearchUtc = $null
+        lastSearchBoot  = ''      # boot in which the last search ran (a new boot means afterRestart)
+        nextSearchUtc   = $null   # Monitoring: when the next scheduled search is due
+        nextSearchReason = ''     # reason of the next search (afterRestart after a requested restart)
+        searchFailureRuns = 0     # consecutive runs whose search kept failing (bounded backoff)
+        monitoring      = $false  # untilFinalization: nothing eligible was left after a search
+        monitoringSinceUtc = $null
+        finalization    = $null   # { status NotStarted|Running|Completed, requestedUtc, by, reason, seenUtc }
+        pendingRestart  = $null   # restart request written for the orchestrator (restartOwner)
+        readyMarker     = $null   # content of the ready marker once written
+        activeSeconds   = 0       # untilFinalization: time spent searching and installing (maxRuntimeHours)
+        lastProgressUtc = $null
+        lastHeartbeatUtc = $null
+        devices         = $null   # latest device report { atUtc, inventoryAvailable, count, stillMissing[] }
+        deviceSignature = ''      # devices that need a driver, as of the last search
+        driverDecisions = @{}     # driver update id -> { title, hardwareID, device, need, decision }
     }
 }
 
@@ -534,7 +629,8 @@ function Read-WduState {
     if ($null -eq $s.attempts) { $s.attempts = @{} }
     if ($null -eq $s.offered -or $s.offered -isnot [hashtable]) { $s.offered = @{} }
     $s.installed = @($s.installed | Where-Object { $_ })
-    foreach ($k in 'passes', 'engineExceptions', 'restarts') { $s[$k] = @($s[$k] | Where-Object { $_ }) }
+    foreach ($k in 'passes', 'engineExceptions', 'restarts', 'searches') { $s[$k] = @($s[$k] | Where-Object { $_ }) }
+    if ($s.driverDecisions -isnot [hashtable]) { $s.driverDecisions = @{} }
     return $s
 }
 
@@ -566,7 +662,8 @@ function Get-WduAvailableUpdates {
         $searcher.ServiceID = $script:MicrosoftUpdateServiceId
     }
     $criteria = "IsInstalled=0 and IsHidden=0"
-    if ($Config.drivers -ne 'include') { $criteria += " and Type='Software'" }
+    # Engine 2.4.0: only "exclude" leaves drivers out of the search; include and resolveMissing need them.
+    if ($Config.drivers -eq 'exclude') { $criteria += " and Type='Software'" }
     $result = $searcher.Search($criteria)
     if ($result.ResultCode -notin 2, 3) { throw "Windows Update search returned result code $($result.ResultCode)." }
     $list = @()
@@ -663,6 +760,8 @@ function Test-WduFeatureTitle {
 #>
 function Get-WduPass {
     param([hashtable] $U)
+    # Engine 2.4.0: M = drivers for present devices that need one (after A, before B).
+    if (Test-WduNeededDriver $U) { return 'M' }
     if ($U.IsDriver -or $U.IsOptional -or $U['IsPreview']) { return 'C' }
     $kbs = @($U.Kbs)
     if ($U.Title -match '(?i)\bServicing Stack Update\b' -or $U.Title -match '(?i)antimalware platform' -or $kbs -contains 'KB4052623') { return 'A' }
@@ -671,7 +770,7 @@ function Get-WduPass {
 
 function Get-WduPassName {
     param([string] $Pass)
-    switch ($Pass) { 'A' { 'Pass A - servicing prerequisites' } 'B' { 'Pass B - normal updates' } 'C' { 'Pass C - optional updates and drivers' } 'D' { 'Pass D - final verification' } default { '' } }
+    switch ($Pass) { 'A' { 'Pass A - servicing prerequisites' } 'M' { 'Pass M - missing and necessary drivers' } 'B' { 'Pass B - normal updates' } 'C' { 'Pass C - optional updates and drivers' } 'D' { 'Pass D - final verification' } default { '' } }
 }
 
 <# Why an update is a prerequisite (pass A), for the readiness record. #>
@@ -709,6 +808,198 @@ function Get-WduDeviceProblems {
         }
     } catch { Write-WduLog "Device check failed: $($_.Exception.Message)" 'WARN' }
     return , $list
+}
+
+# ------------------------------------------------------------------------------------------------
+# Engine 2.4.0: devices and the resolveMissing driver policy (read-only)
+# ------------------------------------------------------------------------------------------------
+
+<#
+    Every device Windows knows now (Win32_PnPEntity), with its driver provider when Windows reports
+    one (Win32_PnPSignedDriver). Read-only. Returns $null when the inventory cannot be read, so the
+    caller never mistakes "unknown" for "no device needs a driver".
+#>
+function Get-WduPnpDevices {
+    $providers = @{}
+    try {
+        foreach ($s in @(Get-CimInstance -ClassName Win32_PnPSignedDriver -ErrorAction Stop)) {
+            if ($s.DeviceID) { $providers[([string] $s.DeviceID).ToUpperInvariant()] = @{ provider = [string] $s.DriverProviderName; inf = [string] $s.InfName } }
+        }
+    } catch { Write-WduLog "Driver provider inventory unavailable: $($_.Exception.Message)" 'WARN' }
+    $list = @()
+    try {
+        foreach ($d in @(Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction Stop)) {
+            $id = [string] $d.DeviceID
+            $code = 0
+            try { $code = [int] $d.ConfigManagerErrorCode } catch { }
+            $present = $true
+            try { if ($null -ne $d.Present) { $present = [bool] $d.Present } } catch { }
+            $p = $providers[$id.ToUpperInvariant()]
+            $list += @{
+                name = [string] $d.Name; deviceId = $id; class = [string] $d.PNPClass; problemCode = $code; present = $present
+                hardwareIds = @($d.HardwareID | Where-Object { $_ } | ForEach-Object { [string] $_ })
+                compatibleIds = @($d.CompatibleID | Where-Object { $_ } | ForEach-Object { [string] $_ })
+                service = [string] $d.Service; manufacturer = [string] $d.Manufacturer
+                provider = $(if ($p) { [string] $p.provider } else { '' }); inf = $(if ($p) { [string] $p.inf } else { '' })
+            }
+        }
+    } catch {
+        Write-WduLog "Device inventory failed: $($_.Exception.Message)" 'WARN'
+        return $null
+    }
+    return , $list
+}
+
+# Problem codes that do not mean "this device needs a driver": disabled (22, 29), not present
+# (24, 45), being removed (21, 47) and waiting for a restart to finish its driver (14).
+$script:NotDriverProblemCodes = @(14, 21, 22, 24, 29, 45, 47)
+# Classes whose inbox "Standard"/"Generic" drivers count as a fallback for resolveMissing.
+$script:FallbackClasses = @('Display', 'System', 'HDC', 'SCSIAdapter', 'Net', 'MEDIA')
+
+<#
+    Why a device needs a driver, or '' when it has a working one.
+      absent   not present (never gets a driver)
+      problem  a Device Manager problem code (28 = no driver installed, 1, 10, 18, 31, 37, 39, 43 ...)
+      unknown  an unknown device (no class)
+      generic  runs on a generic fallback driver
+#>
+function Get-WduDeviceNeed {
+    param([System.Collections.IDictionary] $Device)
+    $code = [int] $Device['problemCode']
+    if (-not $Device['present'] -or $code -in 24, 45) { return @{ need = 'absent'; why = 'not present' } }
+    if ($script:NotDriverProblemCodes -contains $code) { return @{ need = ''; why = "problem code $code (not a missing driver)" } }
+    $class = [string] $Device['class']
+    $name = [string] $Device['name']
+    # A USB device that did not answer Windows (descriptor or reset failure) is a hardware, cable or
+    # port problem; no driver exists for these placeholder IDs.
+    if (@($Device['hardwareIds']) -match '(?i)^USB\\(DEVICE_DESCRIPTOR_FAILURE|RESET_FAILURE|SET_ADDRESS_FAILURE|CONFIG_DESCRIPTOR_FAILURE)') { return @{ need = ''; why = "problem code $code (the USB device did not answer Windows; hardware, not a missing driver)" } }
+    if ($code -ne 0) { return @{ need = 'problem'; why = $(if ($code -eq 28) { 'problem code 28: no driver installed' } else { "problem code $code" }) } }
+    if (-not $class -or $class -eq 'Unknown' -or $name -match '(?i)^Unknown device') { return @{ need = 'unknown'; why = 'unknown device' } }
+    $service = [string] $Device['service']
+    if ($service -in 'BasicDisplay', 'BasicRender', 'VgaSave' -or $name -match '(?i)Microsoft Basic (Display Adapter|Render Driver)|Standard VGA') {
+        return @{ need = 'generic'; why = "generic fallback driver ($name)" }
+    }
+    $provider = [string] $Device['provider']
+    $inbox = (-not $provider -or $provider -match '(?i)^Microsoft')
+    $standard = ([string] $Device['manufacturer'] -match '(?i)^\(?\s*(Standard|Generic)\b' -or $name -match '(?i)^(Standard|Generic)\b')
+    if ($inbox -and $standard -and $script:FallbackClasses -contains $class) { return @{ need = 'generic'; why = "inbox generic driver ($name, $([string] $Device['manufacturer']))" } }
+    return @{ need = ''; why = 'working driver' }
+}
+
+<# Priority of a device class in the missing-driver pass: net, display, system/chipset, storage, audio, other. #>
+function Get-WduDriverPriority {
+    param([string] $Class)
+    switch -Regex ($Class) {
+        '^(?i)Net$' { return @(0, 'net') }
+        '^(?i)Display$' { return @(1, 'display') }
+        '^(?i)System$' { return @(2, 'system') }
+        '^(?i)(HDC|SCSIAdapter)$' { return @(3, 'storage') }
+        '^(?i)(MEDIA|AudioEndpoint)$' { return @(4, 'audio') }
+    }
+    return @(5, 'other')
+}
+
+<#
+    Devices that still need a driver (present, and Get-WduDeviceNeed says why), for the ready marker,
+    the status and the result. $null when the inventory could not be read.
+#>
+function Get-WduDevicesNeedingDrivers {
+    param($Devices)
+    if ($null -eq $Devices) { return $null }
+    $out = @()
+    foreach ($d in @($Devices)) {
+        if ($d -isnot [System.Collections.IDictionary]) { continue }
+        $n = Get-WduDeviceNeed $d
+        if ($n.need -in 'problem', 'unknown', 'generic') {
+            $pr = Get-WduDriverPriority ([string] $d['class'])
+            $out += [ordered]@{ name = [string] $d['name']; deviceId = [string] $d['deviceId']; class = [string] $d['class']; problemCode = [int] $d['problemCode']; need = $n.need; why = $n.why; group = $pr[1]; hardwareIds = @(@($d['hardwareIds']) | Select-Object -First 3) }
+        }
+    }
+    return , $out
+}
+
+<# The device report kept in state.devices (read-only inventory; refreshed after every driver pass). #>
+function Update-WduDeviceReport {
+    param([hashtable] $State, $Devices = 'read')
+    if ($Devices -is [string] -and $Devices -eq 'read') { $Devices = Get-WduPnpDevices }
+    $need = Get-WduDevicesNeedingDrivers $Devices
+    $State.devices = [ordered]@{ atUtc = (Get-WduNow).ToString('o'); inventoryAvailable = ($null -ne $need); count = $(if ($null -ne $need) { @($need).Count } else { $null }); stillMissing = @($need | Where-Object { $_ }) }
+    $State.deviceSignature = Get-WduDeviceSignature $need
+    return $State.devices
+}
+
+<# Identity of "which devices need a driver" (a change triggers an afterDriverChange search). #>
+function Get-WduDeviceSignature {
+    param($Need)
+    if ($null -eq $Need) { return 'unavailable' }
+    if (@($Need | Where-Object { $_ }).Count -eq 0) { return 'none' }
+    return ((@($Need | ForEach-Object { "$([string] $_['deviceId'])|$([string] $_['need'])" }) | Sort-Object) -join ';')
+}
+
+<#
+    Matches every driver update to the present device it is for (DriverHardwareID against the
+    device's hardware and compatible IDs, case-insensitive) and records whether that device needs a
+    driver: $u.Match = { need, why, device, deviceId, class, problemCode, priority, group }.
+      need = problem | unknown | generic  the device needs it (pass M)
+      need = working                      the device has a working driver
+      need = absent                       no present device has this hardware ID
+      need = inventoryUnavailable         the device inventory could not be read
+#>
+function Add-WduDriverMatches {
+    param([object[]] $Updates, $Devices)
+    $index = @{}
+    if ($null -ne $Devices) {
+        foreach ($d in @($Devices)) {
+            if ($d -isnot [System.Collections.IDictionary]) { continue }
+            foreach ($h in @(@($d['hardwareIds']) + @($d['compatibleIds']))) {
+                if (-not $h) { continue }
+                $k = ([string] $h).ToUpperInvariant()
+                if (-not $index.ContainsKey($k)) { $index[$k] = @() }
+                $index[$k] += , $d
+            }
+        }
+    }
+    foreach ($u in @($Updates)) {
+        if ($u -isnot [hashtable] -or -not $u['IsDriver']) { continue }
+        $hw = $(if ($u['Driver'] -is [System.Collections.IDictionary]) { [string] $u['Driver']['hardwareID'] } else { '' })
+        $dc = $(if ($u['Driver'] -is [System.Collections.IDictionary]) { [string] $u['Driver']['class'] } else { '' })
+        if ($null -eq $Devices) { $u.Match = @{ need = 'inventoryUnavailable'; why = 'the device inventory could not be read'; hardwareID = $hw; priority = 5; group = 'other' }; continue }
+        $cands = @()
+        if ($hw -and $index.ContainsKey($hw.ToUpperInvariant())) { $cands = @($index[$hw.ToUpperInvariant()]) }
+        $best = $null; $bestNeed = $null
+        foreach ($d in $cands) {
+            $n = Get-WduDeviceNeed $d
+            if ($n.need -eq 'absent') { continue }
+            if (-not $best -or ($n.need -and -not $bestNeed.need)) { $best = $d; $bestNeed = $n }
+        }
+        if (-not $best) { $u.Match = @{ need = 'absent'; why = 'no present device has this hardware ID'; hardwareID = $hw; priority = 5; group = 'other' }; continue }
+        $cls = $(if ([string] $best['class']) { [string] $best['class'] } else { $dc })
+        $pr = Get-WduDriverPriority $cls
+        $u.Match = @{ need = $(if ($bestNeed.need) { $bestNeed.need } else { 'working' }); why = $bestNeed.why; device = [string] $best['name']; deviceId = [string] $best['deviceId']; class = $cls
+            problemCode = [int] $best['problemCode']; hardwareID = $hw; priority = [int] $pr[0]; group = [string] $pr[1] }
+    }
+}
+
+<# A driver update the missing-driver pass installs (its device needs a driver). #>
+function Test-WduNeededDriver {
+    param([hashtable] $U)
+    return [bool] ($U['IsDriver'] -and $U['Match'] -is [System.Collections.IDictionary] -and [string] $U['Match']['need'] -in 'problem', 'unknown', 'generic')
+}
+
+<# Install order: drivers by device priority (net, display, system, storage, audio, other), stable. #>
+function Sort-WduUpdatesByPriority {
+    param([object[]] $Updates)
+    $rows = @()
+    $i = 0
+    foreach ($u in @($Updates)) {
+        $p = 9
+        if ($u -is [hashtable] -and $u['IsDriver']) { $p = $(if ($u['Match'] -is [System.Collections.IDictionary] -and $null -ne $u['Match']['priority']) { [int] $u['Match']['priority'] } else { 5 }) }
+        $rows += [pscustomobject]@{ P = $p; I = $i; U = $u }
+        $i++
+    }
+    $out = @()
+    foreach ($r in @($rows | Sort-Object P, I)) { $out += , $r.U }
+    return , $out
 }
 
 <#
@@ -1106,11 +1397,24 @@ function Get-WduSkipReason {
     if ($Update.IsUpgrade -and $Config.featureUpdates -ne 'install') { return 'feature update (policy: skip)' }
     # Engine 2.1.0: firmware is never installed automatically, whatever the driver policy.
     if ($Update['IsFirmware']) { return 'firmware (never installed automatically)' }
-    if ($Update.IsDriver -and $Config.drivers -ne 'include') { return 'driver (policy: exclude)' }
+    if ($Update.IsDriver) {
+        # Engine 2.4.0: include = every applicable driver, optional ones included; resolveMissing =
+        # only drivers for present devices that need one (Add-WduDriverMatches), optional ones included.
+        switch ([string] $Config.drivers) {
+            'include' { }
+            'resolveMissing' {
+                $m = $Update['Match']
+                if ($m -isnot [System.Collections.IDictionary] -or $m['need'] -eq 'inventoryUnavailable') { return 'excluded: policy resolveMissing (the device inventory could not be read)' }
+                if ($m['need'] -eq 'absent') { return 'excluded: policy resolveMissing (no present device has this hardware ID; drivers for absent hardware are never installed)' }
+                if ($m['need'] -notin 'problem', 'unknown', 'generic') { return "excluded: policy resolveMissing (device has a working driver)" }
+            }
+            default { return 'driver (policy: exclude)' }
+        }
+    }
     # Engine 2.1.0: Windows and .NET Framework previews follow "Install preview updates" only.
     if ($Update['IsPreview']) {
         if (-not $Config['previewUpdates']) { return 'preview update (policy: preview updates excluded)' }
-    } elseif ($Update.IsOptional -and $Config.optionalUpdates -ne 'install') { return 'optional update (policy: skip)' }
+    } elseif ($Update.IsOptional -and -not $Update.IsDriver -and $Config.optionalUpdates -ne 'install') { return 'optional update (policy: skip)' }
     # Retry Windows Update: only the chosen kind is retried; the rest stays for another run.
     $sel = $(if ($Config.ContainsKey('selection')) { [string] $Config.selection } else { 'configured' })
     if ($sel -eq 'normal' -and $Update.IsDriver) { return 'not selected for this retry (Windows updates only, no drivers)' }
@@ -1158,6 +1462,7 @@ function Get-WduPlan {
         }
         $entry = @{ id = $u.Id; title = $u.Title; kbs = @($u.Kbs); reason = $reason; kind = (Get-WduKind $u); pass = (Get-WduPass $u); class = [string] $u['Class'] }
         if ($u.ContainsKey('Driver') -and $u.Driver) { $entry.device = $u.Driver }
+        if ($u['Match'] -is [System.Collections.IDictionary]) { $entry.match = Get-WduMatchRecord $u }
         if ($reason -like 'gave up*') {
             $a = $State.attempts[$u.Id]
             $entry.attempts = $a.count; $entry.lastResult = $a.lastResult; $entry.lastHResult = $a.lastHResult
@@ -1177,11 +1482,25 @@ function Get-WduPlan {
     $plan.Pass = ''
     $plan.Later = @()
     if (@($plan.Install).Count) {
-        $plan.Pass = @($plan.Install | ForEach-Object { Get-WduPass $_ } | Sort-Object)[0]
+        $plan.Pass = @($plan.Install | ForEach-Object { Get-WduPass $_ } | Sort-Object { Get-WduPassOrder $_ })[0]
         $plan.Later = @($plan.Install | Where-Object { (Get-WduPass $_) -ne $plan.Pass })
         $plan.Install = @($plan.Install | Where-Object { (Get-WduPass $_) -eq $plan.Pass })
+        # Engine 2.4.0: drivers in device priority order (net, display, system, storage, audio, other).
+        $sorted = Sort-WduUpdatesByPriority @($plan.Install)
+        $plan.Install = @($sorted)
     }
     $plan
+}
+
+<# Engine 2.4.0: the order of the passes (A, M, B, C, D). #>
+function Get-WduPassOrder { param([string] $Pass) switch ($Pass) { 'A' { 1 } 'M' { 2 } 'B' { 3 } 'C' { 4 } 'D' { 5 } default { 9 } } }
+
+<# Engine 2.4.0: pass A or M still has something to install, retry or finish after a restart. #>
+function Test-WduEarlyWorkLeft {
+    param($Plan)
+    foreach ($u in @(@($Plan.Install) + @($Plan.Later))) { if ($u -is [hashtable] -and (Get-WduPass $u) -in 'A', 'M') { return $true } }
+    foreach ($d in @($Plan.Deferred)) { if ($d -is [hashtable] -and $d.Update -is [hashtable] -and (Get-WduPass $d.Update) -in 'A', 'M') { return $true } }
+    return $false
 }
 
 function Get-WduLabel { param([hashtable] $U) $kb = if (@($U.Kbs).Count) { ($U.Kbs -join ',') + ' ' } else { '' }; "$kb$($U.Title)" }
@@ -1249,6 +1568,273 @@ function Register-WduFailure {
 }
 
 # ------------------------------------------------------------------------------------------------
+# Engine 2.4.0: lifecycle, search records, telemetry, ready marker, finalization, restart requests
+# ------------------------------------------------------------------------------------------------
+
+<# The match of a driver update, as recorded in plans, results and driverDecisions. #>
+function Get-WduMatchRecord {
+    param([hashtable] $U)
+    $m = $U['Match']
+    if ($m -isnot [System.Collections.IDictionary]) { return $null }
+    [ordered]@{ need = [string] $m['need']; why = [string] $m['why']; device = [string] $m['device']; deviceId = [string] $m['deviceId']; class = [string] $m['class']; problemCode = $m['problemCode']; hardwareID = [string] $m['hardwareID']; group = [string] $m['group'] }
+}
+
+<#
+    The lifecycle state of status.json (contract section 2.1). Monitoring and UpToDate are not final;
+    Completed, CompletedWithWarnings and Failed are.
+#>
+function Get-WduLifecycle {
+    param([string] $Phase, $State)
+    $fin = ($State -is [System.Collections.IDictionary] -and $State['finalization'] -is [System.Collections.IDictionary] -and [string] $State['finalization']['status'] -eq 'Running')
+    $mon = ($State -is [System.Collections.IDictionary] -and [bool] $State['monitoring'])
+    switch ($Phase) {
+        'Succeeded' { return 'Completed' }
+        'CompletedWithFollowUp' { return 'CompletedWithWarnings' }
+        'CompletedWithFailures' { return 'CompletedWithWarnings' }
+        'Failed' { return 'Failed' }
+        'Offline' { return 'Failed' }
+        'Monitoring' { return $(if ($fin) { 'FinalVerification' } else { 'Monitoring' }) }
+        'UpToDate' { return 'UpToDate' }
+        'Downloading' { return 'Downloading' }
+        'WaitingForLock' { return 'WaitingForLock' }
+    }
+    if ($Phase -in 'Scanning', 'Confirming') { return $(if ($fin) { 'FinalVerification' } else { 'Searching' }) }
+    if ($Phase -in 'Verifying', 'RefreshingSettings') { return $(if ($fin) { 'FinalVerification' } else { 'Verifying' }) }
+    if ($Phase -in 'Installing', 'WaitingForInstaller', 'WaitingForRetry', 'ResettingComponents') { return 'Installing' }
+    if ($Phase -in 'Rebooting', 'RebootDeferred', 'WaitingForRestart') { return 'RestartRequired' }
+    if ($fin) { return 'FinalVerification' }
+    if ($mon) { return 'Monitoring' }
+    return 'Initializing'
+}
+
+<# Named counts for status.json and result.json (failed = still being retried; unresolved = given up). #>
+function Get-WduCounts {
+    param($State)
+    $inst = @($State['installed'] | Where-Object { $_ -is [System.Collections.IDictionary] })
+    $att = @(@($State['attempts'].Values) | Where-Object { $_ -is [System.Collections.IDictionary] })
+    $lastOk = @(@($State['searches']) | Where-Object { $_ -is [System.Collections.IDictionary] -and -not $_['error'] -and $_['completedUtc'] } | Select-Object -Last 1)
+    [ordered]@{
+        installed = $inst.Count
+        drivers = @($inst | Where-Object { $_['driver'] }).Count
+        optional = @($inst | Where-Object { $_['optional'] -and -not $_['driver'] -and -not $_['preview'] }).Count
+        previews = @($inst | Where-Object { $_['preview'] }).Count
+        excludedByPolicy = $(if ($lastOk.Count) { [int] $lastOk[0]['excludedByPolicy'] } else { 0 })
+        failed = @($att | Where-Object { $_['lastResult'] -and [string] $_['lastResult'] -notin 'Succeeded', 'SucceededWithErrors' -and -not $_['gaveUp'] }).Count
+        unresolved = @($att | Where-Object { $_['gaveUp'] }).Count
+        searches = @(@($State['searches']) | Where-Object { $_ }).Count
+    }
+}
+
+function Get-WduFinalVerification {
+    param($State)
+    if ($State['final']) { return 'Completed' }
+    $fin = $State['finalization']
+    if ($fin -is [System.Collections.IDictionary] -and [string] $fin['status'] -eq 'Running') { return 'Running' }
+    if ([string] $State['pass'] -eq 'D') { return 'Running' }
+    return 'NotStarted'
+}
+
+<#
+    Hardware view: an empty driver search is not the same as every device having a driver. States:
+    NotChecked, InventoryUnavailable, NoDeviceNeedsADriver, DevicesStillNeedDrivers.
+#>
+function Get-WduHardwareSummary {
+    param($State)
+    $d = $State['devices']
+    if ($d -isnot [System.Collections.IDictionary]) { return [ordered]@{ state = 'NotChecked'; devicesNeedingDrivers = $null; text = 'Devices not checked yet.'; devices = @() } }
+    if (-not $d['inventoryAvailable']) { return [ordered]@{ state = 'InventoryUnavailable'; devicesNeedingDrivers = $null; atUtc = $d['atUtc']; text = 'The device inventory (Win32_PnPEntity) could not be read; device health is unknown.'; devices = @() } }
+    $list = @(@($d['stillMissing']) | Where-Object { $_ })
+    if ($list.Count -eq 0) { return [ordered]@{ state = 'NoDeviceNeedsADriver'; devicesNeedingDrivers = 0; atUtc = $d['atUtc']; text = 'No present device reports a problem code, an unknown device or a generic fallback driver.'; devices = @() } }
+    $names = @($list | Select-Object -First 5 | ForEach-Object { "$($_['name']) ($($_['why']))" }) -join '; '
+    [ordered]@{ state = 'DevicesStillNeedDrivers'; devicesNeedingDrivers = $list.Count; atUtc = $d['atUtc']
+        text = "$($list.Count) device(s) still have no working driver or only a generic one: $names. Windows Update offered no eligible driver for them in the last search; an empty search does not mean every device has its driver."
+        devices = @($list | ForEach-Object { [ordered]@{ name = $_['name']; class = $_['class']; problemCode = $_['problemCode']; need = $_['need']; why = $_['why']; group = $_['group']; hardwareIds = @($_['hardwareIds']) } }) }
+}
+
+<# Starts a search record (contract section 2.4); returns it (the same object is kept in State.searches). #>
+function Start-WduSearchRecord {
+    param([hashtable] $State, [hashtable] $Config, [string] $Reason)
+    if ($Config.ContainsKey('searchReason') -and $Config.searchReason) { $Reason = [string] $Config.searchReason }
+    $ids = @(@($State.searches) | Where-Object { $_ -is [System.Collections.IDictionary] } | ForEach-Object { [int] $_['id'] })
+    $id = 1 + $(if ($ids.Count) { [int] ($ids | Measure-Object -Maximum).Maximum } else { 0 })
+    $rec = [ordered]@{ id = $id; reason = $Reason; startedUtc = (Get-WduNow).ToString('o'); completedUtc = $null; found = 0; eligible = 0; installed = 0; drivers = 0
+        optional = 0; previews = 0; excludedByPolicy = 0; failed = 0; restartRequired = $false; error = ''; boot = (Get-WdbBootTime) }
+    $keep = [Math]::Max(10, [int] $Config.maxSearchRecords)
+    $State.searches = @(@(@($State.searches) | Where-Object { $_ }) + @($rec) | Select-Object -Last $keep)
+    $State.lastSearchUtc = $rec.startedUtc
+    $script:WduSearch = $rec
+    return $rec
+}
+
+function Complete-WduSearchRecord {
+    param([hashtable] $State, $Record, [object[]] $Updates, $Plan, [string] $ErrorText = '')
+    if (-not $Record) { return }
+    $now = (Get-WduNow).ToString('o')
+    $Record.completedUtc = $now
+    if ($ErrorText) { $Record.error = $ErrorText; return }
+    $Record.found = @($Updates | Where-Object { $_ }).Count
+    if ($Plan) {
+        $Record.eligible = @($Plan.Install).Count + @($Plan.Later).Count + @($Plan.Deferred).Count
+        $Record.excludedByPolicy = @($Plan.Skipped).Count
+    }
+    $State.lastSuccessfulSearchUtc = $now
+    $State.lastSearchBoot = [string] $Record['boot']
+    $State.lastProgressUtc = $now
+    $State.searchFailureRuns = 0
+}
+
+<# Adds what an installation round did to the search record that found the updates. #>
+function Add-WduSearchRoundResult {
+    param($Record, [object[]] $Installed, [int] $Failed, [bool] $RestartRequired)
+    if (-not $Record) { return }
+    $list = @($Installed | Where-Object { $_ })
+    $Record.installed = [int] $Record['installed'] + $list.Count
+    $Record.drivers = [int] $Record['drivers'] + @($list | Where-Object { $_['driver'] }).Count
+    $Record.optional = [int] $Record['optional'] + @($list | Where-Object { $_['optional'] -and -not $_['driver'] -and -not $_['preview'] }).Count
+    $Record.previews = [int] $Record['previews'] + @($list | Where-Object { $_['preview'] }).Count
+    $Record.failed = [int] $Record['failed'] + $Failed
+    if ($RestartRequired) { $Record.restartRequired = $true }
+}
+
+<#
+    The ready marker (contract section 2.2): written once, after readiness, pass A (with its restart)
+    and the missing-driver pass; also when readiness cannot finish, so applications never wait for a
+    broken stage. Best effort: a failure to write it is logged, never fatal.
+#>
+function Write-WduReadyMarker {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Reason, [switch] $Degraded)
+    if (-not $Paths['Ready'] -or $State['readyMarker']) { return }
+    try { [void] (Update-WduDeviceReport $State) } catch { }
+    $o = [ordered]@{
+        writtenUtc = (Get-WduNow).ToString('o')
+        reason = $Reason
+        driversInstalled = @($State.installed | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['driver'] }).Count
+        devicesStillMissing = $(if ($State['devices'] -is [System.Collections.IDictionary]) { $State.devices['count'] } else { $null })
+        degraded = [bool] $Degraded
+        engineVersion = $script:EngineVersion
+        lifecycle = [string] $Config.lifecycle
+    }
+    try {
+        $dir = Split-Path -Parent $Paths.Ready
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        Write-WduJson $Paths.Ready $o
+        $State.readyMarker = $o
+        Write-WduLog "Ready marker written: $Reason (drivers installed $($o.driversInstalled), devices still needing a driver $(if ($null -ne $o.devicesStillMissing) { $o.devicesStillMissing } else { 'unknown' }))."
+        Add-WdbActivity $Config.dataRoot 'windowsUpdate' "Windows Update readiness done ($Reason); applications may install now." $(if ($Degraded) { 'warning' } else { 'info' })
+    } catch { Write-WduLog "Could not write the ready marker: $($_.Exception.Message)" 'WARN' }
+}
+
+<# The orchestrator's finalize signal (contract section 2.5), or $null. #>
+function Get-WduFinalizeSignal {
+    param([hashtable] $Paths)
+    if (-not $Paths['Finalize'] -or -not (Test-Path -LiteralPath $Paths.Finalize)) { return $null }
+    $s = $null
+    try { $s = Read-WduJson $Paths.Finalize } catch { }
+    if ($s -isnot [hashtable]) { $s = @{} }
+    return $s
+}
+
+function Start-WduFinalization {
+    param([hashtable] $Config, [hashtable] $State, [hashtable] $Signal, [string] $By = '', [string] $Why = '')
+    $State.finalization = [ordered]@{
+        status = 'Running'
+        requestedUtc = $(if ($Signal -and $Signal['requestedUtc']) { [string] $Signal['requestedUtc'] } else { (Get-WduNow).ToString('o') })
+        by = $(if ($By) { $By } elseif ($Signal -and $Signal['by']) { [string] $Signal['by'] } else { 'orchestrator' })
+        reason = $(if ($Why) { $Why } elseif ($Signal -and $Signal['reason']) { [string] $Signal['reason'] } else { '' })
+        seenUtc = (Get-WduNow).ToString('o')
+    }
+    $State.monitoring = $false
+    $State.searchFailureRuns = 0
+    Write-WduLog "Finalization requested by $($State.finalization.by)$(if ($State.finalization.reason) { ": $($State.finalization.reason)" }). Final search, remaining installations, restarts, then the final result."
+    Add-WdbActivity $Config.dataRoot 'windowsUpdate' 'Windows Update final verification started: final search, remaining updates and drivers, then the final result.' 'info'
+}
+
+function Test-WduFinalizing {
+    param($State)
+    return ($State['finalization'] -is [System.Collections.IDictionary] -and [string] $State['finalization']['status'] -eq 'Running')
+}
+
+<#
+    untilFinalization: whether this run searches, and why. Returns @{ Run; Reason }. A run before
+    nextSearchUtc only checks the finalize signal (and devices) and writes a heartbeat.
+#>
+function Get-WduRunDecision {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Boot)
+    $now = Get-WduNow
+    if (-not (Test-WduFinalizing $State)) {
+        $sig = Get-WduFinalizeSignal $Paths
+        if ($null -ne $sig) { Start-WduFinalization $Config $State $sig }
+        elseif ($State.monitoring -and $State.firstStartUtc -and ($now - (ConvertTo-WduDate $State.firstStartUtc)).TotalHours -ge [double] $Config.maxMonitoringHours) {
+            Start-WduFinalization $Config $State $null 'engine' "no finalize signal within $($Config.maxMonitoringHours) h (maxMonitoringHours)"
+        }
+    }
+    $due = (-not $State.nextSearchUtc) -or $now -ge (ConvertTo-WduDate $State.nextSearchUtc)
+    if (Test-WduFinalizing $State) {
+        if ([int] $State.searchFailureRuns -gt 0 -and -not $due) { return @{ Run = $false; Reason = '' } }
+        return @{ Run = $true; Reason = $(if ($State.nextSearchReason -eq 'afterRestart') { 'afterRestart' } else { 'final' }) }
+    }
+    if (-not $State.monitoring) { return @{ Run = $true; Reason = [string] $State.nextSearchReason } }
+    if ($State.nextSearchReason -eq 'afterRestart' -or ($State.lastSearchBoot -and [string] $State.lastSearchBoot -ne $Boot)) { return @{ Run = $true; Reason = 'afterRestart' } }
+    if ($Config.drivers -ne 'exclude' -and $State.deviceSignature -and $State.deviceSignature -ne 'unavailable') {
+        $sig = Get-WduDeviceSignature (Get-WduDevicesNeedingDrivers (Get-WduPnpDevices))
+        if ($sig -ne 'unavailable' -and $sig -ne [string] $State.deviceSignature) { return @{ Run = $true; Reason = 'afterDriverChange' } }
+    }
+    if ($due) { return @{ Run = $true; Reason = 'scheduled' } }
+    return @{ Run = $false; Reason = '' }
+}
+
+<#
+    untilFinalization: nothing eligible after a search. The stage stays open (not final) and searches
+    again later; the wording never claims that nothing can become applicable.
+#>
+function Enter-WduMonitoring {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, $Plan)
+    $now = Get-WduNow
+    if (-not $State.monitoring) { $State.monitoringSinceUtc = $now.ToString('o') }
+    $State.monitoring = $true
+    $State.nextSearchUtc = $now.AddHours([double] $Config.recheckIntervalHours).ToString('o')
+    $State.nextSearchReason = ''
+    $State.pass = ''
+    try { [void] (Update-WduDeviceReport $State) } catch { }
+    $unresolved = @($Plan.GaveUp).Count + @($Plan.Interaction).Count
+    $hw = Get-WduHardwareSummary $State
+    $text = "No additional applicable updates were found during this search$(if ($unresolved) { " ($unresolved update(s) unresolved after their attempts)" }). Windows Update stays open while the deployment runs: next search at $($State.nextSearchUtc) (earlier after a restart or a device change), final search when the deployment finalizes."
+    if ($hw.state -eq 'DevicesStillNeedDrivers') { $text += " $($hw.devicesNeedingDrivers) device(s) still need a driver; Windows Update offered none for them in this search." }
+    Set-WduStatus 'UpToDate' $text $State
+    Save-WduState $State $Paths
+    Write-WduLog "Monitoring: $text"
+    Add-WdbActivity $Config.dataRoot 'windowsUpdate' $text 'info'
+    Set-WduStatus 'Monitoring' $text $State
+    return 'Monitoring'
+}
+
+<#
+    restartOwner=orchestrator (contract section 4): the state is saved first, then the request is
+    written; the engine stops at a safe point (WaitingForRestart) and continues after the restart.
+#>
+function Request-WduOrchestratorRestart {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Reason)
+    $req = [ordered]@{ owner = 'windowsUpdate'; reason = $Reason; requestedUtc = (Get-WduNow).ToString('o'); bootTimeUtc = (Get-WdbBootTime); resume = 'search' }
+    $State.pendingRestart = $req
+    $State.nextSearchReason = 'afterRestart'
+    $State.restarts = @(@($State.restarts) + @([ordered]@{ atUtc = $req.requestedUtc; reason = $Reason; pass = $State.pass; number = [int] $State.reboots + 1; requestedFrom = 'orchestrator' }))
+    if ($script:WduSearch) { $script:WduSearch.restartRequired = $true }
+    Save-WduState $State $Paths
+    try {
+        if (-not (Test-Path -LiteralPath $Paths.RestartRequests)) { New-Item -ItemType Directory -Path $Paths.RestartRequests -Force | Out-Null }
+        Write-WduJson $Paths.RestartRequest $req
+    } catch {
+        Write-WduLog "Could not write the restart request: $($_.Exception.Message)" 'ERROR'
+        throw
+    }
+    $text = "A restart is required ($Reason). The deployment restarts the computer when nothing is being installed; Windows Update continues after the restart."
+    Write-WduLog "Restart requested from the deployment orchestrator: $Reason."
+    Add-WdbActivity $Config.dataRoot 'windowsUpdate' $text 'info'
+    Set-WduStatus 'WaitingForRestart' $text $State
+    return 'WaitingForRestart'
+}
+
+# ------------------------------------------------------------------------------------------------
 # Outcomes
 # ------------------------------------------------------------------------------------------------
 
@@ -1308,6 +1894,29 @@ function Complete-Wdu {
     $result.updateState = $us.state
     $result.updateStateText = $us.text
     $result.summary = $us.summary
+    # Engine 2.4.0: lifecycle, search records, device report, ready marker, finalization.
+    if (-not $State['readyMarker']) {
+        Write-WduReadyMarker $Config $Paths $State "Windows Update stage finished ($Status) before its readiness passes completed: $Reason" -Degraded:($Status -notin 'Succeeded', 'CompletedWithFollowUp', 'CompletedWithFailures')
+    }
+    if (Test-WduFinalizing $State) { $State.finalization.status = 'Completed'; $State.finalization.completedUtc = $now }
+    $State.monitoring = $false
+    $State.nextSearchUtc = $null
+    try { [void] (Update-WduDeviceReport $State) } catch { }
+    $result.lifecycle = Get-WduLifecycle $Status $State
+    $result.lifecycleMode = [string] $Config.lifecycle
+    $result.finalVerification = $(if ($Plan -and $Plan.ContainsKey('Verification')) { 'Completed' } else { 'NotStarted' })
+    $result.finalization = $State['finalization']
+    $result.lastSearchUtc = $State['lastSearchUtc']
+    $result.lastSuccessfulSearchUtc = $State['lastSuccessfulSearchUtc']
+    $result.searches = @(@($State['searches']) | Where-Object { $_ })
+    $result.readyMarker = $State['readyMarker']
+    $result.hardware = Get-WduHardwareSummary $State
+    $result.driverDecisions = @(@($State.driverDecisions.Values) | Where-Object { $_ } | Sort-Object { [string] $_['title'] })
+    $c2 = Get-WduCounts $State
+    foreach ($k in 'drivers', 'optional', 'previews', 'excludedByPolicy', 'unresolved', 'searches') { $result.counts[$k] = $c2[$k] }
+    $result.policy.lifecycle = [string] $Config.lifecycle
+    $result.policy.recheckIntervalHours = $Config['recheckIntervalHours']
+    $result.policy.restartOwner = [string] $Config['restartOwner']
     Write-WduJson $Paths.Result $result
     $State.final = $Status
     Save-WduState $State $Paths
@@ -1377,6 +1986,8 @@ function Request-WduReboot {
     if ([int] $State.reboots -ge [int] $Config.maxReboots) {
         return Complete-Wdu $Config $Paths $State 'Failed' "Reboot limit ($($Config.maxReboots)) reached while a restart is still required ($Reason)." $Plan
     }
+    # Engine 2.4.0: the deployment orchestrator owns restarts (schema 16 packages, untilFinalization).
+    if ([string] $Config['restartOwner'] -eq 'orchestrator') { return Request-WduOrchestratorRestart $Config $Paths $State $Reason }
     # Never restart while an application is being installed.
     $lock = Enter-WdbInstallLock $Config.dataRoot 'WindowsUpdate' ([int] $Config.lockWaitMinutes * 60)
     if (-not $lock) {
@@ -1387,6 +1998,8 @@ function Request-WduReboot {
     try {
         $State.reboots = [int] $State.reboots + 1
         $State.restarts = @(@($State.restarts) + @([ordered]@{ atUtc = (Get-WduNow).ToString('o'); reason = $Reason; pass = $State.pass; number = $State.reboots }))
+        $State.nextSearchReason = 'afterRestart'
+        if ($script:WduSearch) { $script:WduSearch.restartRequired = $true }
         Save-WduState $State $Paths
         Write-WduLog "Restart $($State.reboots)/$($Config.maxReboots): $Reason. Resuming after boot."
         Set-WduStatus 'Rebooting' $Reason $State
@@ -1404,6 +2017,12 @@ function Request-WduReboot {
 
 function Test-WduDeadline {
     param([hashtable] $Config, [hashtable] $State)
+    # Engine 2.4.0: untilFinalization bounds the active time (searching and installing), not
+    # monitoring; before the first successful search (readiness, offline) the wall clock counts.
+    if ([string] $Config.lifecycle -eq 'untilFinalization' -and $State.readiness -and $State.readiness['searchSucceeded']) {
+        $run = $(if ($script:WduRunStart) { ((Get-WduNow) - $script:WduRunStart).TotalSeconds } else { 0 })
+        return (([double] $State['activeSeconds'] + $run) / 3600) -ge [double] $Config.maxRuntimeHours
+    }
     ((Get-WduNow) - (ConvertTo-WduDate $State.firstStartUtc)).TotalHours -ge [double] $Config.maxRuntimeHours
 }
 
@@ -1489,6 +2108,7 @@ function Get-WduExclusionGroup {
         'preview update*' { return 'previews' }
         'optional update*' { return 'optional' }
         'driver (policy*' { return 'drivers' }
+        'excluded: policy resolveMissing*' { return 'drivers' }
         'firmware*' { return 'firmware' }
         'Insider*' { return 'insider' }
         'excluded by configuration*' { return 'excludedKbs' }
@@ -1732,15 +2352,57 @@ function Invoke-WduRun {
         Unregister-WduTask $Config
         return 'AlreadyFinished'
     }
+    $script:WduRunStart = Get-WduNow
+    $script:WduActiveRun = $false
+    $script:WduSearch = $null
+    $until = ([string] $Config.lifecycle -eq 'untilFinalization')
+    $boot = Get-WdbBootTime
+
+    # Engine 2.4.0: a restart requested from the deployment orchestrator (restartOwner). In the same
+    # boot the engine only waits; in a new boot the restart happened and the run searches again.
+    if ($State['pendingRestart'] -is [System.Collections.IDictionary]) {
+        if ([string] $State.pendingRestart['bootTimeUtc'] -eq $boot) {
+            $State.lastHeartbeatUtc = (Get-WduNow).ToString('o')
+            Save-WduState $State $Paths
+            Set-WduStatus 'WaitingForRestart' "Waiting for the deployment to restart the computer ($($State.pendingRestart['reason'])); Windows Update continues after the restart." $State
+            return 'WaitingForRestart'
+        }
+        $State.reboots = [int] $State.reboots + 1
+        Write-WduLog "The requested restart happened ($($State.pendingRestart['reason'])); continuing (restart $($State.reboots))."
+        $State.pendingRestart = $null
+        $State.nextSearchReason = 'afterRestart'
+        try {
+            $old = Read-WduJson $Paths.RestartRequest
+            if ($old -and [string] $old['bootTimeUtc'] -ne $boot) { Remove-Item -LiteralPath $Paths.RestartRequest -Force -ErrorAction SilentlyContinue }
+        } catch { }
+        Save-WduState $State $Paths
+    }
+
+    # Engine 2.4.0 untilFinalization: a run before the next search is due only checks the finalize
+    # signal (and the devices) and writes a heartbeat; it never searches Windows Update.
+    $reason = [string] $State['nextSearchReason']
+    if ($until -and $State.firstStartUtc) {
+        $decision = Get-WduRunDecision $Config $Paths $State $boot
+        if (-not $decision.Run) {
+            $State.lastHeartbeatUtc = (Get-WduNow).ToString('o')
+            Save-WduState $State $Paths
+            Set-WduStatus 'Monitoring' $(if (Test-WduFinalizing $State) { "Final search: the last search failed; it is tried again at $($State.nextSearchUtc)." } else { "Monitoring: no additional applicable updates were found during the last search; next search at $($State.nextSearchUtc) (earlier after a restart or a device change)." }) $State
+            return 'Monitoring'
+        }
+        $reason = [string] $decision.Reason
+        Save-WduState $State $Paths
+    }
+    $script:WduActiveRun = $true
+
     $first = -not $State.firstStartUtc
     if ($first) { $State.firstStartUtc = (Get-WduNow).ToString('o') }
     $State.starts = [int] $State.starts + 1
     Save-WduState $State $Paths
-    Write-WduLog "==== Engine $($script:EngineVersion) start $($State.starts) (reboots so far: $($State.reboots)) ===="
+    Write-WduLog "==== Engine $($script:EngineVersion) start $($State.starts) (reboots so far: $($State.reboots))$(if ($until) { ', lifecycle untilFinalization' }) ===="
     Set-WduStatus 'Starting' "Start $($State.starts)" $State
     if ($first) {
         Write-WduEvent 1000 'Windows Update automation started.'
-        Write-WduLog ("Policy: drivers={0}, feature updates={1}, optional={2}, Microsoft Update={3}; limits: {4} reboots, {5} attempts/update, {6} h." -f $Config.drivers, $Config.featureUpdates, $Config.optionalUpdates, $Config.microsoftUpdate, $Config.maxReboots, $Config.maxAttemptsPerUpdate, $Config.maxRuntimeHours)
+        Write-WduLog ("Policy: drivers={0}, feature updates={1}, optional={2}, Microsoft Update={3}, lifecycle={7} (searches every {8} h while monitoring); limits: {4} reboots, {5} attempts/update, {6} h." -f $Config.drivers, $Config.featureUpdates, $Config.optionalUpdates, $Config.microsoftUpdate, $Config.maxReboots, $Config.maxAttemptsPerUpdate, $Config.maxRuntimeHours, $Config.lifecycle, $Config.recheckIntervalHours)
         # Lets the first sign-in settle. Not readiness: readiness is checked below.
         Wait-Wdu ([int] $Config.initialDelaySeconds)
     }
@@ -1763,7 +2425,16 @@ function Invoke-WduRun {
         $State.offlineStarts = [int] $State.offlineStarts + 1
         Save-WduState $State $Paths
         Write-WduLog "No network after $($Config.networkWaitMinutes) min. The task retries at the next start or within the hour." 'WARN'
+        # Engine 2.4.0: applications never wait for a stage that cannot search.
+        if (-not $State['readyMarker']) { Write-WduReadyMarker $Config $Paths $State "offline: no network within $($Config.networkWaitMinutes) minutes; Windows Update retries later and applications need not wait" -Degraded; Save-WduState $State $Paths }
         Set-WduStatus 'WaitingForNetwork' 'No network; will retry' $State
+        if ($until -and $State.everOnline) {
+            # Offline after readiness: not active installation time; bounded by maxMonitoringHours.
+            $script:WduActiveRun = $false
+            if (((Get-WduNow) - (ConvertTo-WduDate $State.firstStartUtc)).TotalHours -ge [double] $Config.maxMonitoringHours) {
+                return Complete-Wdu $Config $Paths $State 'Failed' "No network for the final search before the monitoring limit ($($Config.maxMonitoringHours) h)."
+            }
+        }
         if (Test-WduDeadline $Config $State) {
             if ($State.everOnline) { return Complete-Wdu $Config $Paths $State 'Failed' "Runtime limit ($($Config.maxRuntimeHours) h) reached while offline." }
             return Complete-Wdu $Config $Paths $State 'Offline' "No network connection before the runtime limit ($($Config.maxRuntimeHours) h)."
@@ -1787,22 +2458,35 @@ function Invoke-WduRun {
 
     $emptyScans = 0
     $scanFailures = 0
+    # Engine 2.4.0: why the next search runs (search records, contract section 2.4).
+    if (-not $reason) { $reason = $(if (@($State.searches).Count -eq 0) { 'initial' } elseif ($State.lastSearchBoot -and [string] $State.lastSearchBoot -ne $boot) { 'afterRestart' } else { 'scheduled' }) }
+    $State.nextSearchReason = ''
     for ($pass = 1; $pass -le 50; $pass++) {
         if (Test-WduDeadline $Config $State) { return Complete-Wdu $Config $Paths $State 'Failed' "Runtime limit ($($Config.maxRuntimeHours) h) reached." }
+        # Engine 2.4.0: the finalize signal is honoured as soon as it appears.
+        if ($until -and -not (Test-WduFinalizing $State)) {
+            $sig = Get-WduFinalizeSignal $Paths
+            if ($null -ne $sig) { Start-WduFinalization $Config $State $sig; $reason = 'final'; Save-WduState $State $Paths }
+        }
+        $script:WduFinalizing = Test-WduFinalizing $State
 
         $initialising = [bool] ($State.readiness -and -not $State.readiness['searchSucceeded'])
-        Set-WduStatus 'Scanning' $(if ($initialising) { "Readiness: first search for updates (attempt $([int] $State.readiness['searchAttempts'] + 1))" } else { "Search $pass" }) $State
-        Write-WduLog "Scan pass $pass."
+        Set-WduStatus 'Scanning' $(if ($initialising) { "Readiness: first search for updates (attempt $([int] $State.readiness['searchAttempts'] + 1))" } else { "Search $pass ($reason)" }) $State
+        Write-WduLog "Scan pass $pass ($reason)."
         $script:LastWduException = $null
         if ($initialising) { $State.readiness.searchAttempts = [int] $State.readiness['searchAttempts'] + 1 }
+        $rec = Start-WduSearchRecord $State $Config $(if ($initialising -and [int] $State.readiness['searchAttempts'] -gt 1) { 'readiness' } else { $reason })
         try {
             $updates = Invoke-WduOperation 'search: IUpdateSearcher.Search' { Get-WduAvailableUpdates $Config }
             foreach ($x in @($updates)) { if ($x -is [hashtable] -and -not $x.ContainsKey('Class')) { Set-WduUpdateClass $x } }
+            # Engine 2.4.0: the present device each driver update is for (resolveMissing, pass M).
+            if ($Config.drivers -ne 'exclude' -and @($updates | Where-Object { $_ -is [hashtable] -and $_['IsDriver'] }).Count) { Add-WduDriverMatches @($updates) (Get-WduPnpDevices) }
             $scanFailures = 0
         } catch {
             $info = $script:LastWduException
             if (-not $info) { $info = ConvertFrom-WduError $_ 'search' }
             $cat = Get-WduCategory ([string] $info['hresult']) 'search' 'engine' $info
+            Complete-WduSearchRecord $State $rec @() $null "[$cat] $(Format-WduException $info)"
             $scanFailures++
             $limit = $(if ($initialising) { [int] $Config.readinessSearchAttempts } else { 3 })
             $delay = $(if ($initialising) { [int] $Config.readinessSearchDelaySeconds } else { 60 })
@@ -1823,6 +2507,28 @@ function Invoke-WduRun {
                 Save-WduState $State $Paths
                 $scanFailures = 0
                 continue
+            }
+            # Engine 2.4.0: after readiness, a search that keeps failing ends this run with a bounded
+            # backoff, not the stage (it never uses up an update's attempts).
+            if ($until -and -not $initialising -and $cat -ne 'EngineException') {
+                $State.searchFailureRuns = [int] $State['searchFailureRuns'] + 1
+                $fin = Test-WduFinalizing $State
+                if ($fin -and [int] $State.searchFailureRuns -ge [int] $Config.maxSearchFailureRuns) {
+                    return Complete-Wdu $Config $Paths $State 'Failed' "The final Windows Update search kept failing in $($State.searchFailureRuns) runs [$cat]: $(Format-WduException $info)" @{ Category = $cat; TechnicianAction = 'Check the network, the date and time and the Windows Update services, then run Retry Windows Update (-Mode Status first).' }
+                }
+                $mins = [Math]::Min([double] $Config.recheckIntervalHours * 60, [double] $Config.searchBackoffMinutes * [Math]::Pow(2, [int] $State.searchFailureRuns - 1))
+                $State.nextSearchUtc = (Get-WduNow).AddMinutes($mins).ToString('o')
+                if (-not $fin) {
+                    if (-not $State.monitoring) { $State.monitoringSinceUtc = (Get-WduNow).ToString('o') }
+                    $State.monitoring = $true
+                }
+                $State.nextSearchReason = ''
+                Save-WduState $State $Paths
+                $msg = "Windows Update search failed $scanFailures times [$cat]; searching again at $($State.nextSearchUtc) (backoff $([int] $mins) min). Search failures never use up an update's attempts."
+                Write-WduLog $msg 'WARN'
+                Add-WdbActivity $Config.dataRoot 'windowsUpdate' $msg 'warning'
+                Set-WduStatus 'Monitoring' $msg $State
+                return 'Monitoring'
             }
             $reason = $(if ($initialising) { "Windows Update did not become ready: $limit searches failed [$cat]: $(Format-WduException $info)" } else { "Windows Update search keeps failing [$cat]: $(Format-WduException $info)" })
             return Complete-Wdu $Config $Paths $State 'Failed' $reason @{ Category = $(if ($initialising -and $cat -ne 'EngineException') { 'NotReady' } else { $cat }); TechnicianAction = 'Check the network, the date and time and the Windows Update services, then run Retry Windows Update (-Mode Status first).' }
@@ -1846,7 +2552,23 @@ function Invoke-WduRun {
         Save-WduState $State $Paths
 
         $plan = Get-WduPlan $updates $Config $State
+        Complete-WduSearchRecord $State $rec $updates $plan
+        # Engine 2.4.0: what the driver policy decided for every offered driver, with its device.
+        foreach ($u in @($updates | Where-Object { $_ -is [hashtable] -and $_['IsDriver'] })) {
+            $why = Get-WduSkipReason $u $Config $State
+            $m = Get-WduMatchRecord $u
+            $State.driverDecisions[[string] $u.Id] = [ordered]@{ title = $u.Title; hardwareID = $(if ($u['Driver'] -is [System.Collections.IDictionary]) { [string] $u['Driver']['hardwareID'] } else { '' }); optional = [bool] $u.IsOptional
+                device = $(if ($m) { $m.device } else { '' }); need = $(if ($m) { $m.need } else { '' }); why = $(if ($m) { $m.why } else { '' }); decision = $(if ($why) { $why } else { 'install' }); atUtc = (Get-WduNow).ToString('o') }
+        }
+        Save-WduState $State $Paths
         Write-WduLog ("Found {0} update(s): {1} to install now ({2}), {3} in later passes, {4} skipped by policy, {5} given up, {6} need a person, {7} waiting to retry." -f @($updates).Count, @($plan.Install).Count, $(if ($plan.Pass) { Get-WduPassName $plan.Pass } else { 'none' }), @($plan.Later).Count, @($plan.Skipped).Count, @($plan.GaveUp).Count, @($plan.Interaction).Count, @($plan.Deferred).Count)
+        foreach ($s in @($plan.Skipped | Where-Object { [string] $_['reason'] -like 'excluded: policy resolveMissing*' })) { Write-WduLog ("  driver   {0}: {1}{2}" -f $s.title, $s.reason, $(if ($s['match'] -and $s['match']['device']) { " [$($s['match']['device'])]" } else { '' })) }
+        # Engine 2.4.0: the ready marker, once pass A (servicing prerequisites) and pass M (missing
+        # drivers) have nothing left to install; written in both lifecycles.
+        if (-not $State['readyMarker'] -and -not (Test-WduEarlyWorkLeft $plan)) {
+            Write-WduReadyMarker $Config $Paths $State 'prerequisites and missing drivers handled'
+            Save-WduState $State $Paths
+        }
 
         if (@($plan.Install).Count -eq 0) {
             if (@($plan.Deferred).Count -gt 0) {
@@ -1861,6 +2583,8 @@ function Invoke-WduRun {
             }
             if (@($plan.AfterRestart).Count -gt 0) { return Request-WduReboot $Config $Paths $State "$(@($plan.AfterRestart).Count) update(s) failed while a restart was pending and are retried after it" $plan }
             if (Test-WduRebootPending) { return Request-WduReboot $Config $Paths $State 'a restart is pending to finish installed updates' $plan }
+            # Engine 2.4.0: untilFinalization keeps the stage open (Monitoring) until the final search.
+            if ($until -and -not (Test-WduFinalizing $State)) { return Enter-WduMonitoring $Config $Paths $State $plan }
             $emptyScans++
             if ($emptyScans -le [int] $Config.confirmationScans) {
                 Write-WduLog "Nothing to install; confirmation scan $emptyScans/$($Config.confirmationScans) after $($Config.confirmationDelaySeconds) s."
@@ -1876,6 +2600,7 @@ function Invoke-WduRun {
                 Invoke-WduSettingsRefresh $Config $State
                 Save-WduState $State $Paths
                 $emptyScans = 0
+                $reason = 'final'
                 continue
             }
             # Pass D: final verification.
@@ -1903,78 +2628,76 @@ function Invoke-WduRun {
         }
         $script:Activity.pass = Get-WduPassName $plan.Pass
 
-        # Coordination: no update installation while an application is being installed.
-        $lock = Enter-WdbInstallLock $Config.dataRoot 'WindowsUpdate' ([int] $Config.lockWaitMinutes * 60)
-        if (-not $lock) {
-            Write-WduLog 'Another installation holds the install lock; trying again at the next start.' 'WARN'
-            Set-WduStatus 'WaitingForLock' 'Waiting for an application installation to finish before installing updates.' $State
-            return 'WaitingForLock'
-        }
+        # Engine 2.4.0: searches and downloads never hold the install lock; each installation batch
+        # takes it on its own (below), so the application engine can install in between.
         $rebootRequired = $false
         $stopForEngine = $false
-        try {
-            $max = [int] $Config.maxAttemptsPerUpdate
-            $ready = @()
-            $i = 0
-            foreach ($u in $plan.Install) {
-                $i++
-                # Count the attempt before acting, so a crash or hang mid-download or mid-install still counts.
-                $a = $State.attempts[$u.Id]
-                if (-not $a) { $a = @{ count = 0; title = $u.Title; kbs = @($u.Kbs); kind = (Get-WduKind $u); lastResult = ''; lastHResult = '' }; $State.attempts[$u.Id] = $a }
-                $a.count = [int] $a.count + 1
-                $a.nextAttemptUtc = $null
-                $a.pass = $plan.Pass
-                $label = Get-WduLabel $u
-                Write-WduLog ("  queued   {0} [{1}, pass {2}] (attempt {3}/{4})" -f $label, (Get-WduKind $u), $plan.Pass, $a.count, $max)
-                Save-WduState $State $Paths
-                $script:Activity.current = $label; $script:Activity.attempt = [int] $a.count; $script:Activity.maxAttempts = $max; $script:Activity.queued = @($plan.Install).Count
-                $size = $(if ($u.ContainsKey('SizeBytes') -and [int64] $u.SizeBytes -gt 0) { " ($([Math]::Round([double] $u.SizeBytes / 1MB, 1)) MB)" } else { '' })
-                Set-WduStatus 'Downloading' "$(Get-WduPassName $plan.Pass): downloading $label$size, update $i of $(@($plan.Install).Count), attempt $($a.count) of $max. Progress unavailable." $State
-                # One update per call: a failed download never holds back the others.
-                $r = (Invoke-WduDownload @($u))[$u.Id]
-                if ($r -and $r.Result -in 'Succeeded', 'SucceededWithErrors') { $ready += $u; continue }
-                if ($r -and $r['Source'] -eq 'engine' -and (Get-WduCategory (Format-WduHResult $r.HResult) 'download' 'engine' $r['ExceptionInfo']) -eq 'EngineException') {
-                    # An exception in the engine's own call: not this update's failure; its attempt is not used up.
-                    $a.count = [Math]::Max(0, [int] $a.count - 1)
-                    $a.lastErrorSource = 'engine'; $a.lastCategory = 'EngineException'; $a.lastException = [string] $r['Exception']
-                    $a.nextAttemptUtc = (Get-WduNow).AddSeconds([int] $Config.retryDelaySeconds).ToString('o')
-                    if (Register-WduEngineException $State $r['ExceptionInfo'] @($u) $Config) { $stopForEngine = $true; break }
-                    continue
-                }
-                Register-WduFailure $u $a $Config 'download' $(if ($r) { "Download$($r.Result)" } else { 'DownloadMissing' }) $(if ($r) { $r.HResult } else { $null }) $r
-            }
+        $lockMissed = $false
+        $roundFailed = 0
+        $installedBefore = @($State.installed).Count
+        $max = [int] $Config.maxAttemptsPerUpdate
+        $ready = @()
+        $i = 0
+        foreach ($u in $plan.Install) {
+            $i++
+            # Count the attempt before acting, so a crash or hang mid-download or mid-install still counts.
+            $a = $State.attempts[$u.Id]
+            if (-not $a) { $a = @{ count = 0; title = $u.Title; kbs = @($u.Kbs); kind = (Get-WduKind $u); lastResult = ''; lastHResult = '' }; $State.attempts[$u.Id] = $a }
+            $a.count = [int] $a.count + 1
+            $a.nextAttemptUtc = $null
+            $a.pass = $plan.Pass
+            $label = Get-WduLabel $u
+            Write-WduLog ("  queued   {0} [{1}, pass {2}] (attempt {3}/{4})" -f $label, (Get-WduKind $u), $plan.Pass, $a.count, $max)
             Save-WduState $State $Paths
-
-            # Ordinary updates are installed together; one that can ask for input, and (pass C) every
-            # driver, is installed on its own so its result belongs to one update and one device.
-            $queue = New-Object System.Collections.ArrayList
-            if (-not $stopForEngine) {
-                $normal = @($ready | Where-Object { -not $_.NeedsUserInput -and -not $_.IsDriver })
-                if ($normal.Count) { [void] $queue.Add(@($normal)) }
-                foreach ($u in @($ready | Where-Object { $_.NeedsUserInput -or $_.IsDriver })) { [void] $queue.Add(@($u)) }
+            $script:Activity.current = $label; $script:Activity.attempt = [int] $a.count; $script:Activity.maxAttempts = $max; $script:Activity.queued = @($plan.Install).Count
+            $size = $(if ($u.ContainsKey('SizeBytes') -and [int64] $u.SizeBytes -gt 0) { " ($([Math]::Round([double] $u.SizeBytes / 1MB, 1)) MB)" } else { '' })
+            Set-WduStatus 'Downloading' "$(Get-WduPassName $plan.Pass): downloading $label$size, update $i of $(@($plan.Install).Count), attempt $($a.count) of $max. Progress unavailable." $State
+            # One update per call: a failed download never holds back the others.
+            $r = (Invoke-WduDownload @($u))[$u.Id]
+            if ($r -and $r.Result -in 'Succeeded', 'SucceededWithErrors') { $ready += $u; continue }
+            if ($r -and $r['Source'] -eq 'engine' -and (Get-WduCategory (Format-WduHResult $r.HResult) 'download' 'engine' $r['ExceptionInfo']) -eq 'EngineException') {
+                # An exception in the engine's own call: not this update's failure; its attempt is not used up.
+                $a.count = [Math]::Max(0, [int] $a.count - 1)
+                $a.lastErrorSource = 'engine'; $a.lastCategory = 'EngineException'; $a.lastException = [string] $r['Exception']
+                $a.nextAttemptUtc = (Get-WduNow).AddSeconds([int] $Config.retryDelaySeconds).ToString('o')
+                if (Register-WduEngineException $State $r['ExceptionInfo'] @($u) $Config) { $stopForEngine = $true; break }
+                continue
             }
-            $isolated = $false
-            $recount = @{}   # isolated updates whose attempt is counted again only when actually tried
-            $tried = @{}     # engine 2.3.0: updates an installation call was made for
-            $servicing = 'Idle'
-            for ($q = 0; $q -lt $queue.Count -and -not $stopForEngine; $q++) {
-                $batch = @($queue[$q])
-                # Engine 2.3.0: never start an installation Windows would refuse (0x80240016).
-                $servicing = Wait-WduServicingIdle $Config $State "installing $(@($batch).Count) update(s)"
-                if ($servicing -ne 'Idle') {
-                    # Not tried in this pass: the attempts counted for them go back.
-                    for ($r2 = $q; $r2 -lt $queue.Count; $r2++) {
-                        foreach ($u in @($queue[$r2])) {
-                            if ($tried.ContainsKey($u.Id)) { continue }
-                            $tried[$u.Id] = $true
-                            if ($recount.ContainsKey($u.Id)) { $recount.Remove($u.Id); continue }
-                            $a = $State.attempts[$u.Id]
-                            $a.count = [Math]::Max(0, [int] $a.count - 1); $a.nextAttemptUtc = $null
-                        }
-                    }
-                    Save-WduState $State $Paths
-                    break
-                }
+            Register-WduFailure $u $a $Config 'download' $(if ($r) { "Download$($r.Result)" } else { 'DownloadMissing' }) $(if ($r) { $r.HResult } else { $null }) $r
+            $roundFailed++
+        }
+        Save-WduState $State $Paths
+
+        # Ordinary updates are installed together; one that can ask for input, and (pass C) every
+        # driver, is installed on its own so its result belongs to one update and one device.
+        $queue = New-Object System.Collections.ArrayList
+        if (-not $stopForEngine) {
+            $normal = @($ready | Where-Object { -not $_.NeedsUserInput -and -not $_.IsDriver })
+            if ($normal.Count) { [void] $queue.Add(@($normal)) }
+            foreach ($u in @($ready | Where-Object { $_.NeedsUserInput -or $_.IsDriver })) { [void] $queue.Add(@($u)) }
+        }
+        $isolated = $false
+        $recount = @{}   # isolated updates whose attempt is counted again only when actually tried
+        $tried = @{}     # engine 2.3.0: updates an installation call was made for
+        $servicing = 'Idle'
+        for ($q = 0; $q -lt $queue.Count -and -not $stopForEngine; $q++) {
+            $batch = @($queue[$q])
+            # Engine 2.3.0: never start an installation Windows would refuse (0x80240016).
+            $servicing = Wait-WduServicingIdle $Config $State "installing $(@($batch).Count) update(s)"
+            $lock = $null
+            if ($servicing -eq 'Idle') {
+                # Coordination: no update installation while an application is being installed.
+                Set-WduStatus 'WaitingForLock' "Waiting for the install lock before installing $(@($batch).Count) update(s)." $State
+                $lock = Enter-WdbInstallLock $Config.dataRoot 'WindowsUpdate' ([int] $Config.lockWaitMinutes * 60)
+                if (-not $lock) { $lockMissed = $true }
+            }
+            if (-not $lock) {
+                # Not tried in this round: the attempts counted for them go back.
+                Restore-WduUntriedAttempts $State $queue $q $tried $recount
+                Save-WduState $State $Paths
+                break
+            }
+            try {
                 foreach ($u in $batch) {
                     if ($recount.ContainsKey($u.Id)) { $recount.Remove($u.Id); $State.attempts[$u.Id].count = [int] $State.attempts[$u.Id].count + 1; $State.attempts[$u.Id].nextAttemptUtc = $null }
                     $tried[$u.Id] = $true
@@ -2013,9 +2736,11 @@ function Invoke-WduRun {
                     $a = $State.attempts[$u.Id]
                     if ($r -and $r.Result -in 'Succeeded', 'SucceededWithErrors') {
                         $a.lastResult = $r.Result; $a.lastHResult = Format-WduHResult $r.HResult; $a.lastCategory = ''
-                        $rec = @{ id = $u.Id; title = $u.Title; kbs = @($u.Kbs); kind = (Get-WduKind $u); optional = [bool] $u.IsOptional; driver = [bool] $u.IsDriver; result = $r.Result; atUtc = (Get-WduNow).ToString('o'); pass = $plan.Pass; class = [string] $u['Class']; preview = [bool] $u['IsPreview'] }
-                        if ($u.ContainsKey('Driver') -and $u.Driver) { $rec.device = $u.Driver }
-                        $State.installed += $rec
+                        $irec = @{ id = $u.Id; title = $u.Title; kbs = @($u.Kbs); kind = (Get-WduKind $u); optional = [bool] $u.IsOptional; driver = [bool] $u.IsDriver; result = $r.Result; atUtc = (Get-WduNow).ToString('o'); pass = $plan.Pass; class = [string] $u['Class']; preview = [bool] $u['IsPreview'] }
+                        if ($u.ContainsKey('Driver') -and $u.Driver) { $irec.device = $u.Driver }
+                        if ($u['Match'] -is [System.Collections.IDictionary]) { $irec.match = Get-WduMatchRecord $u }
+                        $State.installed += $irec
+                        $State.lastProgressUtc = $irec.atUtc
                         Write-WduLog ("  installed {0} ({1})" -f (Get-WduLabel $u), $r.Result)
                         continue
                     }
@@ -2023,12 +2748,24 @@ function Invoke-WduRun {
                     # Windows' own answer that a person is needed (never the CanRequestUserInput flag alone).
                     if ($u.NeedsUserInput -and $r -and ($hex -eq '0x80240020' -or $r.Result -eq 'Aborted')) { $a.interaction = $true }
                     Register-WduFailure $u $a $Config 'install' $(if ($r) { $r.Result } else { 'Missing' }) $(if ($r) { $r.HResult } else { $null }) $r
+                    $roundFailed++
                 }
                 Save-WduState $State $Paths
+            } finally {
+                Exit-WdbInstallLock $lock
             }
-            $script:Activity.current = ''
-        } finally {
-            Exit-WdbInstallLock $lock
+        }
+        $script:Activity.current = ''
+        # Engine 2.4.0: what this round did belongs to the search that found the updates; after a
+        # driver pass the devices are checked again (read-only).
+        $newlyInstalled = @(@($State.installed) | Select-Object -Skip $installedBefore)
+        $driversInstalled = @($newlyInstalled | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['driver'] }).Count
+        Add-WduSearchRoundResult $rec $newlyInstalled $roundFailed ([bool] $rebootRequired)
+        if ($driversInstalled -gt 0) {
+            try {
+                $dr = Update-WduDeviceReport $State
+                Write-WduLog ("Driver pass: {0} driver(s) installed; devices still needing a driver: {1}." -f $driversInstalled, $(if ($dr['inventoryAvailable']) { "$($dr['count'])$(if ($dr['count']) { ' (' + ((@($dr['stillMissing']) | ForEach-Object { $_['name'] }) -join ', ') + ')' })" } else { 'unknown (inventory unavailable)' }))
+            } catch { }
         }
         Save-WduState $State $Paths
         if ($stopForEngine) { return Stop-WduForEngineException $Config $Paths $State $plan }
@@ -2038,6 +2775,11 @@ function Invoke-WduRun {
         if ($servicing -eq 'Busy') {
             Set-WduStatus 'WaitingForInstaller' "Windows servicing stayed busy for $($Config.servicingWaitMinutes) min ($($State.servicing['lastReason'])); installing at the next start." $State
             return 'WaitingForInstaller'
+        }
+        if ($lockMissed) {
+            Write-WduLog 'Another installation holds the install lock; trying again at the next start.' 'WARN'
+            Set-WduStatus 'WaitingForLock' 'Waiting for an application installation to finish before installing updates.' $State
+            return 'WaitingForLock'
         }
 
         # An update about to be given up gets one more chance after a component reset, but only when
@@ -2065,14 +2807,36 @@ function Invoke-WduRun {
         }
         # Next scan: a new session, so the next pass sees what this one installed.
         $script:Session = $null
+        $reason = $(if ($driversInstalled -gt 0) { 'afterDriverChange' } else { 'afterInstall' })
     }
     return Complete-Wdu $Config $Paths $State 'Failed' 'Safety limit of 50 passes without a restart reached.'
+}
+
+<#
+    Engine 2.4.0: gives back the attempts counted for updates of queue entries $From.. that no
+    installation call was made for (servicing busy, install lock busy). An attempt record that was
+    created only for this round, never tried, is removed again.
+#>
+function Restore-WduUntriedAttempts {
+    param([hashtable] $State, $Queue, [int] $From, [hashtable] $Tried, [hashtable] $Recount)
+    for ($r2 = $From; $r2 -lt $Queue.Count; $r2++) {
+        foreach ($u in @($Queue[$r2])) {
+            if ($Tried.ContainsKey($u.Id)) { continue }
+            $Tried[$u.Id] = $true
+            if ($Recount.ContainsKey($u.Id)) { $Recount.Remove($u.Id); continue }
+            $a = $State.attempts[$u.Id]
+            if (-not $a) { continue }
+            $a.count = [Math]::Max(0, [int] $a.count - 1); $a.nextAttemptUtc = $null
+            if ([int] $a.count -eq 0 -and -not $a['lastResult']) { $State.attempts.Remove($u.Id) }
+        }
+    }
 }
 
 function Invoke-WduMain {
     param([hashtable] $Config)
     # Engine 2.0.0: a configuration written by an older package (or a test) gets the newer defaults.
     foreach ($k in @($script:ConfigDefaults.Keys)) { if (-not $Config.ContainsKey($k)) { $Config[$k] = $script:ConfigDefaults[$k] } }
+    $script:WduLifecycleMode = [string] $Config.lifecycle
     # Engine 2.1.0: up to schema 9 "optional updates" also covered the Windows and .NET previews.
     if ($null -eq $Config.previewUpdates) { $Config.previewUpdates = ([string] $Config.optionalUpdates -eq 'install') }
     $paths = Get-WduPaths $Config
@@ -2088,12 +2852,24 @@ function Invoke-WduMain {
         return 'AlreadyRunning'
     }
     try {
-        return Invoke-WduRun -Config $Config -Paths $paths
+        $outcome = Invoke-WduRun -Config $Config -Paths $paths
+        # Engine 2.4.0: untilFinalization counts active time (searching, installing) toward
+        # maxRuntimeHours; heartbeat runs and monitoring do not count.
+        if ($script:WduActiveRun -and $script:WduRunStart -and [string] $Config.lifecycle -eq 'untilFinalization' -and [string] $outcome -notlike 'Finished:*') {
+            try {
+                $st = Read-WduState $paths
+                $st.activeSeconds = [double] $st['activeSeconds'] + ((Get-WduNow) - $script:WduRunStart).TotalSeconds
+                Save-WduState $st $paths
+            } catch { }
+        }
+        return $outcome
     } catch {
         $err = $_
         Write-WduLog "Unhandled error: $($err.Exception.Message) $(Format-WduHResult $err.Exception.HResult)`r`n$($err.ScriptStackTrace)" 'ERROR'
         $state = Read-WduState $paths
         $state.errors = [int] $state.errors + 1
+        # Engine 2.4.0: applications never wait for a broken stage.
+        if (-not $state.final -and -not $state['readyMarker']) { Write-WduReadyMarker $Config $paths $state "engine error: $($err.Exception.Message) (Windows Update retries; applications need not wait)" -Degraded }
         Save-WduState $state $paths
         if ($state.errors -ge [int] $Config.maxErrors -and -not $state.final) {
             return Complete-Wdu $Config $paths $state 'Failed' "Stopped after $($state.errors) unexpected errors. Last: $($err.Exception.Message)"
@@ -2110,15 +2886,25 @@ function Invoke-WduScan {
     $state = New-WduState
     $updates = Get-WduAvailableUpdates $Config
     foreach ($x in @($updates)) { if ($x -is [hashtable] -and -not $x.ContainsKey('Class')) { Set-WduUpdateClass $x } }
+    # Engine 2.4.0: drivers matched to the present devices (read-only), as the run would.
+    $devices = $null
+    if ($Config.drivers -ne 'exclude') { $devices = Get-WduPnpDevices; Add-WduDriverMatches @($updates) $devices }
     $plan = Get-WduPlan $updates $Config $state
     $rows = @()
-    foreach ($u in @($plan.Install) + @($plan.Later)) { $rows += [pscustomobject]@{ Action = 'Install'; Pass = (Get-WduPass $u); Class = [string] $u['Class']; KB = ($u.Kbs -join ','); Title = $u.Title; Reason = $(if ($u.IsDriver -and $u.Driver) { "driver for $($u.Driver['model']) [$($u.Driver['hardwareID'])]" } else { '' }) } }
-    foreach ($s in $plan.Skipped) { $rows += [pscustomobject]@{ Action = 'Skip'; Pass = $s['pass']; Class = [string] $s['class']; KB = ($s.kbs -join ','); Title = $s.title; Reason = $s.reason } }
-    $rows = @($rows | Sort-Object Action, Pass, Title)
+    foreach ($u in @($plan.Install) + @($plan.Later)) {
+        $why = ''
+        if ($u.IsDriver -and $u.Driver) { $why = "driver for $($u.Driver['model']) [$($u.Driver['hardwareID'])]" }
+        if ($u['Match'] -is [System.Collections.IDictionary] -and $u['Match']['device']) { $why += "; device $($u['Match']['device']): $($u['Match']['why'])" }
+        $rows += [pscustomobject]@{ Action = 'Install'; Pass = (Get-WduPass $u); Class = [string] $u['Class']; KB = ($u.Kbs -join ','); Title = $u.Title; Reason = $why }
+    }
+    foreach ($s in $plan.Skipped) { $rows += [pscustomobject]@{ Action = 'Skip'; Pass = $s['pass']; Class = [string] $s['class']; KB = ($s.kbs -join ','); Title = $s.title; Reason = "$($s.reason)$(if ($s['match'] -and $s['match']['device']) { " [$($s['match']['device'])]" })" } }
+    $rows = @($rows | Sort-Object Action, @{ Expression = { Get-WduPassOrder $_.Pass } }, Title)
+    $need = $(if ($Config.drivers -ne 'exclude') { Get-WduDevicesNeedingDrivers $devices } else { Get-WduDevicesNeedingDrivers (Get-WduPnpDevices) })
     [pscustomobject]@{
         Updates       = $rows
         RebootPending = Test-WduRebootPending
         InstallerBusy = Test-WduInstallerBusy
+        DevicesNeedingDrivers = $(if ($null -ne $need) { @($need) } else { $null })
     }
 }
 
@@ -2129,6 +2915,11 @@ if ($MyInvocation.InvocationName -ne '.') {
         $scan = Invoke-WduScan $cfg
         $scan.Updates | Format-Table -AutoSize -Wrap | Out-String -Width 200
         "Reboot pending: $($scan.RebootPending). Installer busy: $($scan.InstallerBusy)."
+        if ($null -eq $scan.DevicesNeedingDrivers) { 'Devices needing a driver: unknown (the device inventory could not be read).' }
+        else {
+            "Devices needing a driver: $(@($scan.DevicesNeedingDrivers).Count)."
+            foreach ($d in @($scan.DevicesNeedingDrivers)) { "  $($d['name']) [$($d['class'])]: $($d['why'])" }
+        }
         exit 0
     }
     $outcome = Invoke-WduMain $cfg

@@ -75,7 +75,7 @@ describe('package check before a fresh installation (133 applications, Office, o
   it('Windows Update keeps optional, preview, driver and Microsoft Update updates; feature updates stay excluded', () => {
     const wu = JSON.parse(text(entries.find((e) => /windows-update\/config\.json$/i.test(e.path)) ?? find('Updates/config.json')!)) as Loose;
     expect(wu).toMatchObject({ optionalUpdates: 'install', previewUpdates: true, drivers: 'include', microsoftUpdate: true, featureUpdates: 'skip' });
-    expect(text(find('WindowsUpdateEngine.ps1')!)).toContain("$script:EngineVersion = '2.3.0'");
+    expect(text(find('WindowsUpdateEngine.ps1')!)).toContain("$script:EngineVersion = '2.4.0'");
   });
 
   it('the Office selection is preserved', () => {

@@ -19,9 +19,9 @@ const BOM = [0xef, 0xbb, 0xbf];
 const stripBom = (b: Uint8Array) => (b[0] === BOM[0] && b[1] === BOM[1] && b[2] === BOM[2] ? b.subarray(3) : b);
 
 describe('engine 2.0.0 sources', () => {
-  it('is version 2.3.0 with the 2.0.0 collection fix (no bare collection return)', () => {
-    expect(ENGINE_VERSION).toBe('2.3.0');
-    expect(ENGINE_SOURCE).toContain("$script:EngineVersion = '2.3.0'");
+  it('is version 2.4.0 with the 2.0.0 collection fix (no bare collection return)', () => {
+    expect(ENGINE_VERSION).toBe('2.4.0');
+    expect(ENGINE_SOURCE).toContain("$script:EngineVersion = '2.4.0'");
     expect(ENGINE_SOURCE).toContain('return , $coll');
     expect(ENGINE_SOURCE).toContain('function Assert-WduCollection');
   });
@@ -51,7 +51,7 @@ describe('the generated deployment package', () => {
 
   it('the answer file embeds the same engine 2.0.0 and the retry tool', () => {
     const emb = embedded(r.root);
-    expect(emb.get('WindowsUpdateEngine.ps1')).toContain("$script:EngineVersion = '2.3.0'");
+    expect(emb.get('WindowsUpdateEngine.ps1')).toContain("$script:EngineVersion = '2.4.0'");
     expect(emb.has('Invoke-WindowsUpdateRetry.ps1')).toBe(true);
   });
 });
@@ -86,7 +86,7 @@ describe('the standalone recovery download', () => {
 
   it('files.json lists every other file with its SHA-256 and size', () => {
     const manifest = JSON.parse(dec.decode(byName.get(`${RECOVERY_KIT_DIR}/files.json`)!)) as { windowsUpdateEngine: string; files: { path: string; sha256: string; bytes: number }[] };
-    expect(manifest.windowsUpdateEngine).toBe('2.3.0');
+    expect(manifest.windowsUpdateEngine).toBe('2.4.0');
     expect(manifest.files).toHaveLength(6);
     for (const f of manifest.files) {
       const data = byName.get(`${RECOVERY_KIT_DIR}/${f.path}`)!;

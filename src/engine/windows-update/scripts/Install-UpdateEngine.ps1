@@ -86,6 +86,10 @@ foreach ($name in 'state.json', 'result.json', 'status.json') {
 }
 $marker = Join-Path (Join-Path $dataRoot 'state') 'windows-update.done'
 if (Test-Path -LiteralPath $marker) { Remove-Item -LiteralPath $marker -Force }
+# Engine 2.4.0: the ready marker and a restart request belong to the run they were written in.
+foreach ($old in (Join-Path (Join-Path $dataRoot 'state') 'windows-update.ready.json'), (Join-Path (Join-Path (Join-Path $dataRoot 'state') 'restart-requests') 'windowsUpdate.json')) {
+    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
+}
 $source = (Resolve-Path -LiteralPath $PSScriptRoot).Path.TrimEnd('\')
 $target = (Resolve-Path -LiteralPath $installDir).Path.TrimEnd('\')
 if ($source -ne $target) {
@@ -109,7 +113,7 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5)
 Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $action -Trigger @($atStartup, $hourly) `
     -Principal $taskPrincipal -Settings $settings -Force `
-    -Description 'Windows Deployment Builder: installs Windows updates until none remain, then removes itself.' | Out-Null
+    -Description 'Windows Deployment Builder: installs Windows updates (until none remain, or until the deployment finalizes), then removes itself.' | Out-Null
 Write-Step "Registered scheduled task $taskPath$taskName."
 
 if ($NoStart) { Write-Step 'Not started (-NoStart). It runs at the next startup.'; exit 0 }
