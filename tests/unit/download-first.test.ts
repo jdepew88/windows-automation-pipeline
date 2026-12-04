@@ -27,6 +27,7 @@ describe('engine 1.8.0: runtime recommendation', () => {
   it('validation warns when the limit is below the recommendation, and accepts up to 48 h', () => {
     const many = (n: number) =>
       profile((p) => {
+        p.applications.maxRuntimeHours = 4; // below the recommendation for 150 packages
         p.applications.selection.added = Array.from({ length: n }, (_, i) => ({ packageIdentifier: `Vendor.App${i}`, source: 'winget', displayName: `App ${i}`, version: '', scope: '' }) as never);
       });
     const low = generate(many(150));
@@ -40,7 +41,7 @@ describe('engine 1.8.0: runtime recommendation', () => {
     const s = reviewSummary(p);
     expect(s.applications.runtime.text).toMatch(/h of active installation time \(recommended for \d+ apps: \d+ h\)/);
     const plan = planPreview(p);
-    expect(plan).toMatch(/Runtime: {7}4 h of active work .* Recommended for \d+ package\(s\): \d+ h\./);
+    expect(plan).toMatch(/Runtime: {7}8 h of active work .* Recommended for \d+ package\(s\): \d+ h\./); // schema 18 owner default
     expect(plan).toMatch(/Downloads: {5}download-first: up to 3 WinGet download\(s\) at once.*handed to "winget install"/);
   });
 });

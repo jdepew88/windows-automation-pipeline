@@ -336,6 +336,18 @@ export const MIGRATIONS: Record<number, Migration> = {
       note: 'New in this version and left off for this profile, so it generates what it did before: the Start Menu Organizer (removes uninstaller, manual and publisher-link shortcuts, flattens redundant folders, optionally organizes applications into folders; installed applications are never removed). Turn it on under Start menu.',
     };
   },
+
+  // v18 (Startup Application Cleanup 1.0): new. An older profile generates what it did before: off.
+  17: (input) => {
+    const value: Record<string, unknown> = { ...input };
+    if (!isObj(value.startupCleanup)) value.startupCleanup = { enabled: false, exceptions: '' };
+    // The Wi-Fi password confirmation (new): an older profile's password counts as confirmed.
+    if (isObj(value.wifi) && typeof value.wifi.passwordConfirm !== 'string') value.wifi = { ...value.wifi, passwordConfirm: typeof value.wifi.password === 'string' ? value.wifi.password : '' };
+    return {
+      value,
+      note: 'New in this version and left off for this profile, so it generates what it did before: disabling ordinary applications at Windows startup (Discord, Steam, cloud sync clients …; Windows Security, the active antivirus, hardware helpers and accessibility stay; nothing is deleted). Turn it on under Start menu › Startup applications. One check is stricter: Wi-Fi chosen as the connection without a configured network is now an error (it was a warning); enter the network, or choose Ethernet or "No network".',
+    };
+  },
 };
 
 /** Owner defaults before schema 12 for the values schema 12 changed (Owner-default (3)). */

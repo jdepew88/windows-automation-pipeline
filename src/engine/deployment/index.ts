@@ -23,6 +23,7 @@ import { DATA_ROOT, EMBEDDED_UPDATE_FILES, ENGINE_VERSION, POLICY_RESULT_FILE, T
 import { APP_ENGINE_FILE, APP_ENGINE_VERSION, APP_PROFILE_FILE, APP_TASK_NAME, RESTORATION_FILE, RETRY_TIMING, SECURITY_DIR, SECURITY_MARKER, SECURITY_RESULT, SECURITY_STATUS, SECURITY_TASK_NAME, applicationAssets, applicationsActive, embeddedAppFiles, securityActive, securityAssets, securityPackages } from '../applications';
 import inventorySource from './scripts/DeploymentInventory.ps1?raw';
 import { INVENTORY_SCRIPT } from '../experience';
+import { STARTUP_BACKUP_ROOT, STARTUP_CONFIG, STARTUP_LAUNCHER, STARTUP_PACKAGE_DIR, STARTUP_REPORT_DIR, STARTUP_RULES, STARTUP_SCRIPT, STARTUP_SHORTCUT, STARTUP_VERSION, startupAssets, startupCleanupActive } from '../startup';
 import { ORGANIZER_BACKUP_ROOT, ORGANIZER_CONFIG, ORGANIZER_LAUNCHER, ORGANIZER_PACKAGE_DIR, ORGANIZER_REPORT_DIR, ORGANIZER_RULES, ORGANIZER_SCRIPT, ORGANIZER_SHORTCUT, ORGANIZER_VERSION, organizerActive, organizerAssets, organizerConfig } from '../start-menu';
 import { ALLOWED_SIGNERS_FILE, ENGINE_RELEASE, RELEASE_DIR, RELEASE_MANIFEST_FILE, RELEASE_NAMESPACE, RELEASE_PRINCIPAL, RELEASE_SIGNATURE_FILE, RELEASE_TEXT, REVOKED_KEYS_FILE, releaseLinks } from '../release';
 import { verifyText } from '../release/verify-text';
@@ -275,6 +276,19 @@ export function packageFiles(p: Profile): PackageFile[] {
     };
     for (const a of organizerAssets(p)) {
       const path = `scripts/${ORGANIZER_PACKAGE_DIR}/${a.name}`;
+      files.push({ path, content: crlf(a.content), role: what[a.name]![0], description: what[a.name]![1], embedded: embeddedDeploymentPath(path) });
+    }
+  }
+  // Schema 18: Startup Application Cleanup, its rules, the generated configuration and the maintenance launcher.
+  if (deploymentActive(p) && startupCleanupActive(p)) {
+    const what: Record<string, [FileRole, string]> = {
+      [STARTUP_SCRIPT]: ['orchestrator', 'Startup Application Cleanup: disables ordinary applications at Windows startup the way Task Manager does (never deletes); preview, backup and restore'],
+      [STARTUP_RULES]: ['configuration', 'Startup cleanup rules: essential entries kept (Windows Security, active antivirus, hardware helpers, accessibility, updaters), ordinary applications disabled'],
+      [STARTUP_CONFIG]: ['configuration', 'Startup cleanup settings of this deployment (exceptions) and the catalog identities'],
+      [STARTUP_LAUNCHER]: ['entry', 'Startup Apps Cleanup maintenance tool: preview, apply, undo, report (desktop shortcut "WDB Startup Apps Cleanup")'],
+    };
+    for (const a of startupAssets(p)) {
+      const path = `scripts/${STARTUP_PACKAGE_DIR}/${a.name}`;
       files.push({ path, content: crlf(a.content), role: what[a.name]![0], description: what[a.name]![1], embedded: embeddedDeploymentPath(path) });
     }
   }
@@ -613,6 +627,24 @@ export function buildManifest(p: Profile) {
             shortcut: ORGANIZER_SHORTCUT,
             runsAt: 'end of the deployment: after Windows Update, the applications, Office and the Windows settings; before third-party security software',
             neverTouches: ['installed applications and their files', 'uninstallers and manuals in installation folders', 'the Startup folder and startup registrations', 'Start pins', 'Store (MSIX) apps', 'anything outside the Start menu folders'],
+          },
+        }
+      : {}),
+    // Schema 18: only when startup cleanup is on.
+    ...(deploymentActive(p) && startupCleanupActive(p)
+      ? {
+          startupCleanup: {
+            enabled: true,
+            version: STARTUP_VERSION,
+            script: `scripts/${STARTUP_PACKAGE_DIR}/${STARTUP_SCRIPT}`,
+            rules: `scripts/${STARTUP_PACKAGE_DIR}/${STARTUP_RULES}`,
+            config: `scripts/${STARTUP_PACKAGE_DIR}/${STARTUP_CONFIG}`,
+            launcher: `scripts/${STARTUP_PACKAGE_DIR}/${STARTUP_LAUNCHER}`,
+            backupRoot: STARTUP_BACKUP_ROOT,
+            reports: STARTUP_REPORT_DIR,
+            shortcut: STARTUP_SHORTCUT,
+            runsAt: 'end of the deployment, after the Start Menu Organizer; before the primary report and third-party security software; automatic (no preview or confirmation)',
+            neverTouches: ['Windows services and drivers', 'Windows (\\Microsoft\\) scheduled tasks and updater tasks', 'Windows Security and the active antivirus', 'accessibility components', 'application files (entries are disabled, never deleted)'],
           },
         }
       : {}),

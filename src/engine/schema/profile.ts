@@ -11,7 +11,7 @@ import { HealthSchema } from './health';
  *
  * Bump {@link SCHEMA_VERSION} and add a migration in `migrations.ts` for any breaking change.
  */
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 
 export const ScriptTypeSchema = z.enum(['ps1', 'cmd', 'reg', 'vbs']);
 export type ScriptType = z.infer<typeof ScriptTypeSchema>;
@@ -453,6 +453,20 @@ export const ProfileSchema = z
       })
       .strict(),
 
+    /**
+     * Schema 18: Startup Application Cleanup 1.0. At the end of the deployment (after the Start Menu
+     * Organizer, before third-party security software) ordinary applications stop starting with Windows:
+     * their startup entries are disabled the way Task Manager does it (never deleted). Windows Security,
+     * the active antivirus, required hardware helpers, accessibility and the user's exceptions stay.
+     */
+    startupCleanup: z
+      .object({
+        enabled: bool,
+        /** Applications that keep starting with Windows: catalog ids or display names, comma- or line-separated. */
+        exceptions: z.string().max(2000),
+      })
+      .strict(),
+
     personalization: z
       .object({
         visualEffects: z.enum(['default', 'bestAppearance', 'bestPerformance']),
@@ -479,6 +493,8 @@ export const ProfileSchema = z
         mode: z.enum(['interactive', 'skip', 'parameters', 'profileXml']),
         ssid: z.string().max(64),
         password: z.string().max(64),
+        /** Schema 18: the password typed a second time; must match exactly. Never written to the answer file; stripped like the password. */
+        passwordConfirm: z.string().max(64),
         authentication: z.enum(['open', 'WPA2PSK', 'WPA3SAE']),
         nonBroadcast: bool,
         connectAutomatically: bool,

@@ -7,7 +7,7 @@ import { expect, test, type Page } from '@playwright/test';
  * Runs on desktop, tablet and phone.
  */
 
-const ELIGIBLE = 254; // schema 16: 278 catalog entries minus manual, hardware-specific, conflicting antivirus, held (PowerISO) and bulk-excluded entries
+const ELIGIBLE = 252; // schema 18: 278 catalog entries minus manual, hardware-specific, conflicting antivirus, held (PowerISO) and bulk-excluded entries (SUPERAntiSpyware, Malwarebytes, MSI Afterburner)
 const wiz = (page: Page) => page.getByTestId('wizard');
 
 async function go(page: Page, id: string) {
@@ -51,9 +51,9 @@ test('Advanced catalog: Install All selects every eligible package, held ones st
   await expect(page.getByTestId('app-bulk-result')).toContainText('already selected');
   const summary = page.getByTestId('app-bulk-summary');
   await expect(summary).toContainText(`${ELIGIBLE} unique package(s)`);
-  await expect(page.getByTestId('app-bulk-interaction')).toContainText('Malwarebytes');
+  await expect(page.getByTestId('app-bulk-interaction')).not.toContainText('Malwarebytes'); // schema 18: never selected by Install All
   await expect(summary).toContainText('not raised automatically');
-  await expect(page.getByTestId('app-bulk-held')).toContainText('Not selected by Install All (24)');
+  await expect(page.getByTestId('app-bulk-held')).toContainText('Not selected by Install All (26)');
   await page.locator('[data-filter="all"]').click();
   for (const id of ['intel-xtu', 'avast', 'dell-command-update']) await expect(page.locator(`[data-app="${id}"] input`)).not.toBeChecked();
   for (const id of ['chrome', 'vlc', 'git']) await expect(page.locator(`[data-app="${id}"] input`)).toBeChecked();

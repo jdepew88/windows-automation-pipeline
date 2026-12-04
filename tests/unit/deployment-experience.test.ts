@@ -197,6 +197,7 @@ describe('Ethernet, Wi-Fi or no network', () => {
     expect(p.wifi.mode).toBe('parameters');
     p.wifi.ssid = 'Home';
     p.wifi.password = 'correct-horse';
+    p.wifi.passwordConfirm = 'correct-horse';
     expect(networkReadiness(p)).toBe('wifi');
     setConnection(p, 'offline');
     expect([p.wifi.mode, networkReadiness(p)]).toEqual(['skip', 'offline']);
@@ -226,6 +227,7 @@ describe('Ethernet, Wi-Fi or no network', () => {
       setConnection(q, 'wifi');
       q.wifi.ssid = 'Home';
       q.wifi.password = 'correct-horse';
+      q.wifi.passwordConfirm = 'correct-horse';
     });
     expect(account(named((q) => setConnection(q, 'ethernet')))).toEqual(account(named((q) => setConnection(q, 'offline'))));
     expect(account(wifi)).toEqual(account(named((q) => setConnection(q, 'offline'))));
@@ -296,6 +298,7 @@ describe('the deployment ZIP: answer file, deployment folder, reusable profile',
       setConnection(q, 'wifi');
       q.wifi.ssid = 'Home';
       q.wifi.password = 'correct-horse';
+      q.wifi.passwordConfirm = 'correct-horse';
     });
     const pkg = buildDeploymentPackage(p, ok(p));
     const json = new TextDecoder().decode(readZip(pkg.zip).find((e) => e.path === PROFILE_FILE_NAME)!.data);
@@ -310,6 +313,7 @@ describe('the deployment ZIP: answer file, deployment folder, reusable profile',
     // Entered again: valid, and the same answer file as before.
     back.profile!.accounts.password = 'S3cret!';
     back.profile!.wifi.password = 'correct-horse';
+    back.profile!.wifi.passwordConfirm = 'correct-horse';
     expect(ok(back.profile!).xml).toBe(ok(p).xml);
   });
 

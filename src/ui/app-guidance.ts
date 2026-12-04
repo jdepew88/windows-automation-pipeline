@@ -137,6 +137,9 @@ export function guidanceNote(e: CatalogEntry): HTMLElement | null {
 // ------------------------------------------------------------------------------------------------
 
 export const SECURITY_LAST_TEXT = 'Third-party antivirus is installed after Windows updates, ordinary applications, configuration, and primary deployment reporting.';
+export const BITDEFENDER_FREE_URL = 'https://www.bitdefender.com/en-us/consumer/free-antivirus';
+export const ANTIVIRUS_AFTERWARDS =
+  'Third-party antivirus definitions can interfere with WDB scripts, recovery tools and report generation (this happened with Avira during WDB testing). Let the deployment finish, check its report, and only then install another antivirus by hand.';
 export const AVIRA_WARNING =
   'Compatibility warning: in a WDB test deployment Avira Security quarantined WDB deployment components, which interfered with recovery and report access. If you choose it, WDB installs it last, after the main report is saved; never add exclusions or turn protection off to work around it.';
 
@@ -168,6 +171,23 @@ export function securityPanel(mutate: (fn: (s: ApplicationsSelection) => void) =
         h('strong', {}, 'WDB recommendation: Microsoft Defender'),
         h('p', { class: 'desc' }, 'Windows includes Microsoft Defender Antivirus, and it stays on throughout the deployment. Third-party antivirus is optional; a deployment is complete without it.'),
         h('p', { class: 'desc', 'data-testid': 'security-last' }, SECURITY_LAST_TEXT),
+      ),
+    ),
+    h(
+      'div',
+      { class: 'callout', 'data-testid': 'bitdefender-recommendation' },
+      icon('star'),
+      h(
+        'div',
+        { class: 'notice-body' },
+        h('strong', {}, 'Preferred third-party alternative, installed by hand afterwards: Bitdefender Antivirus Free'),
+        h(
+          'p',
+          { class: 'desc' },
+          'After the deployment has finished and its report looks right, download it from the official Bitdefender page and install it with the computer\u2019s owner, who creates their own Bitdefender account. Bitdefender decides how long the free edition stays available. ',
+          h('a', { href: BITDEFENDER_FREE_URL, target: '_blank', rel: 'noopener noreferrer', 'data-testid': 'bitdefender-link' }, icon('external'), 'Bitdefender Antivirus Free (official download)'),
+        ),
+        h('p', { class: 'desc', 'data-testid': 'antivirus-afterwards' }, ANTIVIRUS_AFTERWARDS),
       ),
     ),
     list,

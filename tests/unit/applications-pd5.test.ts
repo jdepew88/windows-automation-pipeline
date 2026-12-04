@@ -146,7 +146,7 @@ describe('availability and Install All', () => {
     for (const id of ['poweriso', 'superantispyware', 'avast', 'avg', 'avira']) expect(held.has(id), id).toBe(true);
     for (const p of r.packages) expect(held.has(p.catalog?.id ?? ''), p.displayName).toBe(false);
     const plan = bulkCatalogPlan();
-    expect([plan.eligible.length, CATALOG.length]).toEqual([254, 278]);
+    expect([plan.eligible.length, CATALOG.length]).toEqual([252, 278]); // schema 18: Malwarebytes and MSI Afterburner held too
   });
 });
 
@@ -204,7 +204,7 @@ describe('security products (Agent 3 research, 2026-12-03)', () => {
   it('Bitdefender Antivirus Free is a manual entry in the antivirus group, never a package, never the Store Total Security trial', () => {
     const e = catalogEntryById('bitdefender-free')!;
     expect(e).toMatchObject({ packageIdentifier: null, source: 'none', method: 'manual', interaction: 'required', conflictGroup: 'realtime-antivirus', securityCenterName: 'Bitdefender', manual: { url: 'https://www.bitdefender.com/en-us/consumer/free-antivirus' } });
-    expect(e.manual!.instructions).toBe('Install after the deployment: requires a Bitdefender Central account; WDB keeps Microsoft Defender until then.');
+    expect(e.manual!.instructions).toMatch(/^After the deployment has finished and its report looks right: download Bitdefender Antivirus Free from the official page .*own Bitdefender account\. Microsoft Defender protects the computer until then\.$/);
     expect(CATALOG.some((x) => x.packageIdentifier === 'XP9K931FWBP5V5')).toBe(false);
     expect(bulkCatalogPlan().held.find((x) => x.entry.id === 'bitdefender-free')).toMatchObject({ reason: 'manual' });
     const r = resolveSelection(add('bitdefender-free'));

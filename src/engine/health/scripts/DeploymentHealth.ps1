@@ -2175,13 +2175,14 @@ function Test-WdhManufacturerSoftware {
     $now = (Get-WdhTime).ToString('o')
     $method = 'Win32_VideoController (Name, PNPDeviceID), Win32_Processor, Win32_SystemEnclosure ChassisTypes and Win32_Battery; uninstall records for the installed state (read-only)'
     $recs = @()
-    $nv = @($gpuList | Where-Object { [string] $_.pnpDeviceId -match '(?i)VEN_10DE' -and [string] $_.name -match '(?i)GeForce|RTX|TITAN|Quadro' }) | Select-Object -First 1
+    # Schema 18: by PCI vendor ID, so a GPU still on the Microsoft Basic Display Adapter (no vendor driver, so no vendor name) qualifies too.
+    $nv = @($gpuList | Where-Object { [string] $_.pnpDeviceId -match '(?i)VEN_10DE' -and ([string] $_.name -match '(?i)GeForce|RTX|TITAN|Quadro|NVIDIA|Basic Display|Standard VGA' -or -not [string] $_.name) }) | Select-Object -First 1
     if ($nv) {
         $recs += , @{ id = 'nvidiaApp'; utility = 'NVIDIA App'; vendor = 'NVIDIA'; pattern = '^NVIDIA App\b'; url = 'https://www.nvidia.com/en-us/software/nvidia-app/'; detected = "$($nv.name) (PCI vendor 10DE)"
                       compatibility = "NVIDIA GeForce, RTX, TITAN or Quadro graphics ($($nv.name)): NVIDIA App is NVIDIA's utility for these cards (driver updates and graphics settings)."
                       signIn = 'No NVIDIA account is required for driver updates; signing in is optional.'; notes = 'A working driver from Windows Update does not need replacing.' }
     }
-    $amd = @($gpuList | Where-Object { [string] $_.pnpDeviceId -match '(?i)VEN_1002' -and [string] $_.name -match '(?i)Radeon' }) | Select-Object -First 1
+    $amd = @($gpuList | Where-Object { [string] $_.pnpDeviceId -match '(?i)VEN_1002' -and ([string] $_.name -match '(?i)Radeon|AMD|Basic Display|Standard VGA' -or -not [string] $_.name) }) | Select-Object -First 1
     if ($amd) {
         $recs += , @{ id = 'amdAdrenalin'; utility = 'AMD Software: Adrenalin Edition'; vendor = 'AMD'; pattern = '^AMD Software\b'; url = 'https://www.amd.com/en/products/software/adrenalin.html'; detected = "$($amd.name) (PCI vendor 1002)"
                       compatibility = "AMD Radeon graphics ($($amd.name)): AMD Software: Adrenalin Edition is AMD's graphics driver and settings suite. It is recommended because of the Radeon graphics, never because of an AMD processor alone."

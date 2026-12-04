@@ -145,6 +145,7 @@ describe('deployment package (ZIP)', () => {
       x.wifi.mode = 'parameters';
       x.wifi.ssid = 'Home';
       x.wifi.password = 'wifi-secret-123';
+      x.wifi.passwordConfirm = 'wifi-secret-123';
     });
     const { pkg: withSecrets } = pkgOf(p);
     const text = dec.decode(readZip(withSecrets.zip).find((e) => e.path.endsWith(MANIFEST_FILE))!.data);

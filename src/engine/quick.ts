@@ -21,6 +21,7 @@ import { NETWORK_READINESS_LABEL, NO_NETWORK_TITLE, NO_NETWORK_WARNING, networkR
 import { officeActive } from './office';
 import { recentActivityExceptions, recentActivityState } from './recent-activity';
 import { organizerSummary } from './start-menu';
+import { startupSummary } from './startup';
 /** Everyday Essentials in their documented installation order (tier 1, priority.ts). */
 export { ESSENTIAL_ORDER as EVERYDAY_ESSENTIAL_IDS } from './applications/priority';
 import { ESSENTIAL_ORDER as EVERYDAY_ESSENTIAL_IDS } from './applications/priority';
@@ -208,7 +209,7 @@ export function stepStatus(p: Profile, issues: Issue[], step: StepId, acknowledg
   switch (step) {
     case 'identity':
       if (resolveIdentity(p.accounts).username.trim() === '' && p.accounts.accountMode === 'unattendedLocal') return 'incomplete';
-      if (errors.length) return p.wifi.mode === 'parameters' && errors.every((e) => e.path.startsWith('wifi.')) && (p.wifi.ssid === '' || p.wifi.password === '') ? 'incomplete' : 'attention';
+      if (errors.length) return p.wifi.mode === 'parameters' && errors.every((e) => e.path.startsWith('wifi.')) && (p.wifi.ssid === '' || p.wifi.password === '' || p.wifi.passwordConfirm === '') ? 'incomplete' : 'attention';
       return 'complete';
     case 'type': {
       if (errors.length) return 'attention';
@@ -460,6 +461,7 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
       taskbarPins: p.taskbar.icons === 'empty' ? 'Empty' : p.taskbar.icons === 'custom' ? 'Custom layout' : 'Windows default',
       recentActivity: recentActivityText(p),
       startMenuOrganizer: organizerSummary(p),
+      startupCleanup: startupSummary(p),
       displayScaling: !p.display.optimizeScaling
         ? 'Off: Windows chooses the scaling'
         : p.display.rule === 'fixed'

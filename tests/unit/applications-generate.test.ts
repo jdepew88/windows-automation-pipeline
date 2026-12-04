@@ -113,6 +113,9 @@ describe('earlier milestones are preserved', () => {
       // Kept by the schema 17 migration: no Start Menu Organizer.
       p.startMenuOrganizer.enabled = false;
       p.startMenuOrganizer.aggressiveCleanup = false;
+      // Kept by the schema 18 migration: no startup cleanup; the saved runtime limit.
+      p.startupCleanup.enabled = false;
+      p.applications.maxRuntimeHours = r.profile!.applications.maxRuntimeHours;
     })).xml);
     expect(r.profile!.windowsUpdate.lifecycle).toBe('singleRun');
   });

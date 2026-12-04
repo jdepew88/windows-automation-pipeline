@@ -126,13 +126,41 @@ function renderStandard(def: SettingDef, store: Store): FieldHandle {
         type: def.control,
         id,
         name: def.path,
-        autocomplete: 'off',
+        autocomplete: def.control === 'password' ? 'new-password' : 'off',
         spellcheck: 'false',
         placeholder: def.placeholder,
+        'data-private': def.control === 'password' ? 'true' : undefined,
         oninput: () => set(input.value, false),
       });
-      const el = shell(def, input, id);
-      return { el, sync: (p) => (input.value = String(getPath(p, def.path) ?? '')) };
+      // Schema 18: every password field can be shown and hidden (the same control as Quick Deployment).
+      const body =
+        def.control === 'password'
+          ? h(
+              'div',
+              { class: 'pw-row' },
+              input,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn sm pw-toggle',
+                  'aria-controls': id,
+                  'aria-pressed': 'false',
+                  'data-action': 'show-password',
+                  onclick: (e: Event) => {
+                    const b = e.currentTarget as HTMLButtonElement;
+                    const show = input.type === 'password';
+                    input.type = show ? 'text' : 'password';
+                    b.setAttribute('aria-pressed', String(show));
+                    b.textContent = show ? 'Hide' : 'Show';
+                  },
+                },
+                'Show',
+              ),
+            )
+          : input;
+      const el = shell(def, body, id);
+      return { el, sync: (p) => { if (document.activeElement !== input) input.value = String(getPath(p, def.path) ?? ''); } };
     }
     default:
       throw new Error(`No renderer for ${def.path} (${def.control})`);

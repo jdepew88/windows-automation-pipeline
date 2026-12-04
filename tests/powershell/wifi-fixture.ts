@@ -18,7 +18,7 @@ export function writeWifiFixture(dir: string): void {
   for (const [name, c] of Object.entries(WIFI_CASES)) {
     const p = ownerDefaults();
     p.accounts.personName = 'Alex';
-    p.wifi = { ...p.wifi, mode: 'parameters', ssid: c.ssid, password: c.password, authentication: c.authentication, connectAutomatically: c.connect, nonBroadcast: c.nonBroadcast };
+    p.wifi = { ...p.wifi, mode: 'parameters', ssid: c.ssid, password: c.password, passwordConfirm: c.password, authentication: c.authentication, connectAutomatically: c.connect, nonBroadcast: c.nonBroadcast };
     const r = generate(p);
     if (!r.ok) throw new Error(`${name}: ${JSON.stringify(r.issues.filter((i) => i.severity === 'error'))}`);
     const out = join(dir, name);

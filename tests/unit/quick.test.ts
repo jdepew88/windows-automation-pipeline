@@ -209,6 +209,7 @@ describe('Final Review considerations: only when relevant', () => {
       q.wifi.mode = 'parameters';
       q.wifi.ssid = 'Home';
       q.wifi.password = 'wifi-pass-1';
+      q.wifi.passwordConfirm = 'wifi-pass-1';
     });
     const ids = considerations(p).map((x) => x.id);
     expect(ids).not.toContain('autologon-admin');
@@ -226,6 +227,7 @@ describe('Final Review considerations: only when relevant', () => {
       q.wifi.mode = 'parameters';
       q.wifi.ssid = 'Home';
       q.wifi.password = 'never-show-me';
+      q.wifi.passwordConfirm = 'never-show-me';
       setCustomerType(q, 'gaming', true);
       q.applications.selection.added.push(catalogRef(catalogEntryById('rustdesk')!)!);
     });
@@ -287,20 +289,20 @@ describe('Wi-Fi provisioning', () => {
 
   it('a 64-digit hex key is a network key; other passwords are passphrases', () => {
     const hex = 'a'.repeat(64);
-    const r = generate(named((q) => Object.assign(q.wifi, { mode: 'parameters', ssid: 'Home', password: hex })));
+    const r = generate(named((q) => Object.assign(q.wifi, { mode: 'parameters', ssid: 'Home', password: hex, passwordConfirm: hex })));
     expect(r.ok).toBe(true);
     expect(r.embeddedFiles.find((f) => f.path.endsWith('Wifi.xml'))!.content).toContain('<keyType>networkKey</keyType>');
-    const short = generate(named((q) => Object.assign(q.wifi, { mode: 'parameters', ssid: 'Home', password: 'short' })));
+    const short = generate(named((q) => Object.assign(q.wifi, { mode: 'parameters', ssid: 'Home', password: 'short', passwordConfirm: 'short' })));
     expect(short.issues.find((i) => i.path === 'wifi.password')!.message).toContain('8–63');
   });
 
   it('SSIDs with quotes are accepted now (they were rejected before Phase 4.3)', () => {
-    const r = generate(named((q) => Object.assign(q.wifi, { mode: 'parameters', ssid: 'Say "hi"', password: 'password-1' })));
+    const r = generate(named((q) => Object.assign(q.wifi, { mode: 'parameters', ssid: 'Say "hi"', password: 'password-1', passwordConfirm: 'password-1' })));
     expect(r.ok).toBe(true);
   });
 
   it('the password is never in the exported profile, the review summary or the ZIP outside the answer file', () => {
-    const p = named((q) => Object.assign(q.wifi, { mode: 'parameters', ssid: 'Home', password: 'zip-secret-123' }));
+    const p = named((q) => Object.assign(q.wifi, { mode: 'parameters', ssid: 'Home', password: 'zip-secret-123', passwordConfirm: 'zip-secret-123' }));
     expect(exportProfile(p)).not.toContain('zip-secret-123');
     const r = generate(p);
     const pkg = buildDeploymentPackage(p, r);

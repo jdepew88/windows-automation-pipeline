@@ -82,7 +82,7 @@ test('Advanced: Printers & peripherals and Windows optional features with their 
   await expect(page.locator('[data-path="system.optionalFeatures.windowsSubsystemForLinux"]')).toContainText('no Linux distribution is installed');
 });
 
-test('Final Review: five pins, printers & peripherals, optional features, drive name; Install All puts Malwarebytes last', async ({ page }) => {
+test('Final Review: five pins, printers & peripherals, optional features, drive name; Install All selects no security software (schema 18)', async ({ page }) => {
   await page.goto('/');
   await wiz(page).getByTestId('wiz-username').fill('Ari');
   await wiz(page).locator('[data-wiz="go-apps"]').click();
@@ -93,5 +93,5 @@ test('Final Review: five pins, printers & peripherals, optional features, drive 
   await expect(personal).toContainText('XPS Document Writer removed');
   await expect(personal).toContainText('Virtual Machine Platform on, Windows Subsystem for Linux on');
   await expect(personal).toContainText('"Windows SSD"');
-  await expect(wiz(page).getByTestId('review-apps')).toContainText('Malwarebytes: installed last, after everything else');
+  await expect(wiz(page).getByTestId('review-apps')).not.toContainText('Malwarebytes'); // never selected by Install All
 });

@@ -229,6 +229,7 @@ describe('variations', () => {
       p.wifi.mode = 'parameters';
       p.wifi.ssid = "Café & Bar's <Net>";
       p.wifi.password = 'pa&ss"word<1>';
+      p.wifi.passwordConfirm = 'pa&ss"word<1>';
       p.setup.keepSensitiveFiles = false;
     }));
     expect(textContent(find(component(r.root, 'oobeSystem', 'Microsoft-Windows-Shell-Setup')!, 'OOBE/HideWirelessSetupInOOBE')!)).toBe('true');
