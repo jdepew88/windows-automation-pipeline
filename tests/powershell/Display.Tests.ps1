@@ -137,7 +137,7 @@ Test-Scenario 'recommended rule (older profiles): 150% for the small laptop disp
     Assert-Equal "$($d.status) $($d.percent) $($d.logPixels) $($d.requested) $($d.verified)" 'Applied 150 144 150 True' 'recommended rule'
 }
 
-Test-Scenario 'the order: scaling runs after the power plan is restored and before the report and the health check' {
+Test-Scenario 'the order (schema 18): scaling runs after the graphics readiness check, while the deployment power plan is still active, before the report and the health check' {
     Set-OneDisplay 3840 2160 34 19 'UHD'
     Initialize-Embedded | Out-Null
     Complete-Stages
@@ -145,7 +145,7 @@ Test-Scenario 'the order: scaling runs after the power plan is restored and befo
     $real = ${function:Invoke-WddDisplayScaling}
     function Invoke-WddDisplayScaling { param($Manifest, $Paths, $State, $Graphics) $script:Order.Add("display after power=$((Read-WddJson $Paths.Power).status) report=$(Test-Path -LiteralPath $Paths.ReportJson) graphics=$($Graphics.state)"); & $real $Manifest $Paths $State $Graphics }
     Invoke-WddMonitor $script:Paths | Out-Null
-    Assert-Equal ($script:Order -join '') 'display after power=Restored report=False graphics=ready' 'after the power restoration and the graphics readiness check, before the report'
+    Assert-Equal ($script:Order -join '') 'display after power=Active report=False graphics=ready' 'after the graphics readiness check, before the power plan is restored and before the report'
     Assert-Equal (Get-DisplayReport).percent 125 'small 4K: the fixed 125% of the owner default'
 }
 
