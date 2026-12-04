@@ -53,7 +53,7 @@ No configuration: mode `CleanOnly`, every option on, no categories, no catalog. 
 | 4 | `protected` | `protected.folders` (first level), `protected.pinnedLinks` (machine Programs root), `protected.names`, `protected.namePatterns`, `protected.targetPatterns` (WDB) | protect |
 | 5 | `systemProfileTarget` | Target matches `systemProfilePattern` | keep in place, listed in `systemProfileTargets`, never rewritten |
 | 6 | variant | `apps.<id>.variants[]` of the identity or folder identity: `name` and/or `arguments` pattern | its `action` (`remove` -> kind `alternateLaunch`, or its `kind`) / `keep` with reason |
-| 7 | `uninstaller` | Not an `appManagement` app; target file `uninstaller.targetFilePattern`; or `msiexec` + `/x`; or `apps.<id>.uninstallers[]`; or name `uninstaller.namePattern` **plus** evidence (`argumentEvidence` or `targetEvidence`). A name alone never removes. | remove |
+| 7 | `uninstaller` | Not an `appManagement` app; target file `uninstaller.targetFilePattern`; or `msiexec` + `/x`; or `apps.<id>.uninstallers[]`; or a verb-form name (`uninstaller.namePattern`: "Uninstall X", "Uninstall or Repair X", "X Uninstall") **plus** evidence (`argumentEvidence` or `targetEvidence`). A name alone never removes; a name ending in the noun "Uninstaller" never counts (IObit, HiBit, Wise Program Uninstaller are also `appManagement` rules). | remove |
 | 8 | `pwa` | `website.pwaExecutables` + `--app-id`, or a browser + `--app=` | keep in place |
 | 9 | web link | `.url` / `.lnk` to `http(s)`, a browser with a URL argument, or a `.lnk` to a `.url` file (URL read from it) | see below |
 | 10 | documentation | Target extension in `documentation.extensions`, or a viewer (`hh.exe`, `notepad.exe` ...) opening one. At the Programs root only when the name says documentation (else `userDocument`, kept) | `documentation` / `licenseReadme` / `releaseNotes` |
@@ -62,9 +62,12 @@ No configuration: mode `CleanOnly`, every option on, no categories, no catalog. 
 | 13 | `app` | Everything else | keep / move / rename |
 
 **Web links** are removed only when publisher-provided: the URL host belongs to an application's
-`websites` (or a catalog `homepage`) and the shortcut is in an application folder or names that
-application/publisher; or the shortcut is in an application folder and its name matches
-`publisherLinkNamePattern`, `manualPattern` or `promotionalNamePattern`. Then: promotional name ->
+`websites` (or a catalog `homepage`) and either the shortcut's folder identity is that application, or its
+name mentions the application/publisher **and** is link-shaped (`publisherLinkNamePattern`,
+`manualPattern`, `promotionalNamePattern`: "VeraCrypt Website"); or the shortcut is in an **application
+folder** (a folder with an application rule, or a top-level folder holding at least one shortcut to a local
+program, i.e. installer-made) and its name is link-shaped. User folders of bookmarks ("Dev links\MDN Web
+Docs", "Social\My Discord Server") are never publisher links. Then: promotional name ->
 `promotional`; documentation name -> `documentation` (online documentation); else `website`. Anything else
 -> `userUrl`, kept in place.
 
@@ -74,7 +77,8 @@ application/publisher; or the shortcut is in an application folder and its name 
 ## 4. Duplicates
 
 Same expanded target, same normalized arguments and same working folder: never the name. Only
-applications with a verifiable target (`yes`, `advertised`, `url`). In one scope the shortcut kept is: a
+applications with a verifiable target (`yes`, `url`); MSI advertised shortcuts are never compared (their
+`TargetPath` is the product's shared icon in `C:\Windows\Installer\{GUID}\`, not the program). In one scope the shortcut kept is: a
 protected one, then the shallowest, then the first by path. Across scopes the **all-users** shortcut stays
 and the user copy is removed (other users only see the machine one, which is never removed for a user copy).
 A broken machine target makes both `unresolved`: neither is removed. Different arguments (Chrome profiles,

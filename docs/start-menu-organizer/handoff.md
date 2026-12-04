@@ -31,6 +31,17 @@ Organize-StartMenu.ps1 [-Mode CleanOnly|Flatten|Categorize] [-Preview] [-Apply] 
   (`catalog | rule | folderRule | publisher | hint | fallback`).
 - The configuration's `backupRoot`/`reportRoot` fields are ignored by the script: the command line
   (`-BackupRoot`, `-ReportPath`) or the defaults apply.
+- Shared backup root: `-Restore` / `-Restore -All` choose only backups whose recorded roots match this run's
+  roots; others are skipped (`skippedOtherStartMenus` in the restore report), never an error. An explicit
+  foreign `-BackupId` is refused (20).
+- Backup trust (real runs as SYSTEM or an elevated administrator): a backup root the organizer creates gets
+  a SYSTEM + Administrators ACL (inheritance off, owner Administrators); an existing root writable by others
+  is a warning at Apply. Restore refuses (20) a backup root, and skips (error) a backup folder or manifest,
+  that is not owned by SYSTEM/Administrators/TrustedInstaller or is writable by anyone else. **Test hook:**
+  the ACL is neither set nor checked in `-InputRoot` fixture runs or in non-elevated runs (which can only
+  write where the user can anyway); `Test-WsmTrustedAcl` / `Test-WsmBackupTrust` are unit-tested.
+- Stable `actions[].result` values: `removed`, `moved`, `renamed` (applied), `failed` (with `error`);
+  empty in a preview. Folder actions: `removed` / `failed`.
 - Defaults: `-RulesPath` = `..\rules\start-menu-rules.json`, then `start-menu-rules.json` next to the
   script (the package can ship both files in one folder). `-BackupRoot` =
   `%ProgramData%\WindowsDeploymentBuilder\StartMenu\Backups`, `-ReportPath` =
