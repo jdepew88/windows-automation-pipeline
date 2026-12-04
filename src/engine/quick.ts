@@ -20,6 +20,8 @@ import { migrationActive, settingsRestoreActive } from './migration/plan';
 import { NETWORK_READINESS_LABEL, NO_NETWORK_TITLE, NO_NETWORK_WARNING, networkReadiness } from '../features/wifi';
 import { officeActive } from './office';
 import { recentActivityExceptions, recentActivityState } from './recent-activity';
+/** Everyday Essentials in their documented installation order (tier 1, priority.ts). */
+export const EVERYDAY_ESSENTIAL_IDS: readonly string[] = ['chrome', '7zip', 'sumatrapdf', 'notepadpp', 'teracopy', 'everything', 'bitwarden'];
 
 import { PROFILE_FILE_NAME } from './deployment';
 
@@ -474,6 +476,9 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
       optionalDrivers: driverPolicyText(p),
       lifecycle: !p.windowsUpdate.enabled ? null : p.windowsUpdate.lifecycle === 'untilFinalization' ? `Kept open for the whole deployment: searched again after restarts and installations, every ${p.windowsUpdate.recheckIntervalHours} h, and once more before the deployment finishes` : 'One run: finishes when a search finds nothing more to install',
       previews: p.windowsUpdate.previewUpdates ? 'Installed' : 'Not installed',
+      featureUpgrades: !p.windowsUpdate.enabled ? null : p.windowsUpdate.featureUpdates === 'install' ? 'Installed when offered (a new Windows version)' : 'Not installed (the Windows version stays as installed)',
+      microsoftUpdate: !p.windowsUpdate.enabled ? null : p.windowsUpdate.microsoftUpdate ? 'On: other Microsoft products are updated too' : 'Off: Windows only',
+      insider: 'Never enrolled in Windows Insider builds',
       timing: ongoingPolicyTiming(p),
     },
     drivers: {
@@ -508,6 +513,11 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
         const low = p.applications.maxRuntimeHours < rec;
         return { text: `${p.applications.maxRuntimeHours} h of active installation time (recommended for ${queue.length} apps: ${rec} h)${p.applications.downloadFirst.enabled ? '; installers are downloaded and verified first, several at a time' : ''}`, warning: low ? `Below the recommendation: applications left when the limit is reached are reported as not attempted and can be finished with the recovery tool.` : null };
       })(),
+      // Schema 16: the first applications installed, first-launch tasks and known installer limitations of this selection.
+      essentials: queue.filter((x) => x.catalog && EVERYDAY_ESSENTIAL_IDS.includes(x.catalog.id)).sort((a, b) => EVERYDAY_ESSENTIAL_IDS.indexOf(a.catalog!.id) - EVERYDAY_ESSENTIAL_IDS.indexOf(b.catalog!.id)).map((x) => x.displayName),
+      firstLaunch: queue.filter((x) => x.catalog?.accountSignIn).map((x) => x.displayName),
+      limitations: queue.filter((x) => x.catalog && (x.catalog.interaction === 'mayPrompt' || x.catalog.selectionWarning)).map((x) => `${x.displayName}${x.catalog!.selectionWarning ? `: ${x.catalog!.selectionWarning}` : ': the installer may prompt'}`),
+      coordination: p.applications.coordination === 'concurrent' && p.windowsUpdate.enabled ? 'While Windows Update continues: everyday essentials first, once servicing prerequisites and missing drivers are handled; installers never overlap Windows servicing' : p.windowsUpdate.enabled ? 'After the Windows Update stage has finished' : 'At once',
       recovery: `${p.applications.recovery.automaticRetry ? `Temporary failures retried automatically (up to ${p.applications.maxAttemptsPerPackage} attempts, growing wait); a lost connection pauses instead of failing` : 'No automatic retry (one attempt each)'}. ${p.applications.recovery.includeRecoveryTool ? 'Failed apps can be retried later with the "Deployment recovery" tool, without reinstalling Windows.' : 'No recovery tool in the package.'}`,
     },
     verification: {

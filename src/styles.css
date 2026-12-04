@@ -4637,3 +4637,53 @@ details.drv-tr.attention {
 .compat-link { margin: 0.5rem 0 0.25rem; }
 .link-button { background: none; border: 0; padding: 0.25rem 0; min-height: 44px; color: var(--accent, #0b5cad); text-decoration: underline; cursor: pointer; font: inherit; text-align: left; }
 .link-button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+/* Schema 16: security choice, WDB recommendations, peripherals guidance */
+.security-choices {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+.security-choice {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+.security-choice.on {
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+}
+.security-choice > span {
+  display: grid;
+  gap: 4px;
+}
+.security-block .callout.ok {
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+}
+.badge.wdb-recommended .ico {
+  width: 12px;
+  height: 12px;
+}
+.guidance-note {
+  display: block;
+  margin-top: 2px;
+}
+.peripherals-block > summary {
+  cursor: pointer;
+  font-weight: 600;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.manufacturer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding-left: 18px;
+}
