@@ -157,6 +157,7 @@ export function stripSecrets(profile: Profile): Profile {
   const redacted = [...new Set([...missingRedactedSecrets(profile), ...secretsToRedact(profile)])];
   copy.accounts.password = '';
   copy.wifi.password = '';
+  copy.wifi.passwordConfirm = '';
   // A Wi-Fi XML profile can carry <keyMaterial>; drop it rather than parse-and-redact partially.
   if (copy.wifi.profileXml && /keyMaterial/i.test(copy.wifi.profileXml)) copy.wifi.profileXml = '';
   if (redacted.length) copy.redactedSecrets = redacted;

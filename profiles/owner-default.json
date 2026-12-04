@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 17,
+  "schemaVersion": 18,
   "profileName": "Owner default",
   "setup": {
     "languageMode": "unattended",
@@ -122,7 +122,7 @@
     "maxAttemptsPerPackage": 3,
     "packageTimeoutMinutes": 30,
     "networkWaitMinutes": 15,
-    "maxRuntimeHours": 4,
+    "maxRuntimeHours": 8,
     "waitForUpdatesHours": 8,
     "rebootWarningSeconds": 60,
     "recovery": {
@@ -318,6 +318,10 @@
     "sortPrefix": "",
     "categoryNames": {}
   },
+  "startupCleanup": {
+    "enabled": true,
+    "exceptions": ""
+  },
   "personalization": {
     "visualEffects": "default",
     "stickyKeys": "default"
@@ -399,6 +403,7 @@
     "mode": "skip",
     "ssid": "",
     "password": "",
+    "passwordConfirm": "",
     "authentication": "WPA2PSK",
     "nonBroadcast": false,
     "connectAutomatically": true,

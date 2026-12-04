@@ -240,6 +240,39 @@ Test-Scenario 'schema 17 Start Menu Organizer: a refusal (exit 20) or a process 
     Assert-True ($h3.status -eq 'skipped' -and $h3.message -match 'never works on SYSTEM') 'no deployment user: skipped'
 }
 
+Test-Scenario 'schema 18 startup cleanup: automatic, after the Start Menu Organizer, for the deployment user; recorded; desktop tool' {
+    Initialize-Embedded | Out-Null
+    $sc = $script:Manifest.startupCleanup
+    Assert-Equal "$($sc.enabled) $($sc.shortcut)" 'True WDB Startup Apps Cleanup' 'manifest block'
+    foreach ($f in 'Invoke-StartupCleanup.ps1', 'startup-config.json', 'startup-rules.json', 'Startup-Apps-Cleanup.cmd') { Assert-True (Test-Path -LiteralPath (Join-Path $script:Paths.Package "scripts\startup\$f")) "$f staged" }
+    Set-EngineResult 'windowsUpdate' 'Succeeded'
+    Set-EngineResult 'applications' 'Succeeded'
+    $out = Invoke-WddMonitor $script:Paths
+    Assert-True ("$out" -like 'Completed:*') "completed ($out)"
+    Assert-Equal $script:StartupCalls.Count 1 'run once'
+    $call = $script:StartupCalls[0]
+    Assert-True ($call -like '*scripts\startup\Invoke-StartupCleanup.ps1|-Apply *') "apply, no preview ($call)"
+    Assert-True ($call -like "*-TargetUser $($script:SimUserSid) *") 'the deployment user'
+    Assert-True ($call -like "*-BackupRoot $(Join-Path $script:Paths.Root 'Startup\Backups')*") 'backups in the WDB data folder'
+    $r = Read-WddJson $script:Paths.ReportJson
+    $ids = @($r.integrationHooks | ForEach-Object { $_.id }) -join ','
+    Assert-Equal $ids 'startMenuOrganizer,startupCleanup' 'organizer first, then startup cleanup'
+    $h = @($r.integrationHooks | Where-Object { $_.id -eq 'startupCleanup' })[0]
+    Assert-Equal "$($h.status) $($h.changed)" 'completed True' 'recorded'
+    Assert-True ($h.summary -match '^14 startup entr\(ies\) found: 11 disabled, 1 already disabled, 2 essential kept') "summary ($($h.summary))"
+    Assert-True ($h.message -match 'Settings > Apps > Startup') 'how to re-enable'
+    Assert-True $script:Shortcuts.ContainsKey('WDB Startup Apps Cleanup') 'maintenance tool on the desktop'
+}
+
+Test-Scenario 'schema 18 startup cleanup: a refusal is reported, nothing claimed; off = not run' {
+    Initialize-Embedded | Out-Null
+    $script:SimStartupExit = 20
+    $h = Invoke-WddStartupCleanupHook $script:Manifest $script:Paths (Get-State)
+    Assert-True ($h.status -eq 'failed' -and $h.message -match 'did not change anything \(exit code 20') "refused ($($h.message))"
+    $m = $script:Manifest; $saved = $m['startupCleanup']
+    try { $m.Remove('startupCleanup'); $calls = $script:StartupCalls.Count; Assert-Equal (Invoke-WddStartupCleanupHook $m $script:Paths (Get-State)).status 'notConfigured' 'off'; Assert-Equal $script:StartupCalls.Count $calls 'not run' } finally { $m['startupCleanup'] = $saved }
+}
+
 Test-Scenario 'schema 17 Start Menu Organizer off: not run, recorded as off' {
     Initialize-Embedded | Out-Null
     $m = $script:Manifest

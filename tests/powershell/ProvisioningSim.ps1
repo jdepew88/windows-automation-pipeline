@@ -68,6 +68,22 @@ function Reset-Sim {
     $script:OrganizerCalls = New-Object System.Collections.Generic.List[string]
     $script:SimOrganizerExit = 0
     $script:SimOrganizerThrows = $false
+    # Schema 18: the startup cleanup process (never run for real in these suites).
+    $script:StartupCalls = New-Object System.Collections.Generic.List[string]
+    $script:SimStartupExit = 0
+}
+
+<# Schema 18: replaces the startup cleanup process; writes the report the real engine writes and returns its exit code. #>
+function Invoke-WddStartupProcess {
+    param([string] $Script, [string[]] $Arguments, [int] $TimeoutMinutes = 10)
+    $script:StartupCalls.Add("$Script|$($Arguments -join ' ')")
+    $i = [array]::IndexOf($Arguments, '-ReportPath')
+    $dir = $Arguments[$i + 1]
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    Write-WddJson (Join-Path $dir 'startup-cleanup.json') ([ordered]@{ version = '1.0.0'; status = 'completed'; exitCode = $script:SimStartupExit
+        counts = [ordered]@{ discovered = 14; disabled = 11; alreadyDisabled = 1; preserved = 2; reportOnly = 0; failed = 0; skipped = 0 }
+        backup = [ordered]@{ id = '20261020-080100'; path = 'C:\ProgramData\WindowsDeploymentBuilder\Startup\Backups\20261020-080100' } })
+    return $script:SimStartupExit
 }
 
 <# Schema 17: replaces the organizer process; writes the report the real organizer writes and returns its exit code. #>

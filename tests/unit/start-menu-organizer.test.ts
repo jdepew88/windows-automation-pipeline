@@ -25,7 +25,7 @@ const named = (fn: (p: Profile) => void = () => {}) => {
 describe('schema 17 profile', () => {
   it('owner default: on, clean and flatten, every cleanup option and the publisher names on, aggressive cleanup on', () => {
     const p = ownerDefaults();
-    expect(SCHEMA_VERSION).toBe(17);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(17);
     expect(p.startMenuOrganizer).toMatchObject({ enabled: true, mode: 'flatten', grouping: 'category', removeUninstallers: true, removeDocumentation: true, removeWebsiteLinks: true, removeDuplicates: true, flattenSingleAppFolders: true, preserveCollections: true, simplifyNames: true, removePublisherPrefixes: true, aggressiveCleanup: true, sortPrefix: '' });
   });
 

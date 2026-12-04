@@ -174,6 +174,11 @@ function Export-WddReportFiles {
         'deployment-report-primary.txt' = (Join-Path $Paths.Root 'reports\deployment-report-primary.txt'); 'deployment-report-primary.json' = (Join-Path $Paths.Root 'reports\deployment-report-primary.json')
         'security-result.json' = (Join-Path $Paths.Root 'reports\security-result.json'); 'display-scaling.json' = (Join-Path $Paths.Root 'reports\display-scaling.json')
         'health-report.json' = $HealthJson
+        # Schema 18: the Start Menu Organizer and startup cleanup reports, and the readable health reports.
+        'start-menu-organizer.txt' = (Join-Path $Paths.Root 'reports\start-menu\start-menu-organizer.txt'); 'start-menu-organizer.json' = (Join-Path $Paths.Root 'reports\start-menu\start-menu-organizer.json')
+        'startup-cleanup.txt' = (Join-Path $Paths.Root 'reports\startup\startup-cleanup.txt'); 'startup-cleanup.json' = (Join-Path $Paths.Root 'reports\startup\startup-cleanup.json')
+        'health-technician-report.html' = $(if ($HealthJson) { Join-Path (Split-Path -Parent $HealthJson) 'technician-report.html' } else { '' })
+        'health-customer-handoff.html' = $(if ($HealthJson) { Join-Path (Split-Path -Parent $HealthJson) 'customer-handoff.html' } else { '' })
     }
     $copied = @()
     foreach ($k in $files.Keys) {
@@ -739,10 +744,55 @@ function Invoke-WddStartMenuOrganizerHook {
     return $rec
 }
 
-<# Integration hook (placeholder; changes nothing): where the future startup cleanup stage runs, before the security software. Input: the read-only startup inventory. #>
+<# Adapter (replaced by the tests): runs the staged startup cleanup engine as its own process; same rules as the organizer's. #>
+function Invoke-WddStartupProcess {
+    param([string] $Script, [string[]] $Arguments, [int] $TimeoutMinutes = 10)
+    return (Invoke-WddOrganizerProcess $Script $Arguments $TimeoutMinutes)
+}
+
+<#
+    Schema 18: Startup Application Cleanup 1.0 (Invoke-StartupCleanup.ps1). Runs once, automatically, after
+    the Start Menu Organizer and before the primary report and the security software, for the deployment
+    user (by SID) and all users. Ordinary applications' startup entries are disabled the way Task Manager
+    does it (never deleted); the original values are backed up first (<dataRoot>\Startup\Backups). Returns
+    the record kept in the primary and final reports. Never throws; a failure leaves startup as it was.
+#>
 function Invoke-WddStartupCleanupHook {
     param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State)
-    [ordered]@{ id = 'startupCleanup'; status = 'notImplemented'; changed = $false; input = 'reports\startup-inventory.json'; message = 'Placeholder: startup cleanup is not part of this version; no startup entry was disabled.' }
+    $sc = $(if ($Manifest.ContainsKey('startupCleanup')) { $Manifest['startupCleanup'] } else { $null })
+    $rec = [ordered]@{ id = 'startupCleanup'; status = 'notConfigured'; changed = $false; input = 'reports\startup-inventory.json'; message = 'Startup cleanup is off for this deployment; no startup entry was changed.' }
+    if ($sc -isnot [System.Collections.IDictionary] -or -not $sc['enabled']) { return $rec }
+    $dir = Join-Path $Paths.Package 'scripts\startup'
+    $script = Join-Path $dir 'Invoke-StartupCleanup.ps1'
+    $reportDir = Join-Path $Paths.Root 'reports\startup'
+    $backupRoot = Join-Path $Paths.Root 'Startup\Backups'
+    $rec.report = Join-Path $reportDir 'startup-cleanup.json'
+    $rec.backupRoot = $backupRoot
+    $sid = Get-WddInventorySid $State
+    if (-not $sid) { $rec.status = 'skipped'; $rec.message = 'The deployment user could not be determined, so startup applications were not changed (the cleanup never works on SYSTEM''s own settings). Run the WDB Startup Apps Cleanup tool as that user.'; return $rec }
+    if (-not (Test-Path -LiteralPath $script)) { $rec.status = 'failed'; $rec.message = "The startup cleanup script is missing from the staged package ($script); nothing was changed."; return $rec }
+    $cleanupArgs = @('-Apply', '-ConfigPath', (Join-Path $dir 'startup-config.json'), '-RulesPath', (Join-Path $dir 'startup-rules.json'), '-TargetUser', $sid, '-ReportPath', $reportDir, '-BackupRoot', $backupRoot)
+    try { $code = Invoke-WddStartupProcess $script $cleanupArgs }
+    catch { $rec.status = 'failed'; $rec.message = "Startup cleanup could not be started: $($_.Exception.Message) Nothing was changed."; return $rec }
+    $rec.exitCode = $code
+    $r = Read-WddJson $rec.report
+    if ($r -is [System.Collections.IDictionary]) {
+        $c = $r['counts']
+        $rec.counts = $c
+        if ($r['backup'] -is [System.Collections.IDictionary]) { $rec.backup = [string] $r['backup']['path']; $rec.backupId = [string] $r['backup']['id'] }
+        if ($c -is [System.Collections.IDictionary]) {
+            $rec.changed = [int] $c['disabled'] -gt 0
+            $rec.summary = "{0} startup entr(ies) found: {1} disabled, {2} already disabled, {3} essential kept, {4} report-only, {5} could not be changed, {6} skipped." -f $c['discovered'], $c['disabled'], $c['alreadyDisabled'], $c['preserved'], $c['reportOnly'], $c['failed'], $c['skipped']
+        }
+    }
+    switch ($code) {
+        0 { $rec.status = 'completed'; $rec.message = "Ordinary applications no longer start with Windows. $($rec.summary) Re-enable any app in Settings > Apps > Startup; the original settings are backed up ($($rec.backup))." }
+        10 { $rec.status = 'completedWithWarnings'; $rec.message = "Startup applications cleaned up with warnings (see the startup report). $($rec.summary) Backup: $($rec.backup)." }
+        30 { $rec.status = 'failed'; $rec.message = "Startup cleanup did not finish within its time limit and was stopped; changes it made are in its backup ($backupRoot) and can be undone with the WDB Startup Apps Cleanup tool." }
+        default { $rec.status = 'failed'; $rec.message = "Startup cleanup did not change anything (exit code $code; see $($rec.report)). Nothing is changed without a verified backup." }
+    }
+    Write-WddLog "Startup cleanup: $($rec.status) (exit $code). $($rec.summary)"
+    return $rec
 }
 
 <# Runs the integration hooks once (their records are kept in the state). Never throws. #>
@@ -1510,13 +1560,6 @@ function Complete-WddDeployment {
         if ($secResult.state -eq 'pending') { $reason = "$reason The final security installation has not reached an outcome, so the deployment is not complete." }
         elseif ($overall -eq 'Succeeded' -and $secResult.state -ne 'protectionActive') { $overall = 'CompletedWithFollowUp' }
     }
-    # Schema 12: the deployment has ended (whatever its result): the original power plan comes back and
-    # the deployment-only automatic sign-in is switched off, before the report and the health check.
-    if (Get-Command Restore-WddTemporaryOverrides -ErrorAction SilentlyContinue) {
-        [void] (Restore-WddTemporaryOverrides $Paths $(if ($DeadlineReached -and -not $Snapshot.allFinal) { 'deployment ended at its deadline' } else { "deployment finished ($overall)" }))
-        $pv = Get-WddPowerView $Paths
-        if ($pv) { $Snapshot.power = $pv }
-    }
     # Post-deployment 5: device and graphics readiness after the drivers and the last restart (read-only).
     $readiness = $null
     try { $readiness = Get-WddDeviceReadiness $Paths } catch { Write-WddLog "Device readiness could not be checked: $($_.Exception.Message)" 'WARN' }
@@ -1537,10 +1580,24 @@ function Complete-WddDeployment {
     # Schema 17: without a security stage the pre-security hooks (Start Menu Organizer) run here, after the
     # Windows settings and before the inventories and the report (once; recorded in the state).
     if (-not $State['preSecurityHooks']) { try { [void] (Invoke-WddPreSecurityHooks $Manifest $Paths $State) } catch { Write-WddLog "Pre-security hooks: $($_.Exception.Message)" 'WARN' } }
+    # Schema 18: the primary report also without a security stage (the default: Microsoft Defender), after
+    # the display, the Windows settings, the Start menu and startup cleanup and before the power plan is
+    # restored. Written once (a security stage writes it before its release).
+    if (-not (Get-WddStage $Manifest 'security') -and -not (Test-Path -LiteralPath (Join-Path $Paths.Root 'reports\deployment-report-primary.json')) -and (Get-Command Write-WddPrimaryReport -ErrorAction SilentlyContinue)) {
+        try { [void] (Write-WddPrimaryReport $Manifest $Paths $State $Snapshot) } catch { Write-WddLog "Primary report: $($_.Exception.Message)" 'WARN' }
+    }
     # Schema 15: read-only inventories of the finished computer (after the security software).
     if (Get-Command Invoke-WdiInventory -ErrorAction SilentlyContinue) {
         $sid = $(if (Get-Command Get-WdxUserSid -ErrorAction SilentlyContinue) { Get-WdxUserSid $State } elseif ($State['initializedBy']) { try { ([Security.Principal.NTAccount] [string] $State['initializedBy']).Translate([Security.Principal.SecurityIdentifier]).Value } catch { '' } } else { '' })
         try { $Snapshot.inventory = Invoke-WdiInventory (Join-Path $Paths.Root 'reports') $sid } catch { Write-WddLog "Inventories could not be collected: $($_.Exception.Message)" 'WARN' }
+    }
+    # Schema 12: the deployment has ended (whatever its result): the original power plan comes back and
+    # the deployment-only automatic sign-in is switched off. Schema 18: after the last configuration step
+    # (display, settings, Start menu, startup cleanup, primary report), before the final report.
+    if (Get-Command Restore-WddTemporaryOverrides -ErrorAction SilentlyContinue) {
+        [void] (Restore-WddTemporaryOverrides $Paths $(if ($DeadlineReached -and -not $Snapshot.allFinal) { 'deployment ended at its deadline' } else { "deployment finished ($overall)" }))
+        $pv = Get-WddPowerView $Paths
+        if ($pv) { $Snapshot.power = $pv }
     }
     $report = New-WddReport $Manifest $Paths $State $Snapshot $overall $reason
     $report.reportKind = 'final'
@@ -1588,12 +1645,22 @@ function Complete-WddDeployment {
             $launcher = Join-Path $Paths.Package 'scripts\start-menu\Start-Menu-Organizer.cmd'
             if (Test-Path -LiteralPath $launcher) { New-WddShortcut ([string] $Manifest.startMenu['shortcut']) $launcher '' 'Windows Deployment Builder: preview, re-apply or restore the Start menu organization (installed applications are never removed)' }
         }
+        # Schema 18: the Startup Apps Cleanup maintenance tool (preview, apply, undo, report); no scheduled task.
+        if ($Manifest.ContainsKey('startupCleanup') -and $Manifest.startupCleanup -and $Manifest.startupCleanup['enabled']) {
+            $launcher = Join-Path $Paths.Package 'scripts\startup\Startup-Apps-Cleanup.cmd'
+            if (Test-Path -LiteralPath $launcher) { New-WddShortcut ([string] $Manifest.startupCleanup['shortcut']) $launcher '' 'Windows Deployment Builder: preview, re-apply or undo the startup application cleanup (entries are disabled, never deleted)' }
+        }
         if ($health) {
             $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
             New-WddShortcut $script:HealthShortcut $ps "-NoProfile -ExecutionPolicy Bypass -File `"$([IO.Path]::GetFullPath($script:HealthScript))`" -Mode Dashboard -Elevate" 'Windows Deployment Builder: verify the deployment (read-only) and open the health report'
         }
     } catch { Write-WddLog "Could not update the desktop shortcuts: $($_.Exception.Message)" 'WARN' }
     try { Unregister-WddTask '\WindowsDeploymentBuilder\' 'Deployment' } catch { Write-WddLog "Could not remove the monitor task: $($_.Exception.Message)" 'WARN' }
+    # Schema 18: a security-software task that was never released (deadline) is not left behind.
+    $sec = Get-WddStage $Manifest 'security'
+    if ($sec -and -not ($State['stages'] -is [hashtable] -and $State.stages['security'] -is [hashtable] -and $State.stages['security']['releasedUtc'])) {
+        try { Unregister-WddTask $sec.task.path $sec.task.name } catch { Write-WddLog "Could not remove the unreleased security software task: $($_.Exception.Message)" 'WARN' }
+    }
     # Orchestrator 1.2.0: the progress window no longer opens at sign-in.
     try { Unregister-WddTask '\WindowsDeploymentBuilder\' 'Progress' } catch { Write-WddLog "Could not remove the progress window task: $($_.Exception.Message)" 'WARN' }
     return $overall

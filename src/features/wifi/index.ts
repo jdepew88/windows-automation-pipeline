@@ -18,6 +18,8 @@ export const settings: SettingDef[] = [
     section: 'wifi',
     label: 'How will this computer connect to the internet during installation?',
     control: 'radio',
+    // Schema 18: choosing Wi-Fi reveals the network fields at once (the same rule as Quick Deployment).
+    apply: (p, v) => setConnection(p, v as Profile['wifi']['connection']),
     choices: [
       { value: 'ethernet', label: 'Ethernet (a working wired connection is expected during the deployment)' },
       { value: 'wifi', label: 'Wi-Fi (network name and password below)' },
@@ -97,6 +99,19 @@ export const settings: SettingDef[] = [
     advanced: false,
     visibleWhen: (p) => params(p) && p.wifi.authentication !== 'open',
     verification: 'upstream-tested',
+  },
+  {
+    path: 'wifi.passwordConfirm',
+    section: 'wifi',
+    label: 'Confirm the Wi-Fi password',
+    control: 'password',
+    description: 'Type the password again; it must match exactly. A mistyped password would leave the computer offline, so the package is not generated until both match.',
+    applicability: 'All',
+    stages: ['specialize'],
+    mapping: 'Checked here only; never written to the answer file',
+    advanced: false,
+    visibleWhen: (p) => params(p) && p.wifi.authentication !== 'open',
+    verification: 'documented',
   },
   {
     path: 'wifi.nonBroadcast',
@@ -242,8 +257,10 @@ export function validate(p: Profile, issues: Issue[]): void {
   if (w.mode === 'interactive') {
     issues.push({ severity: 'warning', path: 'wifi.mode', message: `Windows Setup will stop at the network page ("Let's connect you to a network") until someone connects or chooses "I don't have internet". Choose Ethernet, Wi-Fi or "No network" for an unattended setup.` });
   }
-  if (w.connection === 'wifi' && (w.mode === 'interactive' || w.mode === 'skip')) {
-    issues.push({ severity: 'warning', path: 'wifi.mode', message: 'Wi-Fi is the chosen connection, but no network is configured here: enter the network name and password, or choose Ethernet or "No network".' });
+  if (w.connection === 'wifi' && w.mode === 'skip') {
+    issues.push({ severity: 'error', path: 'wifi.mode', message: 'Wi-Fi is the chosen connection, but no network is configured: enter the network name and password, or choose Ethernet or "No network".' });
+  } else if (w.connection === 'wifi' && w.mode === 'interactive') {
+    issues.push({ severity: 'warning', path: 'wifi.mode', message: 'Wi-Fi is the chosen connection, but no network is configured here: Windows Setup waits on its network page for a person.' });
   }
   const err = (path: string, message: string) => issues.push({ severity: 'error', path, message });
   if (w.mode === 'parameters') {
@@ -254,6 +271,10 @@ export function validate(p: Profile, issues: Issue[]): void {
       if (w.password === '') err('wifi.password', redacted.includes('wifi.password') ? 'This profile was saved without its Wi-Fi password. Enter it again, or choose Ethernet or "No network".' : 'Enter the Wi-Fi password, or choose "Open (no password)". WPA2/WPA3 passwords must be 8–63 printable ASCII characters.');
       else if (!HEX_KEY.test(w.password) && (w.password.length < 8 || w.password.length > 63 || /[^\x20-\x7e]/.test(w.password))) {
         err('wifi.password', 'WPA2/WPA3 passwords must be 8–63 printable ASCII characters (or a 64-digit hexadecimal key).');
+      }
+      if (w.password !== '') {
+        if (w.passwordConfirm === '') err('wifi.passwordConfirm', 'Type the Wi-Fi password a second time to confirm it.');
+        else if (w.passwordConfirm !== w.password) err('wifi.passwordConfirm', 'The two Wi-Fi passwords do not match. They must be identical (upper and lower case count).');
       }
     }
   }

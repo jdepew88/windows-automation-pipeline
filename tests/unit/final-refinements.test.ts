@@ -50,7 +50,7 @@ describe('schema 15 factory defaults', () => {
     expect(p.windowsUpdate).toMatchObject({ enabled: true, optionalUpdates: 'install', previewUpdates: true, microsoftUpdate: false, drivers: 'resolveMissing', featureUpdates: 'skip' });
     expect(p.drivers.enabled).toBe(false);
     expect(p.wifi.mode).toBe('skip');
-    expect(p.applications.maxRuntimeHours).toBe(4);
+    expect(p.applications.maxRuntimeHours).toBe(8); // deployment 6: about 80 applications (schema 18 owner default)
   });
 
   it('the five essential pins, in order, by identity (applyOnce)', () => {

@@ -274,7 +274,7 @@ Test-Scenario 'not released while a restart is announced' {
 }
 
 Test-Scenario 'safety: every new adapter is simulated in these tests' {
-    foreach ($n in 'Get-WdxFeatureState', 'Set-WdxFeature', 'Set-WdxCapability', 'Get-WdxSystemVolume', 'Set-WdxVolumeLabel', 'Invoke-WdxUserValue', 'Test-WdxPinTarget', 'Get-WdiShortcutFiles', 'Get-WdiRegistryValues', 'Get-WdiLogonTasks', 'Get-WddAntivirusProducts', 'Get-WddReportExportRoot', 'Set-WddTaskEnabled', 'Invoke-WddOrganizerProcess') {
+    foreach ($n in 'Get-WdxFeatureState', 'Set-WdxFeature', 'Set-WdxCapability', 'Get-WdxSystemVolume', 'Set-WdxVolumeLabel', 'Invoke-WdxUserValue', 'Test-WdxPinTarget', 'Get-WdiShortcutFiles', 'Get-WdiRegistryValues', 'Get-WdiLogonTasks', 'Get-WddAntivirusProducts', 'Get-WddReportExportRoot', 'Set-WddTaskEnabled', 'Invoke-WddOrganizerProcess', 'Invoke-WddStartupProcess') {
         Assert-True ((Get-Command $n).ScriptBlock.File -like '*ProvisioningSim.ps1') "$n is the simulation"
     }
     Assert-Equal $env:WDB_NO_SYSTEM_CHANGES '1' 'second line of defence set'

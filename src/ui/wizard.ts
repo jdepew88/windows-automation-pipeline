@@ -53,6 +53,7 @@ import { usbInstructionsBody } from './usb-instructions';
 import { reviewInstallCard } from './review-install';
 import { clear, h, patchChildren, render as patch, uid } from './dom';
 import { ORGANIZER_EXPLANATION } from '../features/start-menu-organizer';
+import { STARTUP_EXPLANATION } from '../features/startup-cleanup';
 import { icon, type IconName } from './icons';
 import type { Store } from './store';
 
@@ -379,6 +380,18 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
           ),
           h('p', { class: 'desc' }, ORGANIZER_EXPLANATION, ' ', p.startMenuOrganizer.enabled ? 'Backed up first and restorable with the "WDB Start Menu Organizer" tool. Individual options are under Advanced › Start menu.' : ''),
           p.startMenuOrganizer.enabled ? h('button', { type: 'button', class: 'linkish', 'data-action': 'wiz-start-menu-advanced', onclick: () => ctx.openAdvanced('section-start') }, 'Choose what is removed…') : null,
+        ),
+        // Schema 18: Startup Application Cleanup (the same setting as Advanced › Start menu › Startup applications).
+        h(
+          'div',
+          { class: 'f-field span-2', 'data-testid': 'wiz-startup' },
+          h(
+            'label',
+            { class: 'check-row' },
+            h('input', { type: 'checkbox', 'data-testid': 'wiz-startup-cleanup', 'data-path': 'startupCleanup.enabled', checked: p.startupCleanup.enabled, onchange: (e: Event) => mutate((q) => (q.startupCleanup.enabled = (e.target as HTMLInputElement).checked)) }),
+            h('span', {}, h('strong', {}, 'Disable nonessential startup applications'), h('span', { class: 'choice-desc' }, ` ${STARTUP_EXPLANATION}`)),
+          ),
+          p.startupCleanup.enabled ? h('button', { type: 'button', class: 'linkish', 'data-action': 'wiz-startup-advanced', onclick: () => ctx.openAdvanced('section-start') }, 'Keep some apps starting with Windows…') : null,
         ),
         h(
           'div',
@@ -751,6 +764,8 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
   const pwId = uid('wpw');
   const ssidInput = h('input', { type: 'text', id: ssidId, class: 'big-input', autocomplete: 'off', spellcheck: 'false', 'data-testid': 'wiz-ssid', oninput: () => mutate((p) => (p.wifi.ssid = ssidInput.value), false) });
   const pwInput = h('input', { type: 'password', id: pwId, class: 'big-input', autocomplete: 'new-password', spellcheck: 'false', 'data-testid': 'wiz-wifi-password', 'data-private': 'true', oninput: () => mutate((p) => (p.wifi.password = pwInput.value), false) });
+  const pwcId = uid('wpc');
+  const pwConfirmInput = h('input', { type: 'password', id: pwcId, class: 'big-input', autocomplete: 'new-password', spellcheck: 'false', 'data-testid': 'wiz-wifi-password-confirm', 'data-private': 'true', oninput: () => mutate((p) => (p.wifi.passwordConfirm = pwConfirmInput.value), false) });
   const pwToggle = h(
     'button',
     {
@@ -762,6 +777,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
       onclick: () => {
         const show = pwInput.type === 'password';
         pwInput.type = show ? 'text' : 'password';
+        pwConfirmInput.type = pwInput.type;
         pwToggle.setAttribute('aria-pressed', String(show));
         clear(pwToggle);
         pwToggle.append(icon(show ? 'eyeOff' : 'eye'), h('span', {}, show ? 'Hide' : 'Show'));
@@ -775,6 +791,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
   const wifiOptions = h('div', {});
   const ssidIssues = h('div', {});
   const pwIssues = h('div', {});
+  const pwConfirmIssues = h('div', {});
   wifiForm.append(
     h(
       'div',
@@ -783,6 +800,8 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
       h('div', { class: 'f-help' }, h('p', {}, 'Exactly as the router broadcasts it. Spaces, quotes and non-Latin characters are fine.')),
       h('div', { class: 'f-field' }, h('label', { for: pwId, class: 'f-label' }, 'Wi-Fi password'), h('div', { class: 'pw-row' }, pwInput, pwToggle), pwIssues),
       h('div', { class: 'f-help' }, h('p', {}, 'Masked here and never saved in this browser or in exported profiles. It is written in plain text into the package; see Final Review.')),
+      h('div', { class: 'f-field', 'data-testid': 'wiz-wifi-confirm-field' }, h('label', { for: pwcId, class: 'f-label' }, 'Confirm the Wi-Fi password'), pwConfirmInput, pwConfirmIssues),
+      h('div', { class: 'f-help' }, h('p', {}, 'Type it again: both must match exactly, or the package is not generated (a typo would leave the computer offline).')),
     ),
     wifiOptions,
   );
@@ -863,7 +882,14 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
     if (offline) netWarning.append(icon('wifiOff'), h('span', {}, h('strong', {}, `${NO_NETWORK_TITLE}. `), NO_NETWORK_WARNING));
     if (document.activeElement !== ssidInput) ssidInput.value = p.wifi.ssid;
     if (document.activeElement !== pwInput) pwInput.value = p.wifi.password;
+    if (document.activeElement !== pwConfirmInput) pwConfirmInput.value = p.wifi.passwordConfirm;
     pwInput.closest<HTMLElement>('.f-field')!.hidden = p.wifi.authentication === 'open';
+    pwConfirmInput.closest<HTMLElement>('.f-field')!.hidden = p.wifi.authentication === 'open';
+    const cIss = issues.filter((i) => i.path === 'wifi.passwordConfirm');
+    clear(pwConfirmIssues);
+    pwConfirmIssues.append(issueList(cIss, 'wiz-wifi-confirm-issues'));
+    pwConfirmInput.setAttribute('aria-invalid', String(cIss.length > 0));
+    pwConfirmInput.closest('.f-field')!.classList.toggle('has-error', cIss.length > 0);
     const sIss = issues.filter((i) => i.path === 'wifi.ssid');
     const pIss = issues.filter((i) => i.path === 'wifi.password');
     clear(ssidIssues);
@@ -1105,6 +1131,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['Bloatware cleanup', s.personalization.bloatware],
             ['Display scaling', s.personalization.displayScaling],
             ['Start Menu Organizer', h('span', { 'data-testid': 'review-start-menu' }, s.personalization.startMenuOrganizer)],
+            ['Startup applications', h('span', { 'data-testid': 'review-startup' }, s.personalization.startupCleanup)],
           ], [], 'review-personalization'),
           section('Deployment operations', 'sliders', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-system') }, [
             ['Prevent sleep', s.operations.preventSleep],

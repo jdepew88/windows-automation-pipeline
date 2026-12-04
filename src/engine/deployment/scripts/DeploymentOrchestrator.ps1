@@ -421,6 +421,15 @@ function Step-WddSecurityRelease {
         try { [void] (Invoke-WddWindowsExperience $Manifest $Paths $State); $State.experience['beforeSecurity'] = $true } catch { Write-WddLog "Windows settings before the security software: $($_.Exception.Message)" 'WARN' }
     }
     $now = (Get-WddNow).ToString('o')
+    # Schema 18: device and graphics readiness and the final display scaling before the primary report and
+    # the security software (the finalization re-checks the display for drift; it never fails the deployment).
+    if (-not $rec['displayUtc'] -and $Manifest.ContainsKey('display') -and $Manifest.display -and (Get-Command Invoke-WddDisplayScaling -ErrorAction SilentlyContinue)) {
+        try {
+            $rd = $(if (Get-Command Get-WddDeviceReadiness -ErrorAction SilentlyContinue) { Get-WddDeviceReadiness $Paths } else { $null })
+            $Snapshot.display = Invoke-WddDisplayScaling $Manifest $Paths $State $(if ($rd) { $rd.graphics } else { $null })
+            $rec.displayUtc = $now
+        } catch { Write-WddLog "Display scaling before the security software: $($_.Exception.Message)" 'WARN' }
+    }
     # Schema 16: the primary deployment report (every result of the main deployment) is written and
     # kept before the security software can scan, quarantine or restart anything. Never overwritten.
     if (-not $rec['primaryReportUtc'] -and (Get-Command Write-WddPrimaryReport -ErrorAction SilentlyContinue)) {

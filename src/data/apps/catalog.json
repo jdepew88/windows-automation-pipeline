@@ -2566,7 +2566,8 @@
         "reason": "winget-pkgs Malwarebytes.Malwarebytes 5.8.2.430 (2026-12-02): offline installer, InstallModes silent (/VERYSILENT /NORESTART), scope machine. Vendor page: the free version is a cleanup tool; real-time protection is Premium. Whether a fresh installation starts a Premium trial is not stated on the page (not verified).",
         "checkedAt": "2026-12-03"
       },
-      "securityCenterName": "Malwarebytes"
+      "securityCenterName": "Malwarebytes",
+      "bulkExcluded": "Security software (its Premium trial turns on real-time protection that registers with Windows Security): never selected by Install All; choose it on purpose."
     },
     {
       "id": "avast",
@@ -2675,7 +2676,7 @@
       "source": "none",
       "method": "manual",
       "category": "security",
-      "description": "Real-time antivirus (free edition). Not installable unattended: install it by hand after the deployment, with the customer (a Bitdefender Central account is required). Microsoft Defender protects the computer until then.",
+      "description": "Preferred third-party antivirus (free edition). Not installable unattended: install it by hand after the deployment has finished and been checked; the owner creates their own Bitdefender account. Microsoft Defender protects the computer until then.",
       "website": "https://www.bitdefender.com/en-us/consumer/free-antivirus",
       "architectures": [],
       "scope": "unknown",
@@ -2690,7 +2691,7 @@
       "securityCenterName": "Bitdefender",
       "manual": {
         "reason": "The only WinGet package (Bitdefender.Bitdefender, 2022) is the online agent without a documented silent mode, and the free edition is installed by creating a Bitdefender Central account (vendor page, 2026-12-03).",
-        "instructions": "Install after the deployment: requires a Bitdefender Central account; WDB keeps Microsoft Defender until then.",
+        "instructions": "After the deployment has finished and its report looks right: download Bitdefender Antivirus Free from the official page and install it; the owner creates their own Bitdefender account. Microsoft Defender protects the computer until then.",
         "url": "https://www.bitdefender.com/en-us/consumer/free-antivirus"
       },
       "publisher": "Bitdefender",
@@ -7279,7 +7280,8 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget-pkgs a549889c manifests/g/Guru3D/Afterburner/4.6.6 (installer + Guru3D.Afterburner.locale.en-US.yaml): MSI Afterburner 4.6.6, publisher MSI Co., LTD; nullsoft (zip); InstallModes lists silent; scope machine"
-      }
+      },
+      "bulkExcluded": "A GPU overclocking and monitoring tool: installed only when chosen on purpose, never by Install All."
     },
     {
       "id": "prism-launcher",

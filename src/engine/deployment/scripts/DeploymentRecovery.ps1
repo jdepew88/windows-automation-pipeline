@@ -567,6 +567,11 @@ $script:DiagnosticFiles = @(
     'Deployment\status.json', 'Deployment\logs\*.log', 'Deployment\logs\*.log.1',
     'state\*.json', 'state\*.done', 'state\*.bak', 'state\*.corrupt*',
     'reports\deployment-report.json', 'reports\deployment-report.txt', 'reports\history\*.json',
+    # Schema 18: the primary report, security, display, Windows settings, Start menu and startup cleanup results, Office and security-software logs.
+    'reports\deployment-report-primary.json', 'reports\deployment-report-primary.txt', 'reports\security-result.json', 'reports\display-scaling.json', 'reports\windows-experience.json', 'reports\main-deployment.json',
+    'reports\start-menu-inventory.json', 'reports\startup-inventory.json', 'reports\start-menu\*.json', 'reports\start-menu\*.txt', 'reports\startup\*.json', 'reports\startup\*.txt',
+    'Office\state.json', 'Office\status.json', 'Office\result.json', 'Office\logs\*.log',
+    'Security\Applications\status.json', 'Security\Applications\result.json', 'Security\Applications\audit.txt', 'Security\Applications\logs\*.log',
     'Applications\state.json', 'Applications\state.json.bak', 'Applications\state.json.corrupt', 'Applications\status.json', 'Applications\result.json', 'Applications\follow-up.txt',
     'Applications\logs\*.log', 'Applications\logs\*.log.1', 'Applications\logs\attempts.jsonl', 'Applications\logs\packages\*.log', 'Applications\history\*.json',
     'Updates\state.json', 'Updates\status.json', 'Updates\result.json', 'Updates\policy-result.json', 'Updates\logs\*.log',

@@ -91,6 +91,11 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
       description: 'Remove unnecessary Start menu shortcuts, flatten redundant folders, and optionally organize applications into logical categories. Installed applications and their files are not removed.',
       paths: ['startMenuOrganizer.enabled', 'startMenuOrganizer.mode', 'startMenuOrganizer.grouping', 'startMenuOrganizer.removeUninstallers', 'startMenuOrganizer.removeDocumentation', 'startMenuOrganizer.removeWebsiteLinks', 'startMenuOrganizer.removePromotional', 'startMenuOrganizer.removeLicenseReadme', 'startMenuOrganizer.removeReleaseNotes', 'startMenuOrganizer.removeDuplicates', 'startMenuOrganizer.flattenSingleAppFolders', 'startMenuOrganizer.flattenPublisherFolders', 'startMenuOrganizer.removeEmptyFolders', 'startMenuOrganizer.preserveCollections', 'startMenuOrganizer.simplifyNames', 'startMenuOrganizer.removePublisherPrefixes', 'startMenuOrganizer.aggressiveCleanup', 'startMenuOrganizer.sortPrefix', 'startMenuOrganizer.categoryNames'],
     },
+    {
+      title: 'Startup applications',
+      description: 'Ordinary applications no longer start automatically with Windows; essential ones stay. Nothing is deleted: re-enable any app in Settings › Apps › Startup.',
+      paths: ['startupCleanup.enabled', 'startupCleanup.exceptions'],
+    },
   ],
   setup: [
     { title: 'Windows system drive', description: 'The label of the drive Windows is installed on. Nothing is formatted or repartitioned.', paths: ['system.systemDriveLabel'] },
@@ -176,7 +181,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     { title: '', paths: ['applications.selection'] },
     {
       title: 'Coordination & restarts',
-      description: 'Applications install after Windows Update has finished, one at a time, as the signed-in user.',
+      description: 'Applications install one at a time, as the signed-in user: by default while Windows Update continues (once its servicing prerequisites and missing drivers are handled), sharing one install lock so installers and Windows servicing never overlap.',
       paths: ['applications.coordination', 'applications.waitForUpdatesHours', 'applications.restartPolicy', 'applications.maxReboots', 'applications.rebootWarningSeconds'],
     },
     {
@@ -299,7 +304,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
   ],
   wifi: [
     { title: 'Connection during setup', paths: ['wifi.connection', 'wifi.mode'] },
-    { title: 'Network details', paths: ['wifi.ssid', 'wifi.authentication', 'wifi.password', 'wifi.nonBroadcast', 'wifi.connectAutomatically', 'wifi.profileXml'] },
+    { title: 'Network details', paths: ['wifi.ssid', 'wifi.authentication', 'wifi.password', 'wifi.passwordConfirm', 'wifi.nonBroadcast', 'wifi.connectAutomatically', 'wifi.profileXml'] },
   ],
   scripts: [
     { title: 'FirstLogon', paths: ['scripts.firstLogon'] },
