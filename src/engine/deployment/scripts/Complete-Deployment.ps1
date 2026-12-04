@@ -772,7 +772,7 @@ function Invoke-WddStartupRecheck {
     $names = @(@($r['entries']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['classification'] -eq 'ordinary' -and [string] $_['action'] -eq 'disable' } | ForEach-Object { [string] $_['name'] } | Select-Object -Unique)
     $out.reEnabled = @($names)
     if ($names.Count) { $out.status = 'reEnabled'; $out.message = "$($names.Count) ordinary application(s) start with Windows again since the cleanup: $($names -join ', '). Turn them off with the WDB Startup Apps Cleanup tool (option 2) or in Settings > Apps > Startup." }
-    else { $out.status = 'clean'; $out.message = 'Checked again at the end of the deployment: no ordinary application starts with Windows.' }
+    else { $out.status = 'noneReEnabled'; $out.message = 'Checked again at the end of the deployment: no ordinary application starts with Windows.' }
     return $out
 }
 

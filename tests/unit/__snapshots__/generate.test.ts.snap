@@ -15180,7 +15180,7 @@ function Invoke-WddStartupRecheck {
     $names = @(@($r['entries']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['classification'] -eq 'ordinary' -and [string] $_['action'] -eq 'disable' } | ForEach-Object { [string] $_['name'] } | Select-Object -Unique)
     $out.reEnabled = @($names)
     if ($names.Count) { $out.status = 'reEnabled'; $out.message = "$($names.Count) ordinary application(s) start with Windows again since the cleanup: $($names -join ', '). Turn them off with the WDB Startup Apps Cleanup tool (option 2) or in Settings &gt; Apps &gt; Startup." }
-    else { $out.status = 'clean'; $out.message = 'Checked again at the end of the deployment: no ordinary application starts with Windows.' }
+    else { $out.status = 'noneReEnabled'; $out.message = 'Checked again at the end of the deployment: no ordinary application starts with Windows.' }
     return $out
 }
 
@@ -32481,7 +32481,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "39329D9C048E1E5C",
+  "packageId": "CDB16EF0BA957B4D",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -33181,9 +33181,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 154984,
-      "sha256": "CCAA2BCA2217B3CFF53539E702FB1FD79F72B12F6E94AAA4D828FFD3FBBC730F",
-      "textSha256": "9277B876501683F779A00D4630401EBF1A83387F18E282B6AE9EDA8676729977",
+      "size": 154992,
+      "sha256": "B57E6C6D1867EC68239AAA7D73BD6560277EFF9925A7EDC0DE4302ED9F3B3943",
+      "textSha256": "6E8A2868BC582A7F4A0BC9038BAA69F76B11C036080F93D907DEFF5C6121B8BE",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -48743,7 +48743,7 @@ function Invoke-WddStartupRecheck {
     $names = @(@($r['entries']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['classification'] -eq 'ordinary' -and [string] $_['action'] -eq 'disable' } | ForEach-Object { [string] $_['name'] } | Select-Object -Unique)
     $out.reEnabled = @($names)
     if ($names.Count) { $out.status = 'reEnabled'; $out.message = "$($names.Count) ordinary application(s) start with Windows again since the cleanup: $($names -join ', '). Turn them off with the WDB Startup Apps Cleanup tool (option 2) or in Settings &gt; Apps &gt; Startup." }
-    else { $out.status = 'clean'; $out.message = 'Checked again at the end of the deployment: no ordinary application starts with Windows.' }
+    else { $out.status = 'noneReEnabled'; $out.message = 'Checked again at the end of the deployment: no ordinary application starts with Windows.' }
     return $out
 }
 
@@ -66045,7 +66045,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "0263625F8A6796B6",
+  "packageId": "4634279EEB88689A",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -66746,9 +66746,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 154984,
-      "sha256": "CCAA2BCA2217B3CFF53539E702FB1FD79F72B12F6E94AAA4D828FFD3FBBC730F",
-      "textSha256": "9277B876501683F779A00D4630401EBF1A83387F18E282B6AE9EDA8676729977",
+      "size": 154992,
+      "sha256": "B57E6C6D1867EC68239AAA7D73BD6560277EFF9925A7EDC0DE4302ED9F3B3943",
+      "textSha256": "6E8A2868BC582A7F4A0BC9038BAA69F76B11C036080F93D907DEFF5C6121B8BE",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
