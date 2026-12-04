@@ -575,11 +575,51 @@ function Get-WscPublisher {
     return ''
 }
 
-<# Antivirus products registered with Windows Security Center (display names). #>
+<# Antivirus products registered with Windows Security Center: @( @{ name; path } ) (path = the signed product executable, may be ''). #>
 function Get-WscSecurityCenterProducts {
-    if ($script:WscSim) { return , @(@($script:WscSim['securityCenter']) | ForEach-Object { [string] $_ }) }
+    $list = New-Object Collections.Generic.List[object]
+    if ($script:WscSim) {
+        foreach ($p in @($script:WscSim['securityCenter'])) {
+            if ($null -eq $p) { continue }
+            if ($p -is [hashtable]) { $list.Add(@{ name = (Get-WscText $p 'displayName'); path = (Get-WscText $p 'path') }) } else { $list.Add(@{ name = [string] $p; path = '' }) }
+        }
+        return , $list.ToArray()
+    }
     Assert-WscRealSystem 'Security Center'
-    return , @(@(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName 'AntiVirusProduct' -ErrorAction Stop) | ForEach-Object { [string] $_.displayName })
+    foreach ($p in @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName 'AntiVirusProduct' -ErrorAction Stop)) {
+        $path = ''
+        foreach ($n in 'pathToSignedProductExe', 'pathToSignedReportingExe') { if (-not $path -and $p.PSObject.Properties[$n] -and [string] $p.$n) { $path = [Environment]::ExpandEnvironmentVariables([string] $p.$n) } }
+        $list.Add(@{ name = [string] $p.displayName; path = $path })
+    }
+    return , $list.ToArray()
+}
+
+<# Backup-folder trust: '' when trusted, else the problem. Simulation: paths listed in untrustedPaths are untrusted. #>
+function Get-WscPathTrust {
+    param($Ctx, [string] $Path)
+    if ($script:WscSim) {
+        if (@($script:WscSim['untrustedPaths']) -contains $Path) { return 'writable by S-1-5-32-545 (simulated)' }
+        return ''
+    }
+    if (-not $Ctx.elevated) { return '' }
+    return Test-WscTrustedAcl $Path
+}
+
+<# SYSTEM + Administrators only (see Set-WscProtectedAcl). Simulation: logged, the path becomes trusted. #>
+function Protect-WscPath {
+    param($Ctx, [string] $Path)
+    if ($script:WscSim) {
+        $script:WscSim['untrustedPaths'] = @(@($script:WscSim['untrustedPaths']) | Where-Object { $_ -and $_ -ne $Path })
+        Add-WscSimLog 'protectAcl' $Path $null
+        return
+    }
+    if ($Ctx.elevated) { Set-WscProtectedAcl $Path }
+}
+
+<# Test hook (-Simulation only): throws when the simulated computer asks for a fault at this point. #>
+function Assert-WscSimFault {
+    param([string] $Point)
+    if ($script:WscSim -and @($script:WscSim['faults']) -contains $Point) { throw "Simulated failure: $Point" }
 }
 
 <# Scheduled tasks with a logon trigger outside \Microsoft\: @( @{ path; name; author; action; enabled } ). #>
@@ -914,9 +954,42 @@ function Get-WscInstalledProducts {
             }
         } catch { $Ctx.warnings.Add("Installed programs not read from $root : $($_.Exception.Message)") }
     }
-    try { foreach ($p in (Get-WscSecurityCenterProducts)) { if ($p) { $names.Add("$p (Windows Security Center)") } } }
+    $sc = New-Object Collections.Generic.List[object]
+    try { foreach ($p in (Get-WscSecurityCenterProducts)) { if ($p -and $p.name) { $names.Add("$($p.name) (Windows Security Center)"); $sc.Add($p) } } }
     catch { $Ctx.warnings.Add("Windows Security Center not read: $($_.Exception.Message)") }
+    $Ctx.securityProducts = $sc
     return , $names.ToArray()
+}
+
+<# 'Gen Digital Inc.' -> 'gendigital': a company name without its legal suffixes. #>
+function Get-WscCompanyNorm {
+    param([string] $Name)
+    $n = ([string] $Name) -replace '(?i)\b(inc|incorporated|ltd|limited|llc|corp|corporation|co|gmbh|ag|sa|srl|s\.r\.o|oy|oyj|bv|plc|software|technologies|technology|group|holdings)\b\.?', ' '
+    return Get-WscNorm $n
+}
+
+<#
+    The Windows Security Center antivirus product (other than Microsoft Defender) that an entry belongs to:
+    its executable is in the product's vendor folder (Program Files / Program Files (x86) / ProgramData),
+    or its file publisher is the product's company. '' when none.
+#>
+function Find-WscSecurityProduct {
+    param($Ctx, $Entry)
+    if ($null -eq $Ctx.installed) { $Ctx.installed = Get-WscInstalledProducts $Ctx }
+    $prodRx = '(?i)(\\Program Files(?: \(x86\))?|%ProgramFiles(?:\(x86\))?%|%ProgramW6432%|\\ProgramData|%ProgramData%)\\'
+    if ($null -eq $Ctx.securityProducts) { return '' }
+    # (no @() around the list: PowerShell 5.1 fails on @() of a List of hashtables)
+    foreach ($p in $Ctx.securityProducts) {
+        if (-not $p -or $p.name -match '(?i)\b(Windows|Microsoft) Defender\b') { continue }
+        if ($p.path -and $Entry.exePath -and $p.path -match ($prodRx + '([^\\]+)\\')) {
+            $vendor = $Matches[2]
+            if ($vendor -notmatch '(?i)^(Common Files|Microsoft|Windows Defender|WindowsApps|Microsoft\.NET)$' -and $Entry.exePath -match ($prodRx + [regex]::Escape($vendor) + '\\')) { return "$($p.name) (folder $vendor)" }
+        }
+        $pub = Get-WscCompanyNorm $Entry.publisher
+        $prod = Get-WscNorm $p.name
+        if ($pub.Length -ge 4 -and $prod.StartsWith($pub)) { return "$($p.name) (publisher $($Entry.publisher))" }
+    }
+    return ''
 }
 
 function Find-WscCatalog {
@@ -995,7 +1068,12 @@ function Set-WscClassification {
         return
     }
     $why = $(if ($passed) { " $passed" } else { '' })
-    # 6. Catalog applications, then every other entry: ordinary.
+    # 6. No rule: the active antivirus registered with Windows Security Center keeps its own entries.
+    $av = Find-WscSecurityProduct $Ctx $e
+    if ($av) { & $set 'essential' 'antivirus' 'securityCenter' "Registered antivirus product ($av): its own protection/notification component is preserved."; return }
+    # 7. No rule: a helper that runs from a driver package (DriverStore / System32\drivers) belongs to a device driver.
+    if ($e.exePath -match '(?i)\\System32\\DriverStore\\|\\System32\\drivers\\') { & $set 'essential' 'hardware' 'driverPackage' 'Driver package helper (runs from the Windows driver store): part of a device driver, preserved.'; return }
+    # 8. Catalog applications, then every other entry: ordinary.
     if ($cat) { & $set 'ordinary' 'catalog' "catalog:$($cat.id)" "Catalog application $($cat.displayName): ordinary startup entry; it starts when it is opened.$why"; return }
     & $set 'ordinary' 'default' 'default' "Ordinary application startup entry: no essential rule applies.$why"
 }
@@ -1067,10 +1145,20 @@ function New-WscBackup {
         if ([IO.File]::Exists($Ctx.backupRoot)) { throw "The backup folder is a file: $($Ctx.backupRoot)" }
         if (-not [IO.Directory]::Exists($Ctx.backupRoot)) {
             [void] [IO.Directory]::CreateDirectory($Ctx.backupRoot)
-            if (-not $Ctx.sim -and $Ctx.elevated) { Set-WscProtectedAcl $Ctx.backupRoot }
-        } elseif (-not $Ctx.sim -and $Ctx.elevated) {
-            $why = Test-WscTrustedAcl $Ctx.backupRoot
-            if ($why) { $Ctx.warnings.Add("The backup folder $($Ctx.backupRoot) is $why; Restore will refuse backups there.") }
+            Protect-WscPath $Ctx $Ctx.backupRoot
+        } else {
+            # An existing root that others can write: re-protect it when it holds only this engine's backups
+            # (or nothing); otherwise refuse before any change (Restore would refuse such a root anyway).
+            $why = Get-WscPathTrust $Ctx $Ctx.backupRoot
+            if ($why) {
+                $foreign = @([IO.Directory]::GetFiles($Ctx.backupRoot)) + @([IO.Directory]::GetDirectories($Ctx.backupRoot) | Where-Object { -not [IO.File]::Exists((Join-Path $_ 'backup.json')) })
+                if ($foreign.Count) { throw "The backup folder $($Ctx.backupRoot) is $why and holds files this engine did not write ($([IO.Path]::GetFileName([string] $foreign[0])))." }
+                Protect-WscPath $Ctx $Ctx.backupRoot
+                $again = Get-WscPathTrust $Ctx $Ctx.backupRoot
+                if ($again) { throw "The backup folder $($Ctx.backupRoot) is $again and could not be protected." }
+                $Ctx.backupRootProtected = $true
+                $Ctx.warnings.Add("The backup folder $($Ctx.backupRoot) was $why; it was re-protected (SYSTEM and Administrators only).")
+            }
         }
         [void] [IO.Directory]::CreateDirectory($dir)
         $created = $true
@@ -1143,14 +1231,19 @@ function Invoke-WscApply {
     }
     $Backup.manifest.status = 'applied'
     $Backup.manifest['appliedUtc'] = (Get-Date).ToUniversalTime().ToString('o')
-    Write-WscManifest $Backup.path $Backup.manifest
+    try {
+        Assert-WscSimFault 'manifestUpdate'
+        Write-WscManifest $Backup.path $Backup.manifest
+    } catch {
+        # The 'prepared' manifest on disk already records every original and written value: Restore still works.
+        $Ctx.warnings.Add("The backup manifest could not be marked 'applied' ($($_.Exception.Message)); it stays 'prepared' and Restore still puts every value back.")
+    }
 }
 
 function Test-WscBackupTrust {
     param($Ctx, [string] $Dir)
-    if ($Ctx.sim -or -not $Ctx.elevated) { return '' }
     foreach ($p in @($Ctx.backupRoot, $Dir, (Join-Path $Dir 'backup.json'))) {
-        $why = Test-WscTrustedAcl $p
+        $why = Get-WscPathTrust $Ctx $p
         if ($why) { return "Backup not trusted, not restored: $p is $why." }
     }
     return ''
@@ -1166,7 +1259,8 @@ function Invoke-WscRestore {
     $res = @{ restored = 0; alreadyRestored = 0; collisions = (New-Object Collections.Generic.List[object]); errors = (New-Object Collections.Generic.List[string])
               items = (New-Object Collections.Generic.List[object]); backups = (New-Object Collections.Generic.List[object]); notes = (New-Object Collections.Generic.List[string]); note = ''; skippedOtherUsers = 0 }
     if (-not [IO.Directory]::Exists($Ctx.backupRoot)) { throw (New-WscRefusal "No backups in $($Ctx.backupRoot).") }
-    if (-not $Ctx.sim -and $Ctx.elevated) { $why = Test-WscTrustedAcl $Ctx.backupRoot; if ($why) { throw (New-WscRefusal "The backup folder $($Ctx.backupRoot) is ${why}: nothing restored.") } }
+    $why = Get-WscPathTrust $Ctx $Ctx.backupRoot
+    if ($why) { throw (New-WscRefusal "The backup folder $($Ctx.backupRoot) is ${why}: nothing restored.") }
     if ($Id) {
         if ($Id -notmatch '^[A-Za-z0-9_-]+$') { throw (New-WscRefusal "Invalid backup id '$Id'.") }
         $dirs = @(Join-Path $Ctx.backupRoot $Id)
@@ -1221,6 +1315,13 @@ function Restore-WscBackup {
                     $res.restored++; $out.result = 'restored'; $out.detail = $(if ([bool] $orig['present']) { "original bytes $(Get-WscText $orig 'hex')" } else { 'StartupApproved value deleted (it was absent)' })
                 } elseif ((-not $cur.present -and -not [bool] $orig['present']) -or ($cur.present -and [bool] $orig['present'] -and $cur.hex -eq (Get-WscText $orig 'hex'))) {
                     $res.alreadyRestored++; $out.result = 'alreadyRestored'
+                } elseif (-not [bool] $orig['present'] -and $cur.present -and $cur.state -eq 'enabled') {
+                    # 'absent' and an enabled value (first byte even, e.g. 02 ... after the user re-enabled it, or put
+                    # back by undoing a later run) mean the same to Windows: the entry starts. Deleting the value ends
+                    # a Restore -All chain exactly at the original 'absent' and cannot disable anything.
+                    Remove-WscRegValue $Ctx $key $vn
+                    if ((Get-WscApprovedState $key $vn).present) { throw 'The value could not be deleted.' }
+                    $res.restored++; $out.result = 'restored'; $out.detail = "enabled value $($cur.hex) deleted: the original was absent (equivalent, enabled)"
                 } else {
                     $res.collisions.Add([ordered]@{ name = $out.name; source = $out.source; scope = $out.scope; reason = "Changed since the cleanup (now $(if ($cur.present) { $cur.hex } else { 'absent' })): left as it is." })
                     $out.result = 'collision'
@@ -1374,7 +1475,7 @@ function Initialize-WscContext {
     try { $config = Import-WscConfig $P.ConfigPath $warnings } catch { throw (New-WscRefusal "Configuration not valid: $($_.Exception.Message)") }
     return @{
         mode = $mode; sim = $sim; identity = $identity; elevated = [bool] $identity.elevated; targetUser = $tu; backupRoot = $backupFull; reportPath = $reportFull
-        rules = $rules; config = $config; warnings = $warnings; installed = $null
+        rules = $rules; config = $config; warnings = $warnings; installed = $null; securityProducts = $null; backupRootProtected = $false
         userKey = ''; classesKey = ''; userReason = 'not mounted'; classesReason = 'not mounted'; userHive = ''; classesHive = ''; mounted = (New-Object Collections.Generic.List[object])
     }
 }
@@ -1406,10 +1507,10 @@ function Invoke-WscStartupCleanup {
     $ctx = $null
     $script:WscSim = $null; $script:WscSimPath = ''
     $enc = New-Object Text.UTF8Encoding($false)
+    $work = @{ applied = $false; backup = $null; entries = $null }
     try {
         $ctx = Initialize-WscContext $P
         if (-not [IO.Directory]::Exists($ctx.reportPath)) { [void] [IO.Directory]::CreateDirectory($ctx.reportPath) }
-        $work = @{}
         try {
             $t0 = $sw.ElapsedMilliseconds
             Mount-WscUserHive $ctx
@@ -1434,6 +1535,8 @@ function Invoke-WscStartupCleanup {
                     $work.backup = New-WscBackup $ctx $todo $disabled
                     $out.timings.backupMs = $sw.ElapsedMilliseconds - $t0
                     $t0 = $sw.ElapsedMilliseconds
+                    # From here on the computer may be changed: a later failure is a warning (exit 10), never 'refused'.
+                    $work.applied = $true
                     Invoke-WscApply $ctx $todo $work.backup $disabled
                     $out.timings.applyMs = $sw.ElapsedMilliseconds - $t0
                 }
@@ -1494,6 +1597,7 @@ function Invoke-WscStartupCleanup {
         }
         $rep.durationMs = [int] $sw.ElapsedMilliseconds
         $out.reportPath = Join-Path $ctx.reportPath 'startup-cleanup.json'
+        Assert-WscSimFault 'reportWrite'
         Write-WscJson $out.reportPath $rep
         [IO.File]::WriteAllText((Join-Path $ctx.reportPath 'startup-cleanup.txt'), (Format-WscReportText $rep), $enc)
         [IO.File]::WriteAllText((Join-Path $ctx.reportPath 'startup-before.txt'), (Format-WscInventoryText $work.before 'Startup entries before the cleanup'), $enc)
@@ -1503,6 +1607,31 @@ function Invoke-WscStartupCleanup {
     } catch {
         $msg = $_.Exception.Message
         $out.exitCode = 20; $out.message = $msg; $out.detail = $_.ScriptStackTrace
+        if ($work.applied -and $work.backup) {
+            # Changes were written: report them with the backup (exit 10), not as a refusal.
+            $out.exitCode = 10
+            $bk = $work.backup
+            $entries = @(); if ($work.entries) { $entries = @($work.entries | ForEach-Object { $_ }) }
+            $cnt = { param([string] $R) @($entries | Where-Object { $_.result -eq $R }).Count }
+            $rep = [ordered]@{
+                version = $script:WscVersion; status = 'completedWithWarnings'; exitCode = 10; mode = 'apply'; startedUtc = $started; durationMs = [int] $sw.ElapsedMilliseconds
+                message = "The cleanup changed the computer, then failed: $msg"
+                targetUser = [ordered]@{ name = $ctx.targetUser.name; sid = $ctx.targetUser.sid; profile = $ctx.targetUser.profile }
+                counts = [ordered]@{ discovered = $entries.Count; disabled = (& $cnt 'disabled'); alreadyDisabled = (& $cnt 'alreadyDisabled'); preserved = (& $cnt 'preserved'); reportOnly = (& $cnt 'reportOnly')
+                                     failed = (& $cnt 'failed'); skipped = (& $cnt 'skipped'); wouldDisable = (& $cnt 'wouldDisable'); keptByConfiguration = (& $cnt 'keptByConfiguration') }
+                entries = @($entries | ForEach-Object { ConvertTo-WscReportEntry $_ })
+                backup = [ordered]@{ id = $bk.id; path = $bk.path }
+                restore = [ordered]@{ command = (Get-WscRestoreCommand $ctx "-BackupId $($bk.id)"); allCommand = (Get-WscRestoreCommand $ctx '-All') }
+                notes = @(); warnings = @($ctx.warnings.ToArray() + @("Failure after the changes: $msg"))
+            }
+            $out.report = $rep
+            try {
+                $out.reportPath = Join-Path $ctx.reportPath 'startup-cleanup.json'
+                Write-WscJson $out.reportPath $rep
+                [IO.File]::WriteAllText((Join-Path $ctx.reportPath 'startup-cleanup.txt'), "WDB Startup Application Cleanup $($script:WscVersion) - APPLY completed with warnings (exit 10): $($rep.message)`r`nDisabled: $($rep.counts.disabled); failed: $($rep.counts.failed)`r`nBackup: $($bk.path)`r`nRestore (undo this run): $($rep.restore.command)", $enc)
+            } catch { }
+            return $out
+        }
         $rp = $(if ($ctx -and $ctx.reportPath) { $ctx.reportPath } elseif ($P.ReportPath) { $P.ReportPath } else { '' })
         if ($rp) {
             try {

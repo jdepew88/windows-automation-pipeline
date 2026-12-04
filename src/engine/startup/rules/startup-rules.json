@@ -1,6 +1,6 @@
 {
   "$comment": "Startup Application Cleanup rules 1.0.0. First matching rule wins (after RunOnce/policy sources, WDB components and the configuration's exceptions). A rule needs an identity (exe file names, commandPattern or packageFamilyPattern); pathPattern, argumentsPattern and publisherPattern only narrow it (publisher only when known). requiresInstalled: the rule applies only when an installed program (Uninstall DisplayName) or a Windows Security Center product matches. Everything that no essential rule matches is ORDINARY and is disabled. See docs/startup-cleanup/rules.md.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "wdbPattern": "WindowsDeploymentBuilder|Windows Deployment Builder",
   "logonTasks": {
     "$comment": "Third-party logon scheduled tasks are reported only. Updater tasks (pattern below, on task path+name and action file) are never touched. 'disable' lists UI launcher tasks a rule explicitly disables (none shipped: no evidence yet from a real deployment).",
@@ -87,7 +87,7 @@
       "id": "mcafee", "classification": "essential", "group": "antivirus", "app": "McAfee",
       "exe": ["McUICnt.exe", "mcuicnt.exe", "McAfeeTray.exe"],
       "pathPattern": "\\\\McAfee\\\\",
-      "requiresInstalled": "^McAfee (Total Protection|AntiVirus|LiveSafe|Internet Security|\\+|Security|Endpoint)",
+      "requiresInstalled": "^McAfee(?! WebAdvisor| Safe Connect)",
       "reason": "The installed antivirus' own protection/notification component: preserved."
     },
     {
@@ -136,6 +136,26 @@
       "id": "asus-atk-hotkeys", "classification": "essential", "group": "hardware", "app": "ASUS ATK hotkey driver",
       "exe": ["HControl.exe", "HControlUser.exe", "ATKOSD2.exe"],
       "reason": "Laptop function-key driver helper (brightness, volume and wireless keys of ASUS ATK hotkeys): preserved."
+    },
+    {
+      "id": "asus-smart-gesture", "classification": "essential", "group": "hardware", "app": "ASUS Smart Gesture touchpad driver",
+      "exe": ["AsusTPLoader.exe", "AsusTPCenter.exe", "AsusTPHelper.exe"],
+      "reason": "Touchpad driver helper (scrolling and gestures of ASUS Smart Gesture touchpads): preserved."
+    },
+    {
+      "id": "conexant-audio", "classification": "essential", "group": "hardware", "app": "Conexant SmartAudio driver",
+      "exe": ["SmartAudio.exe", "SmartAudio3.exe", "CxAudMsg64.exe", "CxAudMsg32.exe"],
+      "reason": "Conexant audio driver helper (jack detection, microphone/speaker modes of the audio driver): preserved."
+    },
+    {
+      "id": "idt-audio", "classification": "essential", "group": "hardware", "app": "IDT audio driver",
+      "exe": ["sttray64.exe", "sttray.exe"],
+      "reason": "IDT audio driver helper (jack detection and audio driver settings at sign-in): preserved."
+    },
+    {
+      "id": "dolby-audio", "classification": "essential", "group": "hardware", "app": "Dolby audio driver",
+      "exe": ["DolbyDAX2TrayIcon.exe", "DolbyDAX3TrayIcon.exe", "DAX3API.exe"],
+      "reason": "Dolby audio driver component (applies the speaker tuning of the audio driver at sign-in): preserved."
     },
     {
       "id": "adobe-acrobat-updater", "classification": "essential", "group": "updates", "app": "Adobe Acrobat updater",
