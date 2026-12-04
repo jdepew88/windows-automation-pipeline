@@ -133,6 +133,9 @@ export function organizerConfig(p: Profile) {
   };
 }
 
+/** Non-ASCII escaped (\uXXXX): Windows PowerShell 5.1 may read the files in the ANSI code page. */
+const ascii = (json: string) => json.replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
 export interface OrganizerAsset {
   name: string;
   content: string;
@@ -142,8 +145,8 @@ export interface OrganizerAsset {
 export function organizerAssets(p: Profile): OrganizerAsset[] {
   return [
     { name: ORGANIZER_SCRIPT, content: organizerScript },
-    { name: ORGANIZER_RULES, content: rulesJson },
-    { name: ORGANIZER_CONFIG, content: JSON.stringify(organizerConfig(p), null, 2) + '\n' },
+    { name: ORGANIZER_RULES, content: ascii(rulesJson) },
+    { name: ORGANIZER_CONFIG, content: ascii(JSON.stringify(organizerConfig(p), null, 2) + '\n') },
     { name: ORGANIZER_LAUNCHER, content: launcherCmd },
   ];
 }

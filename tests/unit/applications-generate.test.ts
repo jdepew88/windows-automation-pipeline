@@ -110,6 +110,9 @@ describe('earlier milestones are preserved', () => {
       p.windowsUpdate.lifecycle = 'singleRun';
       p.windowsUpdate.drivers = r.profile!.windowsUpdate.drivers;
       p.applications.coordination = r.profile!.applications.coordination;
+      // Kept by the schema 17 migration: no Start Menu Organizer.
+      p.startMenuOrganizer.enabled = false;
+      p.startMenuOrganizer.aggressiveCleanup = false;
     })).xml);
     expect(r.profile!.windowsUpdate.lifecycle).toBe('singleRun');
   });
