@@ -1,7 +1,7 @@
 # Startup Application Cleanup 1.0.0: rules
 
 Engine: `src/engine/startup/scripts/Invoke-StartupCleanup.ps1`. Rules: `src/engine/startup/rules/startup-rules.json`
-(version 1.0.0). Contracts: [contracts.md](contracts.md).
+(version 1.1.0). Contracts: [contracts.md](contracts.md).
 
 **Principle (owner decision):** every startup entry is **ordinary and disabled** unless a rule below shows
 that it is genuinely necessary. An application is never kept because of its category (security,
@@ -62,9 +62,17 @@ themselves, any file. The write guard (`Assert-WscWriteAllowed`) refuses any reg
    anything else -> `reportOnly` (`source:ScheduledTask`).
 5. **Application rules** (`rules[]`, file order): the first rule whose identity matches and whose
    `requiresInstalled` product (if any) is installed -> its classification, rule `rule:<id>`.
-6. **Catalog** (configuration `catalog[]`) -> `ordinary`, rule `catalog:<id>`, application = catalog
+6. **Registered antivirus without a rule** (rule `securityCenter`, `essential`): Windows Security Center
+   lists the product (other than Microsoft Defender) and the entry's executable is in the product's vendor
+   folder (the first folder below Program Files, Program Files (x86) or ProgramData of the product's signed
+   executable, e.g. `\Trend Micro\`, `\Webroot\`), or the file's company name (legal suffixes removed)
+   starts the product name (`McAfee, LLC` / `McAfee VirusScan(R)`). Reason: "Registered antivirus product".
+   Application rules come first, so `SUPERAntiSpyware` stays ordinary.
+7. **Driver package helper** (rule `driverPackage`, `essential`): the executable runs from
+   `\System32\DriverStore\` or `\System32\drivers\` (a component of an installed device driver).
+8. **Catalog** (configuration `catalog[]`) -> `ordinary`, rule `catalog:<id>`, application = catalog
    display name.
-7. Otherwise `ordinary`, rule `default`. When an antivirus rule matched a product that is not installed,
+9. Otherwise `ordinary`, rule `default`. When an antivirus rule matched a product that is not installed,
    the reason says so ("Rule 'avast' (Avast) matches, but Avast is not installed.").
 
 ### Rule fields
@@ -103,6 +111,8 @@ prefix match is an executable name that starts with a 5+ character catalog name 
 | `synaptics-touchpad`, `elan-touchpad`, `alps-touchpad` | `SynTPEnh.exe`, `SynTPHelper.exe`; `ETDCtrl.exe`, `ETDCtrlHelper.exe`; `Apoint.exe` | Scrolling, gestures and palm rejection of **non-Precision** touchpads. Precision touchpads are built into Windows and have no startup entry. |
 | `wacom-pen` | `Wacom_Tablet.exe`, `Wacom_TabletUser.exe`, `Wacom_TouchUser.exe`, `WacomHost.exe`, `Pen_Tablet.exe`, `Pen_TabletUser.exe` | Pen pressure, buttons and touch (the Wacom services are never touched anyway) |
 | `vm-guest-tools` | `vmtoolsd.exe` (`-n vmusr`), `VBoxTray.exe` | Virtual hardware: display resizing, clipboard (test deployments in VMs) |
+| `asus-smart-gesture` | `AsusTPLoader.exe`, `AsusTPCenter.exe`, `AsusTPHelper.exe` | ASUS Smart Gesture touchpad scrolling and gestures |
+| `conexant-audio`, `idt-audio`, `dolby-audio` | `SmartAudio.exe`, `SmartAudio3.exe`, `CxAudMsg64.exe`, `CxAudMsg32.exe`; `sttray64.exe`, `sttray.exe`; `DolbyDAX2TrayIcon.exe`, `DolbyDAX3TrayIcon.exe`, `DAX3API.exe` | Audio driver helpers: jack detection, microphone/speaker modes, speaker tuning |
 | `asus-atk-hotkeys` | `HControl.exe`, `HControlUser.exe`, `ATKOSD2.exe` | Function keys of ASUS laptops (brightness, volume, wireless) |
 | `adobe-acrobat-updater`, `adobe-aam-updater`, `java-updater`, `google-updater`, `edge-updater`, `onedrive-updater` | `AdobeARM.exe`, `UpdaterStartupUtility.exe` (under `\Adobe\`), `jusched.exe`, `GoogleUpdate.exe` / `\Google\GoogleUpdater\`, `MicrosoftEdgeUpdate.exe`, `OneDriveStandaloneUpdater.exe` | Security update mechanisms: never touched |
 
@@ -149,7 +159,24 @@ disabled until a real inventory shows one (candidate: AMD `StartCN`, Radeon Soft
 rule: `{ "id", "app", "taskNamePattern", "taskPathPattern"?, "actionExe"?: [...], "reason" }`; the original
 task state is backed up and Restore enables the task again.
 
-## 6. Changing the rules
+## 6. Restore equivalence (absent = enabled)
+
+Restore puts a value back only when it still holds what the cleanup wrote; otherwise it is a collision and
+is left alone. One equivalence applies: when the backup recorded the value as **absent** and the value now
+holds an **enabled** state (first byte even, e.g. `02 ...` after the user re-enabled the entry, or after
+`-Restore -All` undid a later run that disabled it again), the value is deleted. Absent and enabled mean the
+same to Windows (the entry starts), so this cannot disable anything, and a `-Restore -All` chain ends
+exactly at the original absent value instead of reporting a collision.
+
+## 7. Backup folder trust
+
+A new backup root is created SYSTEM + Administrators only. An existing root that others can write is
+re-protected when it holds only this engine's backups (folders with `backup.json`) or nothing, with a
+warning (exit 10); a root holding anything else is refused **before any change** (exit 20). Restore refuses
+an untrusted root and skips an untrusted backup folder or manifest. In `-Simulation` the trust state is
+simulated (`untrustedPaths`, log `protectAcl`); the real ACLs are never touched by the tests.
+
+## 8. Changing the rules
 
 Add a rule before the `ordinary` section for anything that must be kept, with the evidence in `reason`
 and in this file; run `tests/powershell/StartupCleanup.Tests.ps1`. The rules version is reported

@@ -118,3 +118,19 @@ about 13 s (preview ~0.6 s, apply ~0.35 s on the simulated computer; 4 standalon
 Real read-only preview on the development computer: 52 entries in 2.3 s (inventory 1.3 s, of which most is
 `Get-ScheduledTask` and the Uninstall keys). `WDB_NO_SYSTEM_CHANGES=1`: every real adapter throws (tested);
 no run touches `%ProgramData%\WindowsDeploymentBuilder`.
+
+## 7. Review fixes (rules 1.1.0, engine still reports version 1.0.0)
+
+- Antivirus registered with Windows Security Center but without a rule: kept (`securityCenter`) by vendor
+  folder or publisher; Microsoft Defender never makes Microsoft entries essential. McAfee rule now matches
+  any installed `McAfee...` product except WebAdvisor / Safe Connect.
+- Unmatched helpers under `\System32\DriverStore\` or `\System32\drivers\`: kept (`driverPackage`);
+  new rules `asus-smart-gesture`, `conexant-audio`, `idt-audio`, `dolby-audio` (72 rules, 32 essential).
+- Existing untrusted backup root: re-protected when it holds only engine backups (warning, exit 10), else
+  Apply refused before any change (exit 20).
+- A failure after values were written (manifest update, report writing) returns exit 10,
+  `status: completedWithWarnings`, with `backup {id, path}` and the counts; the manifest stays `prepared`,
+  which Restore handles. Test fault hooks: simulation `faults: ["manifestUpdate" | "reportWrite"]`.
+- Restore: recorded 'absent' + current enabled value = delete (rules.md section 6); a `-Restore -All` chain
+  ends at the original state without a collision.
+- Report fields unchanged.

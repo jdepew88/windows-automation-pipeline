@@ -574,6 +574,117 @@ Test-Scenario 'the script runs standalone (exit codes 0 / 20) and defines functi
     Assert-Equal ("$dot" -replace '\s+', ' ').Trim() 'True end' 'dot-sourcing defines functions and runs nothing'
 }
 
+Test-Scenario 'review 3: an antivirus registered with Windows Security Center but without a rule keeps its own entries (folder or publisher)' {
+    $c = New-Case -Modify {
+        param($C)
+        $k = Get-SfKeys
+        $C['securityCenter'] = @('Windows Defender',
+            @{ displayName = 'Trend Micro Maximum Security'; path = 'C:\Program Files\Trend Micro\Titanium\TMBMSRV.exe' },
+            @{ displayName = 'Webroot SecureAnywhere'; path = 'C:\Program Files\Webroot\WRSA.exe' },
+            @{ displayName = "McAfee VirusScan$([char] 0xAE)"; path = '' })
+        Add-SfValue $C $k.mRun 'Trend Micro Client Framework' 'String' '"C:\Program Files\Trend Micro\UniClient\UiFrmwrk\uiWinMgr.exe" /StartIcon'
+        Add-SfValue $C $k.mRun 'WRSVC' 'String' '"C:\Program Files\Webroot\WRSA.exe" -ShowIcons'
+        Add-SfValue $C $k.mRun 'VirusScanTray' 'String' '"C:\Tools\vstray\mctray.exe"'
+        $C['publishers']['C:\Tools\vstray\mctray.exe'] = 'McAfee, LLC'
+        Add-SfValue $C $k.mRun 'SophosUI' 'String' '"C:\Program Files\Sophos\Sophos UI\Sophos UI.exe" /autorun'
+        Add-SfValue $C $k.mRun 'MsHelperTray' 'String' '"C:\Program Files\Microsoft\Helper\tray.exe"'
+        $C['publishers']['C:\Program Files\Microsoft\Helper\tray.exe'] = 'Microsoft Corporation'
+    }
+    $r = Invoke-Sc $c
+    foreach ($n in 'Trend Micro Client Framework', 'WRSVC', 'VirusScanTray') {
+        $e = Find-Entry $r.report 'Run' 'machine' $n
+        Assert-Equal "$($e.classification)/$($e.result)/$($e.rule)" 'essential/preserved/securityCenter' $n
+        Assert-True ($e.reason -match 'Registered antivirus product') "$n reason"
+    }
+    Assert-True ((Find-Entry $r.report 'Run' 'machine' 'VirusScanTray').reason -match 'publisher McAfee') 'publisher evidence'
+    Assert-Equal (Find-Entry $r.report 'Run' 'machine' 'SophosUI').result 'wouldDisable' 'Sophos not registered = ordinary'
+    Assert-Equal (Find-Entry $r.report 'Run' 'machine' 'MsHelperTray').result 'wouldDisable' 'Microsoft Defender never makes Microsoft entries essential'
+    Assert-Equal (Find-Entry $r.report 'Run' 'machine' 'SUPERAntiSpyware').result 'wouldDisable' 'an ordinary rule still wins'
+}
+
+Test-Scenario 'review 4: driver-package helpers (DriverStore) and the named audio/touchpad helpers are kept' {
+    $c = New-Case -Modify {
+        param($C)
+        $k = Get-SfKeys
+        Add-SfValue $C $k.mRun 'FooAudioHelper' 'String' '"C:\Windows\System32\DriverStore\FileRepository\fooaudio.inf_amd64_1234\FooHelper.exe" -tray'
+        Add-SfValue $C $k.mRun 'BarDriverTool' 'ExpandString' '%SystemRoot%\System32\drivers\bar\bartray.exe'
+        Add-SfValue $C $k.mRun 'AsusTPLoader' 'String' '"C:\Program Files (x86)\ASUS\ASUS Smart Gesture\AsTPCenter\x64\AsusTPLoader.exe"'
+        Add-SfValue $C $k.mRun 'SmartAudio' 'String' '"C:\Program Files\CONEXANT\SAII\SmartAudio.exe" /tray'
+        Add-SfValue $C $k.mRun 'SysTrayApp' 'String' '"C:\Program Files\IDT\WDM\sttray64.exe"'
+        Add-SfValue $C $k.mRun 'DolbyDAX2TrayIcon' 'String' '"C:\Program Files\Dolby\Dolby DAX2\DAX2_APP\DolbyDAX2TrayIcon.exe" -startup'
+    }
+    $r = Invoke-Sc $c
+    foreach ($x in @(@('FooAudioHelper', 'driverPackage'), @('BarDriverTool', 'driverPackage'), @('AsusTPLoader', 'rule:asus-smart-gesture'), @('SmartAudio', 'rule:conexant-audio'), @('SysTrayApp', 'rule:idt-audio'), @('DolbyDAX2TrayIcon', 'rule:dolby-audio'))) {
+        $e = Find-Entry $r.report 'Run' 'machine' $x[0]
+        Assert-Equal "$($e.classification)/$($e.result)/$($e.rule)" "essential/preserved/$($x[1])" $x[0]
+    }
+    Assert-Equal (Find-Entry $r.report 'Run' 'machine' 'RtkAudUService').rule 'rule:realtek-audio' 'a rule still decides before the DriverStore fallback'
+}
+
+Test-Scenario 'review 5: an untrusted existing backup root is re-protected when it only holds engine backups; otherwise Apply is refused before any change' {
+    $c = New-Case
+    $a1 = Invoke-Sc $c @{ Apply = $true }
+    $sim = Read-Sim $c
+    Assert-Equal @(Get-Log $sim 'protectAcl').Count 1 'new root protected'
+    $sim['untrustedPaths'] = @($c.bk)
+    $sim['registry'][$script:K.uRun]['NewApp'] = @{ type = 'String'; data = '"C:\Users\Owner\AppData\Local\NewApp\NewApp.exe"' }
+    Write-Sim $c $sim
+    $rr = Invoke-Sc $c @{ Restore = $true }
+    Assert-Equal $rr.exitCode 20 'Restore refuses the untrusted root'
+    $a2 = Invoke-Sc $c @{ Apply = $true }
+    Assert-Equal "$($a2.exitCode)/$($a2.report.counts.disabled)" '10/1' 're-protected (warning), then applied'
+    Assert-True (@($a2.report.warnings) -join ' ' -match 're-protected') 'warning names it'
+    $sim = Read-Sim $c
+    Assert-Equal "$(@(Get-Log $sim 'protectAcl').Count)/$(@($sim['untrustedPaths']).Count)" '2/0' 'protected again'
+    Assert-Equal (Invoke-Sc $c @{ Restore = $true; All = $true }).exitCode 0 'restore -All works afterwards'
+    # A foreign root: refused, nothing changed.
+    $c2 = New-Case
+    [void] [IO.Directory]::CreateDirectory($c2.bk)
+    [IO.File]::WriteAllText("$($c2.bk)\notes.txt", 'not a backup')
+    $sim = Read-Sim $c2; $sim['untrustedPaths'] = @($c2.bk); Write-Sim $c2 $sim
+    $before = Get-StartupState (Read-Sim $c2)
+    $r = Invoke-Sc $c2 @{ Apply = $true }
+    Assert-Equal $r.exitCode 20 'foreign untrusted root refused'
+    Assert-True ($r.message -match 'did not write') "message ($($r.message))"
+    Assert-True ((Compare-StartupState $before (Get-StartupState (Read-Sim $c2))).Count -eq 0) 'nothing changed'
+    Assert-Equal @([IO.Directory]::GetDirectories($c2.bk)).Count 0 'no backup made'
+}
+
+Test-Scenario 'review 6: a failure after the changes were written is exit 10 with the backup recorded, never refused' {
+    $c = New-Case -Modify { param($C) $C['faults'] = @('manifestUpdate') }
+    $r = Invoke-Sc $c @{ Apply = $true }
+    Assert-Equal "$($r.exitCode)/$($r.report.status)/$($r.report.counts.disabled)" '10/completedWithWarnings/41' 'manifest update failure'
+    Assert-True ($r.report.backup.id -and [IO.Directory]::Exists($r.report.backup.path)) 'backup recorded'
+    Assert-Equal (Read-WscJsonFile (Join-Path $r.report.backup.path 'backup.json'))['status'] 'prepared' 'manifest stays prepared'
+    $rr = Invoke-Sc $c @{ Restore = $true }
+    Assert-Equal "$($rr.exitCode)/$($rr.report.restored)" '0/41' 'a prepared manifest restores everything'
+    $c2 = New-Case -Modify { param($C) $C['faults'] = @('reportWrite') }
+    $r = Invoke-Sc $c2 @{ Apply = $true }
+    Assert-Equal "$($r.exitCode)/$($r.report.status)/$($r.report.counts.disabled)" '10/completedWithWarnings/41' 'report write failure'
+    Assert-True ($r.report.backup.id) 'backup in the returned report'
+    $j = Read-WscJsonFile (Join-Path $c2.rep 'startup-cleanup.json')
+    Assert-Equal "$($j['status'])/$($j['exitCode'])/$($j['backup']['id'])" "completedWithWarnings/10/$($r.report.backup.id)" 'fallback report on disk'
+    foreach ($f in 'discovered', 'disabled', 'alreadyDisabled', 'preserved', 'reportOnly', 'failed', 'skipped', 'wouldDisable') { Assert-True ($j['counts'].Contains($f)) "counts.$f" }
+}
+
+Test-Scenario 'review 8: Restore -All ends at the original absent value when a later run re-disabled an entry the user re-enabled' {
+    $c = New-Case
+    $orig = Get-StartupState (Read-Sim $c)
+    $a1 = Invoke-Sc $c @{ Apply = $true }
+    $sim = Read-Sim $c
+    $sim['registry']["$script:UApproved\Run"]['Discord']['data'] = '02000000A1B2C3D4E5F60708'
+    Write-Sim $c $sim
+    Start-Sleep -Milliseconds 20
+    $a2 = Invoke-Sc $c @{ Apply = $true }
+    Assert-Equal $a2.report.counts.disabled 1 'second run disables Discord again'
+    $r = Invoke-Sc $c @{ Restore = $true; All = $true }
+    Assert-Equal "$($r.exitCode)/$(@($r.report.collisions).Count)/$($r.report.restored)" '0/0/42' 'no collision'
+    $sim = Read-Sim $c
+    Assert-True ($null -eq (Get-SimData $sim "$script:UApproved\Run" 'Discord')) 'Discord value deleted (original absent)'
+    $d = Compare-StartupState $orig (Get-StartupState $sim)
+    Assert-True ($d.Count -eq 0) "original state: $($d -join '; ')"
+}
+
 Test-Scenario 'timing: the cleanup runs in seconds' {
     Assert-True ($script:Timings.applyMs -lt 10000) "apply took $($script:Timings.applyMs) ms"
     Assert-True ($script:A.durationMs -lt 10000) "reported durationMs $($script:A.durationMs)"
