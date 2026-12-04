@@ -13,6 +13,8 @@
 #>
 
 function Reset-HealthSim {
+    $script:SimGraphics = $null
+    $script:SimGraphicsThrows = $false
     $cfg = Read-WddJson (Join-Path $script:pkgRoot 'scripts\health\health-config.json')
     $user = $(if ($cfg -and $cfg.account.username) { [string] $cfg.account.username } else { 'Alex' })
     $sid = 'S-1-5-21-1000-2000-3000-1001'
@@ -104,6 +106,28 @@ function Reset-HealthSim {
 }
 
 function Assert-SimProbe { param([string] $Name) if ($script:M.fail -contains $Name) { throw "simulated: $Name is not available" } }
+
+<#
+    Post-deployment 5: the graphics adapters and monitors Complete-Deployment.ps1 reads for the device
+    readiness. By default they follow the display simulation of ProvisioningSim.ps1 ($script:SimVideo,
+    $script:SimDisplays); a scenario sets $script:SimGraphics (a list) or $script:SimGraphicsThrows.
+#>
+function Get-WddGraphicsAdapters {
+    if ((Get-Variable -Name SimGraphicsThrows -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) { throw 'Win32_VideoController is not available (simulated).' }
+    $g = Get-Variable -Name SimGraphics -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($null -ne $g) { return , @($g) }
+    # Assigned first: Get-Variable writes the list as one object, piping the variable enumerates it.
+    $video = Get-Variable -Name SimVideo -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    $list = @($video | Where-Object { $_ -is [hashtable] } | ForEach-Object {
+        @{ name = [string] $_.name; pnpId = [string] $_.pnpId; driverVersion = $(if ($_.basic) { '10.0.26100.1' } else { '32.0.15.6094' }); provider = $(if ($_.basic) { 'Microsoft' } else { 'NVIDIA' }); currentWidth = $(if ($_.basic) { 1024 } else { 1920 }); currentHeight = $(if ($_.basic) { 768 } else { 1080 }) }
+    })
+    return , $list
+}
+function Get-WddMonitors {
+    if ((Get-Variable -Name SimDisplayThrows -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) { throw 'WMI is not available (simulated).' }
+    $displays = Get-Variable -Name SimDisplays -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    return , @($displays | Where-Object { $_ -is [hashtable] })
+}
 
 function Get-WdhOsInfo { Assert-SimProbe 'os'; $script:M.os }
 function Get-WdhSetupState { Assert-SimProbe 'setup'; $script:M.setup }
