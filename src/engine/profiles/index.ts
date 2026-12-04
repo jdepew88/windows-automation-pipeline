@@ -118,7 +118,7 @@ export interface ExportOptions {
 }
 
 /** Paths that may hold secrets, blanked by {@link stripSecrets}. */
-export const SECRET_PATHS = ['accounts.password', 'wifi.password'] as const;
+export const SECRET_PATHS = ['accounts.password', 'wifi.password', 'wifi.passwordConfirm'] as const;
 
 export type RedactedSecret = NonNullable<Profile['redactedSecrets']>[number];
 

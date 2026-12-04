@@ -6,6 +6,7 @@ import { generate } from '../../src/engine/pipeline';
 import { SETTINGS_BY_PATH } from '../../src/features';
 import { buildDeploymentPackage } from '../../src/engine/deployment';
 import { readZip } from '../../src/engine/deployment/zip';
+import { diffProfiles, displayValue } from '../../src/engine/profiles/diff';
 
 /** Schema 18 (final RC): the Wi-Fi password must be typed twice and match exactly before a package is built. */
 
@@ -56,6 +57,14 @@ describe('Wi-Fi password confirmation', () => {
     expect(r.xml!.split('correct horse battery').length - 1).toBe(1);
     const zip = readZip(buildDeploymentPackage(p, r).zip);
     for (const e of zip.filter((x) => x.path !== 'autounattend.xml')) expect(new TextDecoder().decode(e.data), e.path).not.toContain('correct horse battery');
+  });
+
+  it('the review never shows the confirmation in plain text (independent review)', () => {
+    const p = wifi();
+    const c = diffProfiles(ownerDefaults(), p).find((x) => x.path === 'wifi.passwordConfirm')!;
+    expect(c).toBeDefined();
+    expect(c.to).toBe('correct horse battery');
+    expect(displayValue(c.path, c.to)).toBe('••••••');
   });
 
   it('older profiles: their saved password counts as confirmed (they keep generating)', () => {

@@ -7,7 +7,8 @@ rem Entries are disabled the way Task Manager does it, never deleted; every chan
 set "WDB_DIR=%~dp0"
 set "WDB_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 set "WDB_DATA=%ProgramData%\WindowsDeploymentBuilder"
-set "WDB_REPORTS=%WDB_DATA%\reports\startup"
+rem Maintenance runs keep their own reports; the deployment's own startup report is never overwritten.
+set "WDB_REPORTS=%WDB_DATA%\reports\startup\maintenance"
 set "WDB_BACKUPS=%WDB_DATA%\Startup\Backups"
 
 rem The target user is the one who opened the tool, remembered before elevation (argument 1 after it;

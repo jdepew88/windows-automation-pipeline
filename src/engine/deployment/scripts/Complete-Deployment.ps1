@@ -747,7 +747,15 @@ function Invoke-WddStartMenuOrganizerHook {
 <# Adapter (replaced by the tests): runs the staged startup cleanup engine as its own process; same rules as the organizer's. #>
 function Invoke-WddStartupProcess {
     param([string] $Script, [string[]] $Arguments, [int] $TimeoutMinutes = 10)
-    return (Invoke-WddOrganizerProcess $Script $Arguments $TimeoutMinutes)
+    $code = Invoke-WddOrganizerProcess $Script $Arguments $TimeoutMinutes
+    if ($code -eq 30) {
+        # A stopped engine skips its own cleanup: a user hive it loaded (HKU\WDB_SUC_*) is unloaded here, so the next sign-in gets the real profile.
+        foreach ($k in @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'WDB_SUC_*' })) {
+            [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+            try { & (Join-Path $env:SystemRoot 'System32\reg.exe') unload "HKU\$($k.PSChildName)" | Out-Null } catch { Write-WddLog "Could not unload HKU\$($k.PSChildName): $($_.Exception.Message)" 'WARN' }
+        }
+    }
+    return $code
 }
 
 <#
@@ -766,12 +774,26 @@ function Invoke-WddStartupRecheck {
     $out = [ordered]@{ status = 'notChecked'; reEnabled = @(); message = '' }
     if (-not $sid) { $out.message = 'The deployment user could not be determined; startup entries were not checked again.'; return $out }
     $checkArgs = @('-Preview', '-ConfigPath', (Join-Path $dir 'startup-config.json'), '-RulesPath', (Join-Path $dir 'startup-rules.json'), '-TargetUser', $sid, '-ReportPath', $reportDir, '-BackupRoot', (Join-Path $Paths.Root 'Startup\Backups'))
-    try { [void] (Invoke-WddStartupProcess (Join-Path $dir 'Invoke-StartupCleanup.ps1') $checkArgs 5) } catch { $out.message = "Startup entries could not be checked again: $($_.Exception.Message)"; return $out }
+    $code = $null
+    try { $code = Invoke-WddStartupProcess (Join-Path $dir 'Invoke-StartupCleanup.ps1') $checkArgs 5 } catch { $out.message = "Startup entries could not be checked again: $($_.Exception.Message)"; return $out }
     $r = Read-WddJson (Join-Path $reportDir 'startup-cleanup.json')
-    if ($r -isnot [System.Collections.IDictionary]) { $out.message = 'Startup entries could not be checked again (no report).'; return $out }
-    $names = @(@($r['entries']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['classification'] -eq 'ordinary' -and [string] $_['action'] -eq 'disable' } | ForEach-Object { [string] $_['name'] } | Select-Object -Unique)
-    $out.reEnabled = @($names)
-    if ($names.Count) { $out.status = 'reEnabled'; $out.message = "$($names.Count) ordinary application(s) start with Windows again since the cleanup: $($names -join ', '). Turn them off with the WDB Startup Apps Cleanup tool (option 2) or in Settings > Apps > Startup." }
+    # Only a preview that actually ran counts; a refusal (exit 20) or a missing report is "not checked", never "none".
+    if ($r -isnot [System.Collections.IDictionary] -or [int] $code -notin 0, 10 -or [string] $r['status'] -notin 'completed', 'completedWithWarnings') { $out.message = "Startup entries could not be checked again (exit code $code). See $reportDir."; return $out }
+    # Entries the cleanup itself disabled that are enabled again, apart from entries that are new or that it could not disable.
+    $disabledByCleanup = @()
+    $first = Read-WddJson (Join-Path $Paths.Root 'reports\startup\startup-cleanup.json')
+    if ($first -is [System.Collections.IDictionary]) { $disabledByCleanup = @(@($first['entries']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['action'] -eq 'disable' } | ForEach-Object { [string] $_['name'] }) }
+    $now = @(@($r['entries']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['classification'] -eq 'ordinary' -and [string] $_['action'] -eq 'disable' } | ForEach-Object { [string] $_['name'] } | Select-Object -Unique)
+    $again = @($now | Where-Object { $disabledByCleanup -contains $_ })
+    $new = @($now | Where-Object { $disabledByCleanup -notcontains $_ })
+    $out.reEnabled = @($again); $out.newOrNotDisabled = @($new)
+    $skipped = $(if ($r['counts'] -is [System.Collections.IDictionary]) { [int] $r['counts']['skipped'] } else { 0 })
+    $partial = $(if ($skipped -gt 0) { " Only partly checked: $skipped entr(ies) could not be read (for example the user's settings were not available)." } else { '' })
+    if ($now.Count) {
+        $out.status = 'reEnabled'
+        $parts = @(if ($again.Count) { "enabled again since the cleanup: $($again -join ', ')" }; if ($new.Count) { "new or not disabled: $($new -join ', ')" })
+        $out.message = "$($now.Count) ordinary application(s) start with Windows at the end of the deployment ($($parts -join '; ')). Turn them off with the WDB Startup Apps Cleanup tool (option 2) or in Settings > Apps > Startup.$partial"
+    } elseif ($skipped -gt 0) { $out.status = 'partiallyChecked'; $out.message = "Checked again at the end of the deployment: no ordinary application found among the entries that could be read.$partial" }
     else { $out.status = 'noneReEnabled'; $out.message = 'Checked again at the end of the deployment: no ordinary application starts with Windows.' }
     return $out
 }

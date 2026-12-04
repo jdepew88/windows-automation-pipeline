@@ -345,7 +345,7 @@ export const MIGRATIONS: Record<number, Migration> = {
     if (isObj(value.wifi) && typeof value.wifi.passwordConfirm !== 'string') value.wifi = { ...value.wifi, passwordConfirm: typeof value.wifi.password === 'string' ? value.wifi.password : '' };
     return {
       value,
-      note: 'New in this version and left off for this profile, so it generates what it did before: disabling ordinary applications at Windows startup (Discord, Steam, cloud sync clients …; Windows Security, the active antivirus, hardware helpers and accessibility stay; nothing is deleted). Turn it on under Start menu › Startup applications.',
+      note: 'New in this version and left off for this profile, so it generates what it did before: disabling ordinary applications at Windows startup (Discord, Steam, cloud sync clients …; Windows Security, the active antivirus, hardware helpers and accessibility stay; nothing is deleted). Turn it on under Start menu › Startup applications. One check is stricter: Wi-Fi chosen as the connection without a configured network is now an error (it was a warning); enter the network, or choose Ethernet or "No network".',
     };
   },
 };
