@@ -24,9 +24,14 @@
                          servicing prerequisites, cumulative, security, Defender, MSRT, .NET, and the
                          Windows and .NET previews and other optional updates when the policy allows
                          them (tool 1.1.0; 1.0.0 left optional updates and previews out).
-      RetryDrivers       Installs drivers offered by Windows Update (optional ones included).
+      RetryDrivers       Installs drivers offered by Windows Update, optional driver updates
+                         included. Tool 1.2.0: by default only drivers for present devices that need
+                         one (problem code, unknown device, Microsoft Basic Display Adapter or another
+                         generic fallback driver): -DriverPolicy resolveMissing. -DriverPolicy include
+                         installs every applicable Windows Update driver.
       RetryAll           Everything the deployment's policy allows (normally drivers and optional
-                         updates included; feature updates and Insider builds never).
+                         updates included; feature updates and Insider builds never). The deployment's
+                         driver policy applies unless -DriverPolicy is given.
       ExportDiagnostics  Read-only. Copies logs, states, results and reports of the original run and
                          every retry, the Windows Update history and event log, services, devices, and
                          a before/after comparison into a ZIP on the desktop (or -OutputPath).
@@ -40,10 +45,18 @@
     and are never reinstalled. The engine restarts the computer when an update requires it (with the
     usual warning) and continues after the restart through the task.
 
+    Recovery results stay apart from the deployment's: every retry run has its own result.json whose
+    search records carry reason "recovery"; the deployment's Updates\result.json, its ready marker
+    and its finalize signal are never written by a retry (single run, no ready marker).
+
 .EXAMPLE
     powershell.exe -ExecutionPolicy Bypass -File .\Invoke-WindowsUpdateRetry.ps1 -Mode Status
 .EXAMPLE
     powershell.exe -ExecutionPolicy Bypass -File .\Invoke-WindowsUpdateRetry.ps1 -Mode RetryUpdates -Wait
+.EXAMPLE
+    powershell.exe -ExecutionPolicy Bypass -File .\Invoke-WindowsUpdateRetry.ps1 -Mode RetryDrivers -Wait
+.EXAMPLE
+    powershell.exe -ExecutionPolicy Bypass -File .\Invoke-WindowsUpdateRetry.ps1 -Mode RetryDrivers -DriverPolicy include -Wait
 .EXAMPLE
     powershell.exe -ExecutionPolicy Bypass -File .\Invoke-WindowsUpdateRetry.ps1 -Mode ExportDiagnostics
 #>
@@ -56,13 +69,16 @@ param(
     [switch] $Wait,
     [int] $WaitMinutes = 240,
     [string] $OutputPath = '',
-    [switch] $Json
+    [switch] $Json,
+    # Tool 1.2.0: driver selection for RetryDrivers (default resolveMissing) and RetryAll (default: the deployment's policy).
+    [ValidateSet('', 'resolveMissing', 'include')]
+    [string] $DriverPolicy = ''
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:ToolVersion = '1.1.0'
+$script:ToolVersion = '1.2.0'
 $script:TaskPath = '\WindowsDeploymentBuilder\'
 $script:TaskName = 'WindowsUpdateRetry'
 $script:EngineFile = 'WindowsUpdateEngine.ps1'
@@ -124,7 +140,9 @@ function Get-WurDevices {
     try {
         foreach ($d in @(Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction Stop)) {
             $code = 0; try { $code = [int] $d.ConfigManagerErrorCode } catch { }
-            if ($code -ne 0) { $list += [ordered]@{ name = [string] $d.Name; deviceId = [string] $d.DeviceID; problemCode = $code } }
+            # Tool 1.2.0: a display adapter on the Microsoft Basic Display Adapter has no problem code but needs a driver.
+            $basic = ([string] $d.Service -in 'BasicDisplay', 'BasicRender') -or ([string] $d.Name -match '(?i)Microsoft Basic Display Adapter')
+            if ($code -ne 0 -or $basic) { $list += [ordered]@{ name = [string] $d.Name; deviceId = [string] $d.DeviceID; problemCode = $code; kind = $(if ($code -ne 0) { 'problem' } else { 'genericDriver' }) } }
         }
     } catch { }
     , @($list)
@@ -210,6 +228,11 @@ function Get-WurResultSummary {
         failedByCategory = $(if ($Result['failedByCategory']) { $Result['failedByCategory'] } else { [ordered]@{} })
         engineExceptions = Get-WurCount $Result['engineExceptions']
         reboots = [int] $Result['reboots']
+        # Tool 1.2.0 (engine 2.4.0 results): search records and the device view.
+        searches = Get-WurCount $Result['searches']
+        searchReasons = @(@($Result['searches']) | Where-Object { $_ } | ForEach-Object { [string] $_['reason'] } | Select-Object -Unique)
+        driverPolicy = $(if ($Result['policy']) { [string] $Result['policy']['drivers'] } else { '' })
+        hardwareState = $(if ($Result['hardware']) { [string] $Result['hardware']['state'] } else { '' })
         collectionDefect = [bool] $defect
         devicesWithProblems = $(if ($Result['verification']) { Get-WurCount $Result['verification']['devicesWithProblems'] } else { $null })
         # Engine 2.1.0 (absent from older results).
@@ -247,13 +270,13 @@ function Get-WurEnginePath {
 function Get-WurBaseConfig {
     param([string] $DataRoot)
     $cfg = Read-WurJson (Join-Path (Join-Path $DataRoot 'Updates') 'config.json')
-    if (-not $cfg) { $cfg = @{ drivers = 'include'; optionalUpdates = 'install'; featureUpdates = 'skip'; microsoftUpdate = $false; excludedKbs = @() } }
+    if (-not $cfg) { $cfg = @{ drivers = 'resolveMissing'; optionalUpdates = 'install'; featureUpdates = 'skip'; microsoftUpdate = $false; excludedKbs = @() } }
     $cfg
 }
 
 <# Configuration for a retry run: the deployment's policy, the chosen selection, its own folder, marker and task. #>
 function New-WurRunConfig {
-    param([string] $DataRoot, [string] $Selection, [string] $RunId)
+    param([string] $DataRoot, [string] $Selection, [string] $RunId, [string] $DriverPolicy = '')
     $base = Get-WurBaseConfig $DataRoot
     $c = @{}
     foreach ($k in 'featureUpdates', 'microsoftUpdate', 'excludedKbs', 'maxAttemptsPerUpdate', 'rebootWarningSeconds') { if ($base.ContainsKey($k)) { $c[$k] = $base[$k] } }
@@ -264,8 +287,13 @@ function New-WurRunConfig {
     $c.previewUpdates = $(if ($base.ContainsKey('previewUpdates') -and $null -ne $base['previewUpdates']) { [bool] $base['previewUpdates'] } else { $optional -eq 'install' })
     switch ($Selection) {
         'normal'  { $c.drivers = 'exclude'; $c.optionalUpdates = $optional }
-        'drivers' { $c.drivers = 'include'; $c.optionalUpdates = 'install' }
-        default   { $c.drivers = $(if ($base['drivers'] -eq 'exclude') { 'exclude' } else { 'include' }); $c.optionalUpdates = $optional }
+        # Tool 1.2.0: optional driver updates are always considered; resolveMissing selects the drivers
+        # of devices that need one unless -DriverPolicy include asks for every applicable driver.
+        'drivers' { $c.drivers = $(if ($DriverPolicy) { $DriverPolicy } else { 'resolveMissing' }); $c.optionalUpdates = 'install' }
+        default   {
+            $c.drivers = $(if ($DriverPolicy) { $DriverPolicy } elseif ([string] $base['drivers'] -in 'exclude', 'resolveMissing', 'include') { [string] $base['drivers'] } else { 'include' })
+            $c.optionalUpdates = $optional
+        }
     }
     $c.selection = $(if ($Selection -eq 'all') { 'configured' } else { $Selection })
     $c.dataRoot = $DataRoot
@@ -280,6 +308,12 @@ function New-WurRunConfig {
     $c.resetComponentsOnce = $true
     $c.lockWaitMinutes = 10
     $c.retryRunId = $RunId
+    # Tool 1.2.0 (engine 2.4.0): a retry is one run that restarts by itself; it never writes the
+    # deployment's ready marker, never waits for a finalize signal, and its searches are "recovery".
+    $c.lifecycle = 'singleRun'
+    $c.readyMarker = 'none'
+    $c.restartOwner = ''
+    $c.searchReason = 'recovery'
     $c
 }
 
@@ -311,6 +345,8 @@ function Get-WurStatus {
     if (-not $s.elevated) { $s.advice += 'Run the Retry modes from an elevated Windows PowerShell (Run as administrator).' }
     foreach ($n in 'wuauserv', 'bits') { if ($s.services[$n]['startType'] -eq 'Disabled') { $s.advice += "The $n service is disabled; set it back to Manual before retrying." } }
     if ($s.restartPending) { $s.advice += 'Windows has a restart pending; the retry restarts once before installing (or restart now).' }
+    # Tool 1.2.0: devices still without a working driver point at RetryDrivers (resolveMissing).
+    if (@($s.devicesWithProblems | Where-Object { $_ -and ($_['kind'] -eq 'genericDriver' -or [int] $_['problemCode'] -eq 28) }).Count) { $s.advice += "$(@($s.devicesWithProblems | Where-Object { $_ -and ($_['kind'] -eq 'genericDriver' -or [int] $_['problemCode'] -eq 28) }).Count) device(s) have no driver or only the Microsoft Basic Display Adapter: -Mode RetryDrivers searches Windows Update for their drivers (optional driver updates included; -Mode Scan shows them first)." }
     foreach ($a in @(Get-WurAdvice $s.original @($s.retries) $task $DataRoot)) { $s.advice += $a }
     $s
 }
@@ -422,23 +458,25 @@ function Show-WurStatus {
     } else { $l.Add('  Original deployment: no update result found.') }
     foreach ($r in @($S.retries)) { $l.Add("  Retry $($r.runId) [$($r.selection)]: $(if ($r.final) { $r.final } else { "unfinished ($($r.phase))" })$(if ($r.result) { ", installed $($r.result.installed), failed $($r.result.failed)$(if ($r.result.updateState) { ", $($r.result.updateState)" })" })") }
     $l.Add("  Retry task: $($S.retryTask). Devices with problems: $(@($S.devicesWithProblems).Count).")
-    foreach ($d in @($S.devicesWithProblems)) { $l.Add("    code $($d.problemCode)  $($d.name)") }
+    foreach ($d in @($S.devicesWithProblems)) { $l.Add($(if ($d['kind'] -eq 'genericDriver') { "    generic  $($d.name) (Microsoft Basic Display Adapter: no vendor display driver)" } else { "    code $($d.problemCode)  $($d.name)" })) }
     foreach ($a in @($S.advice)) { $l.Add("  NEXT: $a") }
     $l -join "`r`n"
 }
 
 function Invoke-WurScan {
-    param([string] $DataRoot)
+    param([string] $DataRoot, [string] $DriverPolicy = '')
     $engine = Get-WurEnginePath
     . $engine.path
-    $cfg = New-WurRunConfig $DataRoot 'all' 'scan'
+    $cfg = New-WurRunConfig $DataRoot 'all' 'scan' $DriverPolicy
     foreach ($k in @($script:ConfigDefaults.Keys)) { if (-not $cfg.ContainsKey($k)) { $cfg[$k] = $script:ConfigDefaults[$k] } }
     $scan = Invoke-WduScan $cfg
-    [ordered]@{ engineVersion = $engine.version; rebootPending = $scan.RebootPending; installerBusy = $scan.InstallerBusy; updates = @($scan.Updates) }
+    # Tool 1.2.0 (engine 2.4.0): the devices that still need a driver ($null: inventory unavailable; older engines do not report it).
+    $need = $(if ($scan.PSObject.Properties.Name -contains 'DevicesNeedingDrivers') { $scan.DevicesNeedingDrivers } else { $null })
+    [ordered]@{ engineVersion = $engine.version; driverPolicy = [string] $cfg.drivers; rebootPending = $scan.RebootPending; installerBusy = $scan.InstallerBusy; updates = @($scan.Updates); devicesNeedingDrivers = $need }
 }
 
 function Start-WurRetry {
-    param([string] $DataRoot, [string] $Selection, [switch] $Fresh)
+    param([string] $DataRoot, [string] $Selection, [switch] $Fresh, [string] $DriverPolicy = '')
     if (-not (Test-WurAdmin)) { throw 'Retry modes must run elevated (Run as administrator).' }
     $engine = Get-WurEnginePath
     $status = Get-WurStatus $DataRoot
@@ -472,7 +510,7 @@ function Start-WurRetry {
         $resumed = $true
     } else {
         $runId = '{0}-{1}' -f (Get-WurNow).ToString('yyyyMMdd-HHmmss'), $Selection
-        $cfg = New-WurRunConfig $DataRoot $Selection $runId
+        $cfg = New-WurRunConfig $DataRoot $Selection $runId $DriverPolicy
         $cfgPath = Join-Path (Join-Path $installDir $runId) 'config.json'
         Write-WurJson $cfgPath $cfg
         $run = [ordered]@{ runId = $runId; path = (Split-Path -Parent $cfgPath) }
@@ -619,10 +657,14 @@ if ($MyInvocation.InvocationName -ne '.') {
                 exit 0
             }
             'Scan' {
-                $r = Invoke-WurScan $DataRoot
+                $r = Invoke-WurScan $DataRoot $DriverPolicy
                 if ($Json) { $r | ConvertTo-Json -Depth 8 } else {
                     @($r.updates) | Format-Table -AutoSize -Wrap | Out-String -Width 220
-                    "Engine $($r.engineVersion). Restart pending: $($r.rebootPending). Installer busy: $($r.installerBusy). Nothing was installed."
+                    "Engine $($r.engineVersion), driver policy $($r.driverPolicy). Restart pending: $($r.rebootPending). Installer busy: $($r.installerBusy). Nothing was installed."
+                    if ($null -ne $r.devicesNeedingDrivers) {
+                        "Devices needing a driver: $(@($r.devicesNeedingDrivers).Count)."
+                        foreach ($d in @($r.devicesNeedingDrivers)) { "  $($d['name']) [$($d['class'])]: $($d['why'])" }
+                    }
                 }
                 exit 0
             }
@@ -639,7 +681,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             }
             default {
                 $sel = switch ($Mode) { 'RetryUpdates' { 'normal' } 'RetryDrivers' { 'drivers' } default { 'all' } }
-                $run = Start-WurRetry $DataRoot $sel -Fresh:$Fresh
+                $run = Start-WurRetry $DataRoot $sel -Fresh:$Fresh -DriverPolicy $DriverPolicy
                 "$(if ($run.resumed) { 'Resumed' } else { 'Started' }) retry $($run.runId) with engine $($run.engineVersion) (task $($run.task))."
                 "Log: $($run.log)"
                 "Result (when finished): $($run.result)"
