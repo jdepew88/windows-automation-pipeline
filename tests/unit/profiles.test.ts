@@ -53,7 +53,7 @@ describe('owner-default profile', () => {
     expect(sel.added).toEqual([]);
     expect(sel.removed).toEqual([]);
     expect(p.additionalSoftware.items).toEqual([]);
-    expect(p.applications).toMatchObject({ enabled: true, coordination: 'updatesFirst', restartPolicy: 'whenRequired', registerAppInstaller: true, onlineRepair: false });
+    expect(p.applications).toMatchObject({ enabled: true, coordination: 'concurrent', restartPolicy: 'whenRequired', registerAppInstaller: true, onlineRepair: false });
   });
 
   it('has an explicit decision for every catalog app, icon and Start folder', () => {

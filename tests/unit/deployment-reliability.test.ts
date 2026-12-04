@@ -31,13 +31,13 @@ const fnBody = (src: string, name: string) => {
 };
 
 describe('owner defaults', () => {
-  it('Windows Update installs recommended and optional updates, three attempts each; schema 14: drivers are left to Windows (not in WDB passes)', () => {
+  it('Windows Update installs recommended and optional updates, three attempts each; schema 16: WDB passes resolve missing drivers', () => {
     const p = ownerDefaults();
     expect(p.windowsUpdate.optionalUpdates).toBe('install');
     expect(p.windowsUpdate.maxAttemptsPerUpdate).toBe(3);
     expect(p.windowsUpdate.featureUpdates).toBe('skip');
     const c = engineConfig(p);
-    expect(c).toMatchObject({ optionalUpdates: 'install', drivers: 'exclude', featureUpdates: 'skip', maxAttemptsPerUpdate: 3, retryDelaySeconds: 120 });
+    expect(c).toMatchObject({ optionalUpdates: 'install', drivers: 'resolveMissing', featureUpdates: 'skip', maxAttemptsPerUpdate: 3, retryDelaySeconds: 120 });
   });
 
   it('the deployment monitor is on, bound to the computer itself (LAN access off), port 8765', () => {

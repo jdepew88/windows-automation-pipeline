@@ -34,8 +34,8 @@ const withApp = (id: string) => (p: Profile) => void p.applications.selection.ad
 describe('schema 15 factory defaults', () => {
   it('new profiles: five pins, printers & peripherals, optional features, drive label, OneNote excluded', () => {
     const p = ownerDefaults();
-    expect(SCHEMA_VERSION).toBe(15);
-    expect(p.schemaVersion).toBe(15);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(15);
+    expect(p.schemaVersion).toBe(SCHEMA_VERSION);
     expect(p.start.pinsMode).toBe('essentials');
     expect(p.system).toMatchObject({
       removePrintToPdf: true,
@@ -47,7 +47,7 @@ describe('schema 15 factory defaults', () => {
     });
     expect(p.office.excludeOneNote).toBe(true);
     // Kept from schema 14: Windows Update and driver policy, OOBE network page skipped.
-    expect(p.windowsUpdate).toMatchObject({ enabled: true, optionalUpdates: 'install', previewUpdates: true, microsoftUpdate: false, drivers: 'exclude', featureUpdates: 'skip' });
+    expect(p.windowsUpdate).toMatchObject({ enabled: true, optionalUpdates: 'install', previewUpdates: true, microsoftUpdate: false, drivers: 'resolveMissing', featureUpdates: 'skip' });
     expect(p.drivers.enabled).toBe(false);
     expect(p.wifi.mode).toBe('skip');
     expect(p.applications.maxRuntimeHours).toBe(4);

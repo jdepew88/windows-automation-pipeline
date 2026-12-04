@@ -12,7 +12,7 @@ import { NAV_GROUPS } from '../../src/ui/layout';
 import { catalogEntryById, catalogRef } from '../../src/engine/applications/catalog';
 import { component, embedded, find, generateOk } from './helpers';
 import { textContent } from '../../src/engine/xml/tree';
-import type { Profile } from '../../src/engine/schema/profile';
+import { SCHEMA_VERSION, type Profile } from '../../src/engine/schema/profile';
 
 // Raw JSON of a saved profile, edited like a file would be.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -363,7 +363,7 @@ describe('saved profiles from schema 11', () => {
     expect(m.ok).toBe(true);
     if (!m.ok) return;
     const v = m.value as Loose;
-    expect(v.schemaVersion).toBe(15);
+    expect(v.schemaVersion).toBe(SCHEMA_VERSION);
     expect(v.start).toMatchObject({ hideMostUsedApps: false, hideRecommendedSection: false, allAppsView: 'windowsDefault' });
     expect(v.privacy).toMatchObject({ disableSearchHistory: false, disableActivityHistory: false });
     expect(v.system).toMatchObject({ removePrintToPdf: false, removeOneNotePrinter: false });
