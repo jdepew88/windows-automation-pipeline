@@ -52,6 +52,7 @@ import { currentPackage, downloadPackage } from './deployment';
 import { usbInstructionsBody } from './usb-instructions';
 import { reviewInstallCard } from './review-install';
 import { clear, h, patchChildren, render as patch, uid } from './dom';
+import { ORGANIZER_EXPLANATION } from '../features/start-menu-organizer';
 import { icon, type IconName } from './icons';
 import type { Store } from './store';
 
@@ -231,6 +232,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
     };
     const customRid = uid('wr');
     const driversSel = uid('wdp');
+    const smoSel = uid('wsm');
     // Schema 15: the system drive label, first in the Windows settings (the same setting as Advanced > Setup).
     const labelSel = uid('wdl');
     const labelTxt = uid('wdt');
@@ -350,6 +352,34 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
               h('p', { class: 'desc' }, driverPolicyText(p), '. Graphics, network, chipset, storage and audio drivers come first; the health report lists any device still missing a driver.'),
             )
           : null,
+        // Schema 17: the Start Menu Organizer (the same settings as Advanced › Start menu).
+        h(
+          'div',
+          { class: 'f-field span-2', 'data-testid': 'wiz-start-menu' },
+          h('label', { for: smoSel, class: 'f-label' }, 'Start menu cleanup'),
+          h(
+            'select',
+            {
+              id: smoSel,
+              'data-testid': 'wiz-start-menu-mode',
+              onchange: (e: Event) => {
+                const v = (e.target as HTMLSelectElement).value;
+                mutate((q) => {
+                  q.startMenuOrganizer.enabled = v !== 'off';
+                  if (v !== 'off') q.startMenuOrganizer.mode = v as Profile['startMenuOrganizer']['mode'];
+                });
+              },
+            },
+            ([
+              ['off', 'Off: keep the shortcuts the installers create'],
+              ['cleanOnly', 'Clean only'],
+              ['flatten', 'Clean and flatten (recommended)'],
+              ['categorize', 'Organize into folders'],
+            ] as const).map(([v, l]) => h('option', { value: v, selected: (p.startMenuOrganizer.enabled ? p.startMenuOrganizer.mode : 'off') === v }, l)),
+          ),
+          h('p', { class: 'desc' }, ORGANIZER_EXPLANATION, ' ', p.startMenuOrganizer.enabled ? 'Backed up first and restorable with the "WDB Start Menu Organizer" tool. Individual options are under Advanced › Start menu.' : ''),
+          p.startMenuOrganizer.enabled ? h('button', { type: 'button', class: 'linkish', 'data-action': 'wiz-start-menu-advanced', onclick: () => ctx.openAdvanced('section-start') }, 'Choose what is removed…') : null,
+        ),
         h(
           'div',
           { class: 'f-field span-2' },
@@ -1074,6 +1104,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['Windows drive name', s.personalization.driveLabel],
             ['Bloatware cleanup', s.personalization.bloatware],
             ['Display scaling', s.personalization.displayScaling],
+            ['Start Menu Organizer', h('span', { 'data-testid': 'review-start-menu' }, s.personalization.startMenuOrganizer)],
           ], [], 'review-personalization'),
           section('Deployment operations', 'sliders', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-system') }, [
             ['Prevent sleep', s.operations.preventSleep],

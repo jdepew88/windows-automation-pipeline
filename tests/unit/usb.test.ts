@@ -166,7 +166,7 @@ describe('deployment ZIP: root items, integrity and the Microsoft media', () => 
   it('the answer file and its embedded runtime manifest have no media block (package scope only)', () => {
     const p = profile();
     const r = generateOk(p);
-    expect(r.xml).not.toContain('"media"');
+    expect(r.xml).not.toMatch(/"media"\s*:\s*\{/); // no media block (the organizer's "media" category name is not one)
     expect('media' in buildManifest(p).manifest).toBe(false);
     expect(fileOf(pkgOf(p).zip, 'autounattend.xml')).toBe(r.xml);
   });

@@ -84,6 +84,14 @@ export interface FieldGroup {
  * belong to exactly one group (checked by tests/unit/ui-layout.test.ts).
  */
 export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
+  start: [
+    { title: 'Pins, folders and recent activity', paths: ['start.pinsMode', 'start.pinsJson', 'start.allAppsView', 'start.foldersMode', 'start.folders', 'start.hideRecommendations', 'start.hideRecentFiles', 'start.hideRecentlyAddedApps', 'start.hideMostUsedApps', 'start.hideRecommendedSection'] },
+    {
+      title: 'Start Menu Organizer',
+      description: 'Remove unnecessary Start menu shortcuts, flatten redundant folders, and optionally organize applications into logical categories. Installed applications and their files are not removed.',
+      paths: ['startMenuOrganizer.enabled', 'startMenuOrganizer.mode', 'startMenuOrganizer.grouping', 'startMenuOrganizer.removeUninstallers', 'startMenuOrganizer.removeDocumentation', 'startMenuOrganizer.removeWebsiteLinks', 'startMenuOrganizer.removePromotional', 'startMenuOrganizer.removeLicenseReadme', 'startMenuOrganizer.removeReleaseNotes', 'startMenuOrganizer.removeDuplicates', 'startMenuOrganizer.flattenSingleAppFolders', 'startMenuOrganizer.flattenPublisherFolders', 'startMenuOrganizer.removeEmptyFolders', 'startMenuOrganizer.preserveCollections', 'startMenuOrganizer.simplifyNames', 'startMenuOrganizer.removePublisherPrefixes', 'startMenuOrganizer.aggressiveCleanup', 'startMenuOrganizer.sortPrefix', 'startMenuOrganizer.categoryNames'],
+    },
+  ],
   setup: [
     { title: 'Windows system drive', description: 'The label of the drive Windows is installed on. Nothing is formatted or repartitioned.', paths: ['system.systemDriveLabel'] },
     { title: 'Edition & product key', paths: ['setup.editionMode', 'setup.editionId', 'setup.customProductKey', 'setup.bypassTpmCheck', 'setup.bypassCpuCheck', 'setup.bypassSecureBootCheck'] },

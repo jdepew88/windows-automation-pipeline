@@ -4,6 +4,7 @@ import { APP_ENGINE_VERSION, APP_LIMITS, DOWNLOAD_LIMITS, applicationsConfig, pl
 import { ApplicationsResultSchema, DEADLINE_STATES, OPERATION_OUTCOMES, PACKAGE_STATUSES, RESULTS_JSON_SCHEMA, TERMINAL_STATUSES } from '../../src/engine/applications/results';
 import { DOWNLOAD_FIRST_DEFAULTS } from '../../src/engine/schema/applications';
 import { importProfile } from '../../src/engine/profiles';
+import { SCHEMA_VERSION } from '../../src/engine/schema/profile';
 import { reviewSummary } from '../../src/engine/quick';
 import { APP_VERIFICATION_STATES } from '../../src/engine/health/contract';
 import engineSource from '../../src/engine/applications/scripts/ApplicationEngine.ps1?raw';
@@ -59,7 +60,7 @@ describe('engine 1.8.0: download-first settings', () => {
     const r = importProfile(JSON.stringify(p));
     expect(r.errors).toEqual([]);
     expect(r.profile?.applications.downloadFirst).toEqual(DOWNLOAD_FIRST_DEFAULTS);
-    expect(r.profile?.schemaVersion).toBe(16);
+    expect(r.profile?.schemaVersion).toBe(SCHEMA_VERSION);
   });
 
   it.each([

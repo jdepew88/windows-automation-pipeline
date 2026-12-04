@@ -24,10 +24,16 @@
 - display fixed at 125 %;
 - the reusable profile is schema 16 and contains no passwords.
 
-> **Before the final physical run:** the Start Menu Organizer and the startup-application cleanup are
-> **not integrated yet** (they stay planned for the next phase). The deployment has hooks for them
-> before the security stage, but nothing runs there yet. If the next physical run should include
-> them, finish that phase first. Do not reinstall Windows only to test unfinished code.
+> **Start Menu Organizer 1.0 is integrated (schema 17).** It runs before the security stage. The owner
+> default is clean and flatten, and everything is backed up first; see
+> docs/start-menu-organizer/README.md.
+>
+> - **Validate it on the deployment-5 computer before deployment 6:** run the preview there with
+>   docs/start-menu-organizer/physical-test.md, and check how Windows 11 shows category folders before
+>   choosing "Organize into folders".
+> - **Startup cleanup is not integrated yet:** its hook runs but changes nothing.
+>
+> Do not reinstall Windows only to test unfinished code.
 
 ## 1. Configuration to generate (owner test profile)
 

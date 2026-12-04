@@ -228,7 +228,7 @@ describe('deployment package integration', () => {
     expect(install).toContain('pkg-0000000000a3');
     expect(install).toContain(`$WinPEDriver$\\${ref.folderName}\\`);
     expect(driversConfig(p).bundle).toEqual({ bundleId: ref.bundleId, folderName: ref.folderName, manifestSha256: ref.manifestSha256 });
-    expect(g.xml).not.toContain('"media"');
+    expect(g.xml).not.toMatch(/"media"\s*:\s*\{/); // no media block (the organizer's "media" category name is not one)
   });
 });
 

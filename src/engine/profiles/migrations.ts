@@ -318,6 +318,24 @@ export const MIGRATIONS: Record<number, Migration> = {
       note: 'New in this version and left unchanged for this profile, so it generates what it did before: Windows Update kept open for the whole deployment (searches again after restarts, every few hours and a final search before the deployment finishes), the "Resolve missing and necessary drivers" policy, and installing everyday applications while Windows Update is still working. Turn them on under Windows Update automation and Applications.',
     };
   },
+
+  // v17 (Start Menu Organizer 1.0): new. An older profile generates what it did before: the organizer
+  // is off (its cleanup settings take the owner values, but nothing runs until it is turned on).
+  16: (input) => {
+    const value: Record<string, unknown> = { ...input };
+    if (!isObj(value.startMenuOrganizer)) {
+      value.startMenuOrganizer = {
+        enabled: false, mode: 'flatten', grouping: 'category',
+        removeUninstallers: true, removeDocumentation: true, removeWebsiteLinks: true, removePromotional: true, removeLicenseReadme: true, removeReleaseNotes: true,
+        removeDuplicates: true, flattenSingleAppFolders: true, flattenPublisherFolders: true, removeEmptyFolders: true, simplifyNames: true, removePublisherPrefixes: true,
+        preserveCollections: true, aggressiveCleanup: false, sortPrefix: '', categoryNames: {},
+      };
+    }
+    return {
+      value,
+      note: 'New in this version and left off for this profile, so it generates what it did before: the Start Menu Organizer (removes uninstaller, manual and publisher-link shortcuts, flattens redundant folders, optionally organizes applications into folders; installed applications are never removed). Turn it on under Start menu.',
+    };
+  },
 };
 
 /** Owner defaults before schema 12 for the values schema 12 changed (Owner-default (3)). */

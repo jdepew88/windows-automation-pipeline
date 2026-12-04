@@ -23,6 +23,7 @@ import { DATA_ROOT, EMBEDDED_UPDATE_FILES, ENGINE_VERSION, POLICY_RESULT_FILE, T
 import { APP_ENGINE_FILE, APP_ENGINE_VERSION, APP_PROFILE_FILE, APP_TASK_NAME, RESTORATION_FILE, RETRY_TIMING, SECURITY_DIR, SECURITY_MARKER, SECURITY_RESULT, SECURITY_STATUS, SECURITY_TASK_NAME, applicationAssets, applicationsActive, embeddedAppFiles, securityActive, securityAssets, securityPackages } from '../applications';
 import inventorySource from './scripts/DeploymentInventory.ps1?raw';
 import { INVENTORY_SCRIPT } from '../experience';
+import { ORGANIZER_BACKUP_ROOT, ORGANIZER_CONFIG, ORGANIZER_LAUNCHER, ORGANIZER_PACKAGE_DIR, ORGANIZER_REPORT_DIR, ORGANIZER_RULES, ORGANIZER_SCRIPT, ORGANIZER_SHORTCUT, ORGANIZER_VERSION, organizerActive, organizerAssets, organizerConfig } from '../start-menu';
 import { ALLOWED_SIGNERS_FILE, ENGINE_RELEASE, RELEASE_DIR, RELEASE_MANIFEST_FILE, RELEASE_NAMESPACE, RELEASE_PRINCIPAL, RELEASE_SIGNATURE_FILE, RELEASE_TEXT, REVOKED_KEYS_FILE, releaseLinks } from '../release';
 import { verifyText } from '../release/verify-text';
 import { migrationActive, settingsRestoreActive } from '../migration/plan';
@@ -263,6 +264,19 @@ export function packageFiles(p: Profile): PackageFile[] {
   // Schema 15: read-only Start menu and startup inventories at the end of every deployment (evidence for the future organizer).
   if (deploymentActive(p)) {
     files.push({ path: INVENTORY_SCRIPT, content: crlf(inventorySource), role: 'orchestrator', description: 'Read-only Start menu and startup inventories (proposals only; nothing is changed); also runs by hand on any computer', embedded: embeddedDeploymentPath(INVENTORY_SCRIPT) });
+  }
+  // Schema 17: the Start Menu Organizer, its rules, the generated configuration and the maintenance launcher.
+  if (deploymentActive(p) && organizerActive(p)) {
+    const what: Record<string, [FileRole, string]> = {
+      [ORGANIZER_SCRIPT]: ['orchestrator', 'Start Menu Organizer: removes unnecessary Start menu shortcuts, flattens redundant folders, optionally organizes into folders; preview, backup and restore (installed applications are never removed)'],
+      [ORGANIZER_RULES]: ['configuration', 'Start Menu Organizer rules: uninstaller, documentation and website patterns, collections, naming, protected entries'],
+      [ORGANIZER_CONFIG]: ['configuration', 'Start Menu Organizer settings of this deployment and the catalog identities used for categories'],
+      [ORGANIZER_LAUNCHER]: ['entry', 'Start Menu Organizer maintenance tool: preview, apply, restore, report (desktop shortcut "WDB Start Menu Organizer")'],
+    };
+    for (const a of organizerAssets(p)) {
+      const path = `scripts/${ORGANIZER_PACKAGE_DIR}/${a.name}`;
+      files.push({ path, content: crlf(a.content), role: what[a.name]![0], description: what[a.name]![1], embedded: embeddedDeploymentPath(path) });
+    }
   }
   if (monitorActive(p)) {
     files.push({ path: STATUS_SERVER_SCRIPT, content: crlf(statusServerSource), role: 'orchestrator', description: 'Read-only deployment monitor (HTTP status page, access token; SYSTEM task while the deployment runs)', embedded: embeddedDeploymentPath(STATUS_SERVER_SCRIPT) });
@@ -582,6 +596,25 @@ export function buildManifest(p: Profile) {
     // installed unattended): named in the security result instead of "nothing selected".
     ...(applicationsActive(p) && manualItems(resolveSelection(p.applications.selection)).some((x) => x.catalog?.conflictGroup === 'realtime-antivirus')
       ? { securityManual: manualItems(resolveSelection(p.applications.selection)).filter((x) => x.catalog?.conflictGroup === 'realtime-antivirus').map((x) => x.displayName) }
+      : {}),
+    // Schema 17: only when the organizer is on, so other manifests keep their shape.
+    ...(deploymentActive(p) && organizerActive(p)
+      ? {
+          startMenu: {
+            enabled: true,
+            version: ORGANIZER_VERSION,
+            mode: organizerConfig(p).mode,
+            script: `scripts/${ORGANIZER_PACKAGE_DIR}/${ORGANIZER_SCRIPT}`,
+            rules: `scripts/${ORGANIZER_PACKAGE_DIR}/${ORGANIZER_RULES}`,
+            config: `scripts/${ORGANIZER_PACKAGE_DIR}/${ORGANIZER_CONFIG}`,
+            launcher: `scripts/${ORGANIZER_PACKAGE_DIR}/${ORGANIZER_LAUNCHER}`,
+            backupRoot: ORGANIZER_BACKUP_ROOT,
+            reports: ORGANIZER_REPORT_DIR,
+            shortcut: ORGANIZER_SHORTCUT,
+            runsAt: 'end of the deployment: after Windows Update, the applications, Office and the Windows settings; before third-party security software',
+            neverTouches: ['installed applications and their files', 'uninstallers and manuals in installation folders', 'the Startup folder and startup registrations', 'Start pins', 'Store (MSIX) apps', 'anything outside the Start menu folders'],
+          },
+        }
       : {}),
     temporaryOverrides: {
       preventSleep: p.system.preventSleepDuringDeployment && deploymentActive(p),

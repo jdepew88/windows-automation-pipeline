@@ -24,7 +24,7 @@ const named = (fn: (p: Profile) => void = () => {}) => {
 describe('schema 16 owner defaults and migration', () => {
   it('new profiles: lifecycle until finalization, resolveMissing drivers, concurrent applications, fixed 125 %', () => {
     const p = ownerDefaults();
-    expect(SCHEMA_VERSION).toBe(16);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(16);
     expect(p.windowsUpdate).toMatchObject({ drivers: 'resolveMissing', lifecycle: 'untilFinalization', recheckIntervalHours: 3, microsoftUpdate: false, featureUpdates: 'skip', previewUpdates: true });
     expect(p.applications.coordination).toBe('concurrent');
     expect(p.display).toMatchObject({ optimizeScaling: true, rule: 'fixed', fixedPercent: 125 });

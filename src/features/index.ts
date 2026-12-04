@@ -20,6 +20,7 @@ import * as explorer from './explorer';
 import * as taskbar from './taskbar';
 import * as desktop from './desktop';
 import * as start from './start';
+import * as startMenuOrganizer from './start-menu-organizer';
 import * as personalization from './personalization';
 import * as bloatware from './bloatware';
 import * as virtualization from './virtualization';
@@ -107,6 +108,7 @@ export const ALL_SETTINGS: SettingDef[] = [
   ...taskbar.settings,
   ...desktop.settings,
   ...start.settings,
+  ...startMenuOrganizer.settings,
   ...personalization.settings,
   ...bloatware.settings,
   ...virtualization.settings,
@@ -136,6 +138,7 @@ export const VALIDATORS: ((p: Profile, issues: Issue[]) => void)[] = [
   desktop.validate,
   taskbar.validate,
   start.validate,
+  startMenuOrganizer.validate,
   bloatware.validate,
   wifi.validate,
   scripts.validate,

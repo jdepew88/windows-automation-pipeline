@@ -674,13 +674,69 @@ function Invoke-WddSecurityVerification {
 # ------------------------------------------------------------------------------------------------
 
 <#
-    Integration hook (placeholder; changes nothing): where the future Start Menu Organizer stage runs,
-    after the applications and before the security software. Its input is the read-only Start menu
-    inventory. Returns the record kept in the primary report.
+    Adapter (replaced by the tests): runs the staged organizer as its own Windows PowerShell process and
+    returns its exit code. Never runs a shortcut; the organizer only reads, backs up, moves, renames and
+    removes Start menu shortcut files.
+#>
+function Invoke-WddOrganizerProcess {
+    param([string] $Script, [string[]] $Arguments, [int] $TimeoutMinutes = 20)
+    if ($env:WDB_NO_SYSTEM_CHANGES -eq '1') { throw 'WDB_NO_SYSTEM_CHANGES is set: the Start Menu Organizer is not run.' }
+    $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $p = Start-Process -FilePath $exe -ArgumentList (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $Script)) + @($Arguments | ForEach-Object { if ($_ -match '\s') { '"{0}"' -f $_ } else { $_ } })) -WindowStyle Hidden -PassThru
+    # Never block the deployment: a hung organizer is stopped (its backup stays; the report says so).
+    if (-not $p.WaitForExit($TimeoutMinutes * 60 * 1000)) {
+        try { $p.Kill() } catch { }
+        return 30
+    }
+    return [int] $p.ExitCode
+}
+
+<#
+    Schema 17: Start Menu Organizer 1.0 (Organize-StartMenu.ps1). Runs once, after the applications,
+    Office and the Windows settings and before the security software (and before the primary report),
+    for the deployment user's and the machine-wide Start menu. Everything it changes is backed up first
+    (<dataRoot>\StartMenu\Backups); its own report goes to reports\start-menu. Returns the record kept
+    in the primary and final reports. Never throws; a failure leaves the Start menu as it was.
 #>
 function Invoke-WddStartMenuOrganizerHook {
     param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State)
-    [ordered]@{ id = 'startMenuOrganizer'; status = 'notImplemented'; changed = $false; input = 'reports\start-menu-inventory.json'; message = 'Placeholder: the Start Menu Organizer is not part of this version; nothing was moved, renamed or removed.' }
+    $sm = $(if ($Manifest.ContainsKey('startMenu')) { $Manifest['startMenu'] } else { $null })
+    $rec = [ordered]@{ id = 'startMenuOrganizer'; status = 'notConfigured'; changed = $false; input = 'reports\start-menu-inventory.json'; message = 'The Start Menu Organizer is off for this deployment; nothing was moved, renamed or removed.' }
+    if ($sm -isnot [System.Collections.IDictionary] -or -not $sm['enabled']) { return $rec }
+    $dir = Join-Path $Paths.Package 'scripts\start-menu'
+    $script = Join-Path $dir 'Organize-StartMenu.ps1'
+    $reportDir = Join-Path $Paths.Root 'reports\start-menu'
+    $backupRoot = Join-Path $Paths.Root 'StartMenu\Backups'
+    $rec.report = Join-Path $reportDir 'start-menu-organizer.json'
+    $rec.backupRoot = $backupRoot
+    $rec.mode = [string] $sm['mode']
+    $sid = Get-WddInventorySid $State
+    if (-not $sid) { $rec.status = 'skipped'; $rec.message = 'The deployment user could not be determined, so the Start menu was not organized (the organizer never works on SYSTEM''s own Start menu). Run the WDB Start Menu Organizer tool as that user.'; return $rec }
+    if (-not (Test-Path -LiteralPath $script)) { $rec.status = 'failed'; $rec.message = "The organizer script is missing from the staged package ($script); nothing was changed."; return $rec }
+    $organizerArgs = @('-Apply', '-ConfigPath', (Join-Path $dir 'start-menu-config.json'), '-RulesPath', (Join-Path $dir 'start-menu-rules.json'), '-TargetUser', $sid, '-ReportPath', $reportDir, '-BackupRoot', $backupRoot)
+    try { $code = Invoke-WddOrganizerProcess $script $organizerArgs }
+    catch { $rec.status = 'failed'; $rec.message = "The Start Menu Organizer could not be started: $($_.Exception.Message) Nothing was changed."; return $rec }
+    $rec.exitCode = $code
+    $r = Read-WddJson $rec.report
+    if ($r -is [System.Collections.IDictionary]) {
+        $c = $r['counts']
+        $rec.counts = $c
+        if ($r['backup'] -is [System.Collections.IDictionary]) { $rec.backup = [string] $r['backup']['path']; $rec.backupId = [string] $r['backup']['id'] }
+        if ($r['restore'] -is [System.Collections.IDictionary]) { $rec.restore = [string] $r['restore']['command'] }
+        $applied = @(@($r['actions']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['action'] -in 'remove', 'move', 'rename' -and [string] $_['result'] -in 'removed', 'moved', 'renamed' }).Count
+        $rec.changed = $applied -gt 0
+        if ($c -is [System.Collections.IDictionary]) {
+            $rec.summary = "{0} shortcut(s) inspected: {1} uninstaller, {2} documentation, {3} website and {4} promotional shortcut(s) removed, {5} duplicate(s) consolidated, {6} folder(s) flattened, {7} empty folder(s) removed, {8} renamed, {9} categorized; {10} protected, {11} unresolved." -f $c['inspected'], $c['uninstallers'], $c['documentation'], $c['websites'], $c['promotional'], $c['duplicates'], $c['flattened'], $c['emptyFolders'], $c['renamed'], $c['categorized'], $c['protected'], $c['unresolved']
+        }
+    }
+    switch ($code) {
+        0 { $rec.status = 'completed'; $rec.message = "Start menu organized ($($rec.mode)). $($rec.summary) Backup: $($rec.backup). Restore with the WDB Start Menu Organizer tool." }
+        30 { $rec.status = 'failed'; $rec.message = "The Start Menu Organizer did not finish within its time limit and was stopped. Changes it made are in its backup ($backupRoot) and can be restored with the WDB Start Menu Organizer tool; see $($rec.report)." }
+        10 { $rec.status = 'completedWithWarnings'; $rec.message = "Start menu organized ($($rec.mode)) with warnings (see the organizer report). $($rec.summary) Backup: $($rec.backup)." }
+        default { $rec.status = 'failed'; $rec.message = "The Start Menu Organizer did not change the Start menu (exit code $code; see $($rec.report)). Nothing destructive happens without a verified backup." }
+    }
+    Write-WddLog "Start Menu Organizer: $($rec.status) (exit $code). $($rec.summary)"
+    return $rec
 }
 
 <# Integration hook (placeholder; changes nothing): where the future startup cleanup stage runs, before the security software. Input: the read-only startup inventory. #>
@@ -1478,6 +1534,9 @@ function Complete-WddDeployment {
     } elseif ($Manifest.ContainsKey('experience') -and $Manifest.experience -and (Get-Command Invoke-WddWindowsExperience -ErrorAction SilentlyContinue)) {
         try { $Snapshot.experience = Invoke-WddWindowsExperience $Manifest $Paths $State } catch { Write-WddLog "Start menu and printer settings could not run: $($_.Exception.Message)" 'WARN' }
     }
+    # Schema 17: without a security stage the pre-security hooks (Start Menu Organizer) run here, after the
+    # Windows settings and before the inventories and the report (once; recorded in the state).
+    if (-not $State['preSecurityHooks']) { try { [void] (Invoke-WddPreSecurityHooks $Manifest $Paths $State) } catch { Write-WddLog "Pre-security hooks: $($_.Exception.Message)" 'WARN' } }
     # Schema 15: read-only inventories of the finished computer (after the security software).
     if (Get-Command Invoke-WdiInventory -ErrorAction SilentlyContinue) {
         $sid = $(if (Get-Command Get-WdxUserSid -ErrorAction SilentlyContinue) { Get-WdxUserSid $State } elseif ($State['initializedBy']) { try { ([Security.Principal.NTAccount] [string] $State['initializedBy']).Translate([Security.Principal.SecurityIdentifier]).Value } catch { '' } } else { '' })
@@ -1524,6 +1583,11 @@ function Complete-WddDeployment {
     try {
         Remove-WddShortcut 'Deployment progress'
         New-WddShortcut 'Deployment report' (Join-Path $env:SystemRoot 'System32\notepad.exe') "`"$($Paths.ReportText)`"" 'Windows Deployment Builder: deployment report'
+        # Schema 17: the Start Menu Organizer maintenance tool (preview, apply, restore, report); no scheduled task.
+        if ($Manifest.ContainsKey('startMenu') -and $Manifest.startMenu -and $Manifest.startMenu['enabled']) {
+            $launcher = Join-Path $Paths.Package 'scripts\start-menu\Start-Menu-Organizer.cmd'
+            if (Test-Path -LiteralPath $launcher) { New-WddShortcut ([string] $Manifest.startMenu['shortcut']) $launcher '' 'Windows Deployment Builder: preview, re-apply or restore the Start menu organization (installed applications are never removed)' }
+        }
         if ($health) {
             $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
             New-WddShortcut $script:HealthShortcut $ps "-NoProfile -ExecutionPolicy Bypass -File `"$([IO.Path]::GetFullPath($script:HealthScript))`" -Mode Dashboard -Elevate" 'Windows Deployment Builder: verify the deployment (read-only) and open the health report'
