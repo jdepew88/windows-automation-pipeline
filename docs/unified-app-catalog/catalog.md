@@ -1,5 +1,11 @@
 # Unified application catalog and profile rebuild (2026-11-26)
 
+> **Update 2026-12-03 (post-deployment 5):** 277 entries (254 WinGet, 12 Store, 4 portable, 7 manual),
+> 254 eligible for Install All. Owner removals, PowerISO held back, SUPERAntiSpyware out of Install All,
+> .NET Framework 3.5 moved to Windows features and installation tiers: see
+> [../post-deployment-5/catalog-audit.md](../post-deployment-5/catalog-audit.md). The counts below are
+> those of 2026-11-26/27.
+
 The Deployment Builder and the Application Manager read **one** catalog: `src/data/apps/catalog.json`, loaded and validated only by `src/engine/applications/catalog.ts`, which both tools import (a unit test fails if any other file reads the data file). The Application Manager's removal/upgrade policy (`catalog-policy.json`) is generated from the same module.
 
 ## Why applications were easier to find in the Application Manager

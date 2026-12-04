@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "dataRoot": "C:\\ProgramData\\WindowsDeploymentBuilder",
   "coordination": {
-    "policy": "updatesFirst",
+    "policy": "concurrent",
     "description": "updatesFirst: preparation (network, WinGet check, package availability) may run while Windows Update works; application installation starts only after the Windows Update stage is final. Installing anything and scheduling a restart both require the install lock.",
     "installLock": "C:\\ProgramData\\WindowsDeploymentBuilder\\state\\install.lock",
     "restartMarker": "C:\\ProgramData\\WindowsDeploymentBuilder\\state\\restart-pending.json",
