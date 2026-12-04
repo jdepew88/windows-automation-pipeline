@@ -10,7 +10,7 @@ import type { Profile } from '../schema/profile';
  * profile can change goes into config.json, which both scripts read at run time.
  */
 
-export const ENGINE_VERSION = '2.3.0';
+export const ENGINE_VERSION = '2.4.0';
 export const DATA_ROOT = 'C:\\ProgramData\\WindowsDeploymentBuilder';
 /** Where the answer file extracts the assets during specialize (Administrators-only by default). */
 export const STAGING_DIR = 'C:\\Windows\\Setup\\Scripts\\WindowsUpdate';
@@ -18,6 +18,14 @@ export const TASK_PATH = '\\WindowsDeploymentBuilder\\';
 export const TASK_NAME = 'WindowsUpdate';
 export const RESULT_FILE = `${DATA_ROOT}\\Updates\\result.json`;
 export const COMPLETION_MARKER = `${DATA_ROOT}\\state\\windows-update.done`;
+/** Engine 2.4.0 (contract section 2.2): written once readiness, pass A and the missing-driver pass are done. */
+export const READY_MARKER = `${DATA_ROOT}\\state\\windows-update.ready.json`;
+/** Engine 2.4.0 (contract section 2.5): written by the deployment orchestrator when everything else is final. */
+export const FINALIZE_SIGNAL = `${DATA_ROOT}\\state\\finalize-requested.json`;
+/** Engine 2.4.0 (contract section 4): restart requests to the orchestrator; the engine writes windowsUpdate.json there. */
+export const RESTART_REQUESTS_DIR = `${DATA_ROOT}\\state\\restart-requests`;
+/** Engine 2.4.0: Monitoring without a finalize signal ends after this long (the task's hourly trigger lasts 7 days). */
+export const MAX_MONITORING_HOURS = 168;
 
 export const ENGINE_FILE = 'WindowsUpdateEngine.ps1';
 export const INSTALLER_FILE = 'Install-UpdateEngine.ps1';
@@ -52,6 +60,8 @@ export const LIMITS = {
   networkWaitMinutes: [1, 60],
   confirmationScans: [0, 5],
   rebootWarningSeconds: [0, 600],
+  /** Schema 16: hours between scheduled searches while the stage monitors (untilFinalization). */
+  recheckIntervalHours: [1, 12],
 } as const satisfies Record<string, readonly [number, number]>;
 
 export interface EngineConfig {
@@ -61,6 +71,17 @@ export interface EngineConfig {
   taskPath: string;
   taskName: string;
   drivers: 'include' | 'exclude' | 'resolveMissing';
+  /** Engine 2.4.0 (schema 16): singleRun ends when nothing applicable remains; untilFinalization monitors until the finalize signal. */
+  lifecycle: 'singleRun' | 'untilFinalization';
+  /** Engine 2.4.0: hours between scheduled searches while monitoring. */
+  recheckIntervalHours: number;
+  /** Engine 2.4.0: Monitoring without a finalize signal ends after this many hours. */
+  maxMonitoringHours: number;
+  finalizeSignal: string;
+  readyMarker: string;
+  restartRequests: string;
+  /** Engine 2.4.0: present (orchestrator) only with untilFinalization; the engine then requests restarts instead of restarting. */
+  restartOwner?: 'orchestrator';
   featureUpdates: 'skip' | 'install';
   optionalUpdates: 'skip' | 'install';
   /** Engine 2.1.0 (schema 10): Windows and .NET Framework preview updates. */
@@ -119,6 +140,13 @@ export function engineConfig(p: Profile): EngineConfig {
     taskPath: TASK_PATH,
     taskName: TASK_NAME,
     drivers: resolveDrivers(p),
+    lifecycle: w.lifecycle,
+    recheckIntervalHours: w.recheckIntervalHours,
+    maxMonitoringHours: MAX_MONITORING_HOURS,
+    finalizeSignal: FINALIZE_SIGNAL,
+    readyMarker: READY_MARKER,
+    restartRequests: RESTART_REQUESTS_DIR,
+    ...(w.lifecycle === 'untilFinalization' ? { restartOwner: 'orchestrator' as const } : {}),
     featureUpdates: w.featureUpdates,
     optionalUpdates: w.optionalUpdates,
     previewUpdates: w.previewUpdates,
@@ -207,6 +235,23 @@ What happens
   PreviewUpdatesExcluded, RestartRequired, UpdatesRemaining, CompletedWithFailures,
   InstallationIncomplete or VerificationUnavailable, with the counts in summary.
 
+  Engine 2.4.0: drivers=resolveMissing installs a Windows Update driver only for a present device
+  that needs one (a Device Manager problem code such as 28, an unknown device, or a generic fallback
+  driver such as the Microsoft Basic Display Adapter), optional driver updates included, in the order
+  network, display, system/chipset, storage, audio, other (pass M, right after the servicing
+  prerequisites). Other offered drivers are recorded as excluded with their device; drivers for
+  hardware that is not present are never installed. drivers=include installs every applicable
+  Windows Update driver; drivers=exclude leaves drivers to Windows itself. After pass A and pass M the
+  ready marker ${READY_MARKER} tells the
+  application engine it may start (also written, marked degraded, when the engine is offline or
+  fails). With lifecycle=untilFinalization the stage is not final when a search finds nothing: it
+  monitors (status phase Monitoring), searches again after restarts, device changes and every
+  recheckIntervalHours, and finishes after the final search the deployment requests with
+  ${FINALIZE_SIGNAL}. "No additional applicable updates were found during
+  this search" never means that nothing can become applicable. Restarts are then requested from the
+  deployment (${RESTART_REQUESTS_DIR}\\windowsUpdate.json) instead of
+  being started by the engine. Every search is recorded with its reason in searches[].
+
 Results
   Log:     ${DATA_ROOT}\\Updates\\logs\\engine.log
   Status:  ${DATA_ROOT}\\Updates\\status.json   (live phase)
@@ -225,7 +270,8 @@ Retry Windows Update (${RETRY_FILE})
     -Mode Status             read-only readiness and what the original run shows
     -Mode Scan               read-only search: what would be installed, by pass
     -Mode RetryUpdates       every Windows update the policy allows (previews included when allowed), no drivers
-    -Mode RetryDrivers       drivers offered by Windows Update
+    -Mode RetryDrivers       drivers offered by Windows Update (optional driver updates included);
+                             -DriverPolicy resolveMissing (default) or include
     -Mode RetryAll           everything the deployment's policy allows
     -Mode ExportDiagnostics  ZIP with logs, results, history and a before/after comparison
     -Mode HealthAudit        the read-only health audit (scripts\\health\\DeploymentHealth.ps1)
@@ -237,7 +283,9 @@ Update Agent (search, collections, assignment). On a physical computer deployed 
 1.3.0 (every update failed with 0x80131508), Retry Windows Update with engine 2.0.0 installed 1
 normal update and 9 drivers with no failure, and no device was left with a problem. Engine 2.1.0
 (previews, the Settings refresh, the update states) is verified by simulation only so far; a
-full deployment with it from the start has not been tested on hardware yet.
+full deployment with it from the start has not been tested on hardware yet. Engine 2.4.0 (driver
+policy resolveMissing, the untilFinalization lifecycle, restart requests) is verified by simulation
+only; it has not run on hardware yet.
 `;
 }
 

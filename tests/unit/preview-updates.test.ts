@@ -40,7 +40,7 @@ describe('schema 10: Install preview updates', () => {
 
   it('is in the config.json the answer file embeds', () => {
     const on = JSON.parse(embedded(generateOk(profile()).root).get('config.json')!) as { previewUpdates: boolean; engineVersion: string };
-    expect(on).toMatchObject({ previewUpdates: true, engineVersion: '2.3.0' });
+    expect(on).toMatchObject({ previewUpdates: true, engineVersion: '2.4.0' });
     const off = JSON.parse(embedded(generateOk(profile((p) => (p.windowsUpdate.previewUpdates = false))).root).get('config.json')!) as { previewUpdates: boolean };
     expect(off.previewUpdates).toBe(false);
   });

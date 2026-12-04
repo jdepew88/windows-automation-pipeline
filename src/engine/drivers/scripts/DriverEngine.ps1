@@ -1574,7 +1574,7 @@ function Get-WdvDecision {
     }
     $why = "$($a.reasons -join ' ')"
     if (@($d.Considered).Count) { $why += " No candidate was safe to install ($((@($d.Considered) | ForEach-Object { $_.result }) -join '; '))." } else { $why += ' No verified driver package for it is available.' }
-    if ($Config.windowsUpdate.enabled -and $Config.windowsUpdate.drivers -ne 'include') { $why += ' Windows Update was not allowed to install drivers in this deployment.' }
+    if ($Config.windowsUpdate.enabled -and $Config.windowsUpdate.drivers -notin 'include', 'resolveMissing') { $why += ' Windows Update was not allowed to install drivers in this deployment.' }
     $d.Kind = 'Manual'
     $d.Manual = Get-WdvManualAction $Device $Context $Config.sources $why
     $d.Reason = $why
@@ -1896,7 +1896,7 @@ function Update-WdvOperations {
         if ($dec.Kind -in 'Keep', 'Optional') {
             if ($op -and $op.status -notin $script:WdvTerminal) {
                 $changed = $rec -and ($rec['driverInitial'] -and $d.driver -and ($rec['driverInitial'].inf -ne $d.driver.inf -or $rec['driverInitial'].version -ne $d.driver.version)) -or ($rec -and -not $rec['driverInitial'] -and $d.driver)
-                $op.source = $(if ($changed -and $Config.windowsUpdate.enabled -and $Config.windowsUpdate.drivers -eq 'include') { 'windowsUpdate' } elseif ($changed) { 'windows' } else { 'existing' })
+                $op.source = $(if ($changed -and $Config.windowsUpdate.enabled -and $Config.windowsUpdate.drivers -in 'include', 'resolveMissing') { 'windowsUpdate' } elseif ($changed) { 'windows' } else { 'existing' })
                 $op.verification = 'Verified'
                 Set-WdvOperation $op 'AlreadySatisfied' $(if ($changed) { "Resolved before this stage acted: the device works with $($d.driver.provider) $($d.driver.version) (installed by $(if ($op.source -eq 'windowsUpdate') { 'Windows Update' } else { 'Windows' }))." } else { 'The device works now; nothing was installed.' }) ''
                 Add-WdvAttempt $Paths $op @{ trigger = 'inspection'; result = 'AlreadySatisfied'; source = $op.source; message = $op.reason }
@@ -2023,7 +2023,7 @@ function Write-WdvReport {
         osBuild = $(if ($ctx) { $ctx.OsBuild } else { 0 }); biosVersion = $(if ($sys) { $sys.BiosVersion } else { '' }); processors = @(if ($sys) { @($sys.Processors | ForEach-Object { $_.Name }) })
     }
     if ($Config.expectedSystem -and $ctx -and ($Config.expectedSystem.model -and $Config.expectedSystem.model -ne $ctx.Model)) { $r.system.note = "The pre-installation inventory was taken on $($Config.expectedSystem.manufacturer) $($Config.expectedSystem.model); this computer is $($ctx.Manufacturer) $($ctx.Model)." }
-    $r.windowsUpdate = [ordered]@{ partOfDeployment = [bool] $Config.windowsUpdate.enabled; driversAllowed = ($Config.windowsUpdate.drivers -eq 'include'); waitedForIt = [bool] ($Config.windowsUpdate.enabled -and $Config.policy.useWindowsUpdate); stageStatus = $(if ($wuRes) { [string] $wuRes['status'] } else { '' }); gate = $State.gate.reason }
+    $r.windowsUpdate = [ordered]@{ partOfDeployment = [bool] $Config.windowsUpdate.enabled; driversAllowed = ($Config.windowsUpdate.drivers -in 'include', 'resolveMissing'); waitedForIt = [bool] ($Config.windowsUpdate.enabled -and $Config.policy.useWindowsUpdate); stageStatus = $(if ($wuRes) { [string] $wuRes['status'] } else { '' }); gate = $State.gate.reason }
     $r.inspections = @(foreach ($k in 'Initial', 'AfterUpdates', 'Final') { if ($State.inspections.ContainsKey($k)) { $State.inspections[$k] } })
     $r.summary = $(if ($Inventory) { Get-WdvCounts $Inventory.Devices } else { $null })
     $r.health = Get-WdvHealth $devices $ops

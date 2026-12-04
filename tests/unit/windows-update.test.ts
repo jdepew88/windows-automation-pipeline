@@ -14,6 +14,7 @@ import {
 import engineSource from '../../src/engine/windows-update/scripts/WindowsUpdateEngine.ps1?raw';
 import installerSource from '../../src/engine/windows-update/scripts/Install-UpdateEngine.ps1?raw';
 import { commandLines, embedded, errorsOf, generateOk, noApps, profile, preSchema12Defaults } from './helpers';
+import { settings } from '../../src/features/windows-update';
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 /** Owner-default answer file for "Alex" as published with Milestone 1 (commit 24854a4). */
@@ -117,7 +118,16 @@ describe('engine configuration', () => {
     expect(engineConfig(profile())).toMatchObject({
       engineVersion: ENGINE_VERSION,
       dataRoot: 'C:\\ProgramData\\WindowsDeploymentBuilder',
-      drivers: 'exclude', // schema 14: WDB's update passes leave drivers to Windows' own servicing
+      // Schema 16: drivers for devices that need one (problem code, unknown, generic fallback driver).
+      drivers: 'resolveMissing',
+      // Schema 16: the stage monitors until the deployment's final search; restarts go through the orchestrator.
+      lifecycle: 'untilFinalization',
+      recheckIntervalHours: 3,
+      maxMonitoringHours: 168,
+      restartOwner: 'orchestrator',
+      readyMarker: 'C:\\ProgramData\\WindowsDeploymentBuilder\\state\\windows-update.ready.json',
+      finalizeSignal: 'C:\\ProgramData\\WindowsDeploymentBuilder\\state\\finalize-requested.json',
+      restartRequests: 'C:\\ProgramData\\WindowsDeploymentBuilder\\state\\restart-requests',
       featureUpdates: 'skip',
       // Recommended and optional updates (cumulative previews, optional drivers), three attempts each.
       optionalUpdates: 'install',
@@ -133,6 +143,27 @@ describe('engine configuration', () => {
       retryDelaySeconds: 120,
       excludedKbs: [],
     });
+  });
+
+  it('schema 16: a single run keeps the engine restarting by itself (no restartOwner); the paths stay for the ready marker', () => {
+    const c = engineConfig(profile((p) => (p.windowsUpdate.lifecycle = 'singleRun')));
+    expect(c.lifecycle).toBe('singleRun');
+    expect(c).not.toHaveProperty('restartOwner');
+    expect(c.readyMarker).toMatch(/windows-update\.ready\.json$/);
+  });
+
+  it('schema 16: a profile migrated from schema 15 generates a single run with its old driver choice', () => {
+    const v15 = JSON.parse(JSON.stringify(profile())) as Record<string, unknown>;
+    v15.schemaVersion = 15;
+    const wu = v15.windowsUpdate as Record<string, unknown>;
+    delete wu.lifecycle;
+    delete wu.recheckIntervalHours;
+    wu.drivers = 'exclude';
+    const imported = importProfile(JSON.stringify(v15));
+    expect(imported.errors).toEqual([]);
+    const c = engineConfig(imported.profile!);
+    expect(c).toMatchObject({ lifecycle: 'singleRun', recheckIntervalHours: 3, drivers: 'exclude' });
+    expect(c).not.toHaveProperty('restartOwner');
   });
 
   it('"follow policy" for drivers tracks the M1 driver exclusion', () => {
@@ -184,6 +215,37 @@ describe('validation', () => {
     })).ok).toBe(true);
   });
 
+  it('schema 16: resolving missing drivers conflicts with the driver exclusion policy the same way', () => {
+    expect(errorsOf(profile((p) => {
+      p.windowsUpdate.drivers = 'resolveMissing';
+      p.updates.excludeDrivers = true;
+    }))).toEqual([
+      expect.objectContaining({ path: 'windowsUpdate.drivers', message: expect.stringMatching(/Resolving missing drivers conflicts/) }),
+    ]);
+    expect(generate(profile((p) => {
+      p.windowsUpdate.drivers = 'exclude';
+      p.updates.excludeDrivers = true;
+    })).ok).toBe(true);
+  });
+
+  it('schema 16: the Drivers choices put "Resolve missing and necessary drivers" first and recommended; lifecycle is not advanced', () => {
+    const choicesOf = (path: string) => {
+      const c = settings.find((s) => s.path === path)!.choices!;
+      return typeof c === 'function' ? c() : c;
+    };
+    const drivers = choicesOf('windowsUpdate.drivers');
+    expect(drivers.map((c) => c.value)).toEqual(['resolveMissing', 'include', 'exclude', 'followPolicy']);
+    expect(drivers[0]!.label).toBe('Resolve missing and necessary drivers — recommended');
+    expect(drivers[1]!.label).toBe('All applicable Windows Update drivers');
+    expect(drivers[1]!.description).toMatch(/not necessarily newer or better than a working one/);
+    expect(drivers[2]!.label).toBe('Windows native behavior only');
+    expect(settings.find((s) => s.path === 'windowsUpdate.lifecycle')!.advanced).toBe(false);
+    expect(choicesOf('windowsUpdate.lifecycle').map((c) => c.value)).toEqual(['untilFinalization', 'singleRun']);
+    const interval = settings.find((s) => s.path === 'windowsUpdate.recheckIntervalHours')!;
+    expect(interval.visibleWhen!(profile())).toBe(true);
+    expect(interval.visibleWhen!(profile((p) => (p.windowsUpdate.lifecycle = 'singleRun')))).toBe(false);
+  });
+
   it.each([
     ['maxReboots', 0],
     ['maxReboots', 31],
@@ -192,6 +254,8 @@ describe('validation', () => {
     ['networkWaitMinutes', 0],
     ['confirmationScans', 6],
     ['rebootWarningSeconds', 601],
+    ['recheckIntervalHours', 0],
+    ['recheckIntervalHours', 13],
   ] as const)('rejects %s = %d with a field-level error', (key, value) => {
     expect(errorsOf(profile((p) => (p.windowsUpdate[key] = value)))).toEqual([
       expect.objectContaining({ path: `windowsUpdate.${key}`, message: expect.stringMatching(/between/) }),

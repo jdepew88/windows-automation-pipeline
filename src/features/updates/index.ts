@@ -34,7 +34,8 @@ export const settings: SettingDef[] = [
     section: 'updates',
     label: 'Do not include drivers with Windows quality updates',
     control: 'checkbox',
-    description: 'Drivers can still be installed from Device Manager, OEM tools or optional updates.',
+    description:
+      'Drivers can still be installed from Device Manager or OEM tools. The policy also hides drivers from the Windows Update searches of WDB’s update automation, so it cannot be combined with its "Resolve missing and necessary drivers" or "All applicable Windows Update drivers" options.',
     applicability: 'Windows 10/11 Pro and higher',
     stages: ['specialize'],
     mapping: `${WU}\\ExcludeWUDriversInQualityUpdate = 1`,
