@@ -63,6 +63,15 @@ export const OPTIONAL_FEATURES: Record<OptionalFeatureKey, FeatureInfo> = {
     about: 'Synchronizes files with a Work Folders file server (organizations only). Its existing state is kept by default.',
     actions: ['enable', 'disable'],
   },
+  // Schema 16 (post-deployment 5): .NET Framework 3.5 left the application catalog; it is this
+  // Windows feature (Feature on Demand), enabled by Windows servicing with its files from Windows Update.
+  netFx3: {
+    featureName: 'NetFx3',
+    label: '.NET Framework 3.5 (includes .NET 2.0 and 3.0)',
+    about:
+      'Older programs written for .NET 2.0, 3.0 or 3.5 need it (Windows offers to add it when such a program starts). Turning it on downloads its files from Windows Update, so it needs the network; on a computer managed by WSUS or a policy that blocks that download, it is reported as not changed. Left unchanged by default.',
+    actions: ['enable', 'disable'],
+  },
 };
 
 export const PRINT_FEATURES: Record<PrintFeatureKey, FeatureInfo> = {

@@ -349,6 +349,8 @@ export const ProfileSchema = z
             remoteDifferentialCompression: FeatureActionSchema,
             smbDirect: FeatureActionSchema,
             workFoldersClient: FeatureActionSchema,
+            /** Schema 16: .NET Framework 3.5 (NetFx3), moved here from the application catalog. */
+            netFx3: FeatureActionSchema,
           })
           .strict(),
         /** Schema 15: the volume label of the installed Windows system drive ('' = leave unchanged). */
