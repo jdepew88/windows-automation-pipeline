@@ -394,6 +394,15 @@ $tests['recovery: a RetryDrivers run (Invoke-WindowsUpdateRetry.ps1 configuratio
     Assert-True (Test-Path -LiteralPath (Join-Path $c.dataRoot 'state\windows-update-retry.done')) 'its own marker'
 }
 
+$tests['resolveMissing: a working inbox storage controller (Standard SATA AHCI) is never replaced; one with a problem code is resolved (lead decision)'] = {
+    $ahci = New-SimDevice 'Standard SATA AHCI Controller' 'HDC' 0 'PCI\VEN_8086&DEV_A102' -Service 'storahci' -Manufacturer '(Standard SATA AHCI controller)' -Provider 'Microsoft'
+    Assert-Equal (Get-WduDeviceNeed $ahci).need '' 'working inbox AHCI driver kept'
+    $broken = New-SimDevice 'SATA Controller' 'HDC' 28 'PCI\VEN_8086&DEV_A102'
+    Assert-Equal (Get-WduDeviceNeed $broken).need 'problem' 'Code 28 storage controller resolved'
+    $vga = New-SimDevice 'Microsoft Basic Display Adapter' 'Display' 0 'PCI\VEN_10DE&DEV_1B80' -Service 'BasicDisplay' -Manufacturer '(Standard display types)' -Provider 'Microsoft'
+    Assert-Equal (Get-WduDeviceNeed $vga).need 'generic' 'generic display still resolved'
+}
+
 foreach ($name in $tests.Keys) {
     try { & $tests[$name]; $script:Passed++; Write-Output "  ok    $name" }
     catch { $script:Failures++; Write-Output "  FAIL  $name`n        $($_.Exception.Message)`n        $($_.InvocationInfo.PositionMessage -replace "`n", "`n        ")" }

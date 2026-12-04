@@ -854,7 +854,10 @@ function Get-WduPnpDevices {
 # (24, 45), being removed (21, 47) and waiting for a restart to finish its driver (14).
 $script:NotDriverProblemCodes = @(14, 21, 22, 24, 29, 45, 47)
 # Classes whose inbox "Standard"/"Generic" drivers count as a fallback for resolveMissing.
-$script:FallbackClasses = @('Display', 'System', 'HDC', 'SCSIAdapter', 'Net', 'MEDIA')
+# Lead decision (PD5): storage controllers (HDC, SCSIAdapter) are not replaced while their inbox driver works
+# (a Standard AHCI controller boots Windows; a replacement is a risk, not a necessity). A storage device
+# with a problem code is still resolved.
+$script:FallbackClasses = @('Display', 'System', 'Net', 'MEDIA')
 
 <#
     Why a device needs a driver, or '' when it has a working one.

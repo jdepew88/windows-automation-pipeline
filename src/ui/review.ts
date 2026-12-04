@@ -134,7 +134,7 @@ function summaryTiles(p: Profile, result: GenerateResult): Tile[] {
       label: 'Update automation',
       icon: 'cloudDown',
       value: p.windowsUpdate.enabled
-        ? `On: drivers ${resolveDrivers(p) === 'include' ? 'included' : 'excluded'}, feature updates ${p.windowsUpdate.featureUpdates === 'install' ? 'installed' : 'skipped'}, at most ${p.windowsUpdate.maxReboots} restarts / ${p.windowsUpdate.maxRuntimeHours} h`
+        ? `On: drivers ${({ include: 'all applicable', resolveMissing: 'missing and necessary', exclude: 'left to Windows' } as const)[resolveDrivers(p)]}, ${p.windowsUpdate.lifecycle === 'untilFinalization' ? `kept open until finalization (re-search every ${p.windowsUpdate.recheckIntervalHours} h)` : 'single run'}, feature updates ${p.windowsUpdate.featureUpdates === 'install' ? 'installed' : 'skipped'}, at most ${p.windowsUpdate.maxReboots} restarts / ${p.windowsUpdate.maxRuntimeHours} h`
         : 'Off',
       badge: p.windowsUpdate.enabled ? ['On', 'ok'] : ['Off', 'muted'],
     },
