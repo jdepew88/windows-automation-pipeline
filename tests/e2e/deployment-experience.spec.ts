@@ -391,7 +391,7 @@ test('schema 13: display scaling and recent activity in the review; the Advanced
   await toReview(page);
   const pers = wiz(page).getByTestId('final-review').getByTestId('review-personalization');
   await expect(pers).toContainText('Display scaling');
-  await expect(pers).toContainText('Automatic after the graphics drivers');
+  await expect(pers).toContainText('125% for every display, after the graphics drivers'); // schema 16: the owner's fixed 125 %
   await expect(pers).toContainText('Recent activity');
   await expect(pers).toContainText('Off everywhere:'); // schema 14: recent activity off everywhere
   // Advanced: Hardware & Drivers › Display scaling, the fixed rule.
