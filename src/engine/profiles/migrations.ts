@@ -311,6 +311,8 @@ export const MIGRATIONS: Record<number, Migration> = {
   15: (input) => {
     const value: Record<string, unknown> = { ...input };
     if (isObj(value.windowsUpdate)) value.windowsUpdate = { lifecycle: 'singleRun', recheckIntervalHours: 3, ...value.windowsUpdate };
+    // .NET Framework 3.5 became a Windows optional feature (it left the application catalog): unchanged.
+    if (isObj(value.system) && isObj(value.system.optionalFeatures)) value.system = { ...value.system, optionalFeatures: { netFx3: 'unchanged', ...value.system.optionalFeatures } };
     return {
       value,
       note: 'New in this version and left unchanged for this profile, so it generates what it did before: Windows Update kept open for the whole deployment (searches again after restarts, every few hours and a final search before the deployment finishes), the "Resolve missing and necessary drivers" policy, and installing everyday applications while Windows Update is still working. Turn them on under Windows Update automation and Applications.',

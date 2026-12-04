@@ -231,7 +231,8 @@
       "windowsSubsystemForLinux": "enable",
       "remoteDifferentialCompression": "unchanged",
       "smbDirect": "unchanged",
-      "workFoldersClient": "unchanged"
+      "workFoldersClient": "unchanged",
+      "netFx3": "unchanged"
     },
     "systemDriveLabel": "Windows SSD"
   },

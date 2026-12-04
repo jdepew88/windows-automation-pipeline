@@ -105,7 +105,13 @@ describe('earlier milestones are preserved', () => {
       preSchema12Defaults(p);
       // Kept by the schema 13 migration: no automatic display scaling.
       p.display.optimizeScaling = false;
+      // Kept by the schema 16 migration: a single Windows Update run and its driver choice. (Applications are
+      // off in this profile, so the coordination value the older migrations filled in does not change behaviour.)
+      p.windowsUpdate.lifecycle = 'singleRun';
+      p.windowsUpdate.drivers = r.profile!.windowsUpdate.drivers;
+      p.applications.coordination = r.profile!.applications.coordination;
     })).xml);
+    expect(r.profile!.windowsUpdate.lifecycle).toBe('singleRun');
   });
 
   it('a Milestone 1 profile with recorded WinGet IDs moves them to an unselected profile; the XML is unchanged', () => {
@@ -180,7 +186,8 @@ describe('engine configuration and commands', () => {
       // Phase 5: three attempts (the recommended bounded policy), with backoff timing in the config.
       maxAttemptsPerPackage: 3,
       retry: { automatic: true, continueAfterFailure: true, baseDelaySeconds: 60, maxDelaySeconds: 900, jitterRatio: 0.2, maxNetworkDeferrals: 6 },
-      coordination: { policy: 'updatesFirst', windowsUpdate: { enabled: true, stateFile: 'C:\\ProgramData\\WindowsDeploymentBuilder\\Updates\\state.json' } },
+      // Schema 16: new profiles install applications while Windows Update continues (its ready marker opens the gate).
+      coordination: { policy: 'concurrent', windowsUpdate: { enabled: true, stateFile: 'C:\\ProgramData\\WindowsDeploymentBuilder\\Updates\\state.json' } },
     });
     expect(c.packages.map((p) => `${p.source}:${p.packageIdentifier}`).sort()).toEqual(['msstore:9NKSQGP7F2NH', 'winget:Git.Git']);
     expect(c.unresolved).toEqual([]);

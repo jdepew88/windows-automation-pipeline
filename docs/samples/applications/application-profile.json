@@ -11,27 +11,6 @@
       "inherits": [],
       "packages": [
         {
-          "packageIdentifier": "Google.Chrome",
-          "source": "winget",
-          "displayName": "Google Chrome",
-          "version": "",
-          "scope": ""
-        },
-        {
-          "packageIdentifier": "7zip.7zip",
-          "source": "winget",
-          "displayName": "7-Zip",
-          "version": "",
-          "scope": ""
-        },
-        {
-          "packageIdentifier": "Notepad++.Notepad++",
-          "source": "winget",
-          "displayName": "Notepad++",
-          "version": "",
-          "scope": ""
-        },
-        {
           "packageIdentifier": "Microsoft.VCRedist.2015+.x64",
           "source": "winget",
           "displayName": "Visual C++ Redistributable 2015-2026 (x64)",
@@ -46,6 +25,20 @@
           "scope": ""
         },
         {
+          "packageIdentifier": "Google.Chrome",
+          "source": "winget",
+          "displayName": "Google Chrome",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "7zip.7zip",
+          "source": "winget",
+          "displayName": "7-Zip",
+          "version": "",
+          "scope": ""
+        },
+        {
           "packageIdentifier": "SumatraPDF.SumatraPDF",
           "source": "winget",
           "displayName": "SumatraPDF",
@@ -53,9 +46,9 @@
           "scope": ""
         },
         {
-          "packageIdentifier": "9NKSQGP7F2NH",
-          "source": "msstore",
-          "displayName": "WhatsApp",
+          "packageIdentifier": "Notepad++.Notepad++",
+          "source": "winget",
+          "displayName": "Notepad++",
           "version": "",
           "scope": ""
         },
@@ -63,6 +56,13 @@
           "packageIdentifier": "Bitwarden.Bitwarden",
           "source": "winget",
           "displayName": "Bitwarden",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "9NKSQGP7F2NH",
+          "source": "msstore",
+          "displayName": "WhatsApp",
           "version": "",
           "scope": ""
         },
@@ -81,13 +81,6 @@
           "scope": ""
         },
         {
-          "packageIdentifier": "Docker.DockerDesktop",
-          "source": "winget",
-          "displayName": "Docker Desktop",
-          "version": "",
-          "scope": ""
-        },
-        {
           "packageIdentifier": "VideoLAN.VLC",
           "source": "winget",
           "displayName": "VLC media player",
@@ -98,6 +91,13 @@
           "packageIdentifier": "DuongDieuPhap.ImageGlass",
           "source": "winget",
           "displayName": "ImageGlass",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Docker.DockerDesktop",
+          "source": "winget",
+          "displayName": "Docker Desktop",
           "version": "",
           "scope": ""
         }

@@ -149,7 +149,7 @@ const CatalogEntrySchema = z
     reboot: z.enum(['none', 'mayRequire', 'unknown']),
     notes: z.string().max(400).optional(),
     /** Shown as a warning whenever the app is selected (for example overlapping real-time protection). */
-    selectionWarning: z.string().max(500).optional(),
+    selectionWarning: z.string().max(800).optional(),
     /** At most one app of a conflict group can be selected. */
     conflictGroup: z.enum(Object.keys(CONFLICT_GROUPS) as [ConflictGroup, ...ConflictGroup[]]).optional(),
     portable: z.object({ executable: z.string().regex(PORTABLE_EXE), shortcut: z.string().regex(SHORTCUT_NAME) }).strict().optional(),
@@ -186,6 +186,27 @@ const CatalogEntrySchema = z
      * after: what must happen before the evidence can exist (a sign-in of the user, or a restart).
      */
     verify: VerifySchema.optional(),
+    /**
+     * Schema 16 (contracts §6), separate fields, never overloaded:
+     * tags: "essential" puts the entry among the Everyday Essentials (installation tier 1, after the
+     *       fixed seven, in catalog order); the tier itself is derived in priority.ts.
+     * recommended: a creator recommendation (the UI renders it); it never selects anything.
+     * bulkExcluded: why "Install All" skips the entry (it can still be ticked by hand).
+     * availability: "unavailableUnattended" = the entry stays visible with its reason, but is never
+     *       installed unattended (not by Install All, not by a deployment): reported as skipped.
+     */
+    tags: z.array(z.enum(['essential'])).max(5).optional(),
+    /**
+     * Post-deployment 5 (Agent 3's security research): the brand word Windows Security shows for this
+     * product (root\SecurityCenter2 AntiVirusProduct displayName), for the security verification and panel.
+     */
+    securityCenterName: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 .+-]{0,39}$/).optional(),
+    recommended: z.object({ by: z.literal('wdb'), note: z.string().min(1).max(300) }).strict().optional(),
+    bulkExcluded: z.string().min(10).max(400).optional(),
+    availability: z
+      .object({ status: z.enum(['available', 'unavailableUnattended']), reason: z.string().min(10).max(500), checkedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })
+      .strict()
+      .optional(),
     validation: z
       .object({
         status: z.enum(['verified', 'unverified', 'unresolved', 'manual']),
@@ -226,7 +247,7 @@ const ExcludedSchema = z
   .object({
     name: z.string().min(1).max(100),
     packageIdentifier: z.string().max(128).optional(),
-    reason: z.string().min(1).max(300),
+    reason: z.string().min(1).max(500),
     /**
      * Set when the app was an automated catalog entry and was taken out because WDB cannot install
      * and verify it unattended. A saved profile that still selects it loads with a compatibility
@@ -305,6 +326,20 @@ export function entryForFormerKey(key: string): CatalogEntry | undefined {
 
 export function catalogEntryById(id: string): CatalogEntry | undefined {
   return CATALOG.find((e) => e.id === id);
+}
+
+const INDEX = new Map(CATALOG.map((e, i) => [e.id, i]));
+/** The position of an entry in the catalog file (-1 when unknown): the order of the tagged Essentials. */
+export const catalogIndex = (id: string): number => INDEX.get(id) ?? -1;
+
+/**
+ * Schema 16: the availability record of an entry that cannot be installed unattended at the moment
+ * (for example a published installer whose SHA-256 no longer matches its WinGet manifest), or undefined.
+ * Such an entry stays visible with its reason; Install All skips it and a deployment reports it as
+ * skipped, never installs it and never offers to skip the hash check.
+ */
+export function unavailableUnattended(e: Pick<CatalogEntry, 'availability'> | undefined): NonNullable<CatalogEntry['availability']> | undefined {
+  return e?.availability?.status === 'unavailableUnattended' ? e.availability : undefined;
 }
 
 /** The reference a catalog entry is selected with; portable packages are always machine-wide. */

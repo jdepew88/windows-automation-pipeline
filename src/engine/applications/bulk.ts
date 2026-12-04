@@ -1,6 +1,6 @@
 import type { ApplicationsSelection, PackageRef } from '../schema/applications';
 import { NO_DEVICES } from '../schema/applications';
-import { CATALOG, CONFLICT_GROUPS, catalogRef, entryKey, isManual, type CatalogEntry } from './catalog';
+import { CATALOG, CONFLICT_GROUPS, catalogRef, entryKey, isManual, unavailableUnattended, type CatalogEntry } from './catalog';
 import { installable, resolveSelection, type SelectionResult } from './selection';
 import { recommendedApplicationRuntimeHours } from './index';
 
@@ -16,11 +16,14 @@ import { recommendedApplicationRuntimeHours } from './index';
  *     hardware   only for specific hardware (Dell, Lenovo, Samsung, Corsair, Intel XTU...): opt-in,
  *                never selected because the catalog has it
  *     conflict   mutually exclusive (real-time antivirus): at most one may be chosen, by hand;
- *                Microsoft Defender stays on otherwise
+ *                Microsoft Defender stays on otherwise. Install All therefore never selects a
+ *                primary real-time antivirus at all (so never more than one)
+ *     unavailable schema 16: not installable unattended at the moment (availability, with its reason)
+ *     excluded   schema 16: the catalog's bulkExcluded reason (for example SUPERAntiSpyware)
  *
  * Every package stays individually deselectable afterwards; nothing here changes runtime limits.
  */
-export type HeldReason = 'manual' | 'unresolved' | 'hardware' | 'conflict';
+export type HeldReason = 'manual' | 'unresolved' | 'hardware' | 'conflict' | 'unavailable' | 'excluded';
 
 export interface BulkCatalogPlan {
   eligible: { entry: CatalogEntry; ref: PackageRef; key: string }[];
@@ -32,6 +35,8 @@ export const HELD_LABEL: Record<HeldReason, string> = {
   unresolved: 'No package identifier',
   hardware: 'Only for specific hardware (opt-in)',
   conflict: 'Conflicts with similar products (choose at most one)',
+  unavailable: 'Not installable unattended at the moment',
+  excluded: 'Not included in Install All',
 };
 
 export function bulkCatalogPlan(catalog: readonly CatalogEntry[] = CATALOG): BulkCatalogPlan {
@@ -54,6 +59,15 @@ export function bulkCatalogPlan(catalog: readonly CatalogEntry[] = CATALOG): Bul
     }
     if (entry.conflictGroup) {
       held.push({ entry, reason: 'conflict', detail: `${CONFLICT_GROUPS[entry.conflictGroup]}: running two at once causes conflicts. Choose at most one by hand; otherwise Microsoft Defender protects the computer.` });
+      continue;
+    }
+    const unavailable = unavailableUnattended(entry);
+    if (unavailable) {
+      held.push({ entry, reason: 'unavailable', detail: `${unavailable.reason} (checked ${unavailable.checkedAt})` });
+      continue;
+    }
+    if (entry.bulkExcluded) {
+      held.push({ entry, reason: 'excluded', detail: entry.bulkExcluded });
       continue;
     }
     const key = entryKey(entry);

@@ -378,8 +378,58 @@
                   "null"
                 ],
                 "minimum": 0
+              },
+              "resolutionSeconds": {
+                "type": "number",
+                "minimum": 0
+              },
+              "lockWaitSeconds": {
+                "type": "number",
+                "minimum": 0
+              },
+              "downloadWaitSeconds": {
+                "type": "number",
+                "minimum": 0
+              },
+              "stagingSeconds": {
+                "type": "number",
+                "minimum": 0
+              },
+              "verificationSeconds": {
+                "type": "number",
+                "minimum": 0
+              },
+              "retryDelaySeconds": {
+                "type": "number",
+                "minimum": 0
+              },
+              "gapBeforeSeconds": {
+                "type": "number",
+                "minimum": 0
+              },
+              "hashSeconds": {
+                "type": "number",
+                "minimum": 0
               }
             }
+          },
+          "cacheMissReason": {
+            "enum": [
+              "downloadFirstOff",
+              "notEligible",
+              "notDownloadedYet",
+              "downloadTimedOut",
+              "downloadHashMismatch",
+              "downloadFailed",
+              "installFromCacheOff",
+              "forcedOnline",
+              "removed",
+              "cacheRecheckFailed",
+              "stagingFailed",
+              "versionLeftSource",
+              "notUsedByWinGet"
+            ],
+            "description": "Engine 1.11.0: why winget install downloaded the installer itself."
           },
           "cacheFallback": {
             "type": "object",

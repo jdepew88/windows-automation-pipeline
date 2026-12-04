@@ -1,5 +1,5 @@
 {
-  "$comment": "Built-in application profiles, revision 3 (2026-11-30: Everyday / Home adds TeraCopy and HWMonitor; revision 1 is frozen in profiles-v1.json and revision 2, the 2026-11-26 rebuild, in profiles-v2.json, for older deployments and saved profiles). Templates only: they reference catalog ids, are validated at load (src/engine/applications/builtin.ts) and are never edited by the UI. Profiles are additive: ticking several combines their 'defaults' (each app installed once); 'optional' apps are shown unticked as recommendations. Competing tools (PDF readers, remote support, antivirus) are never defaults of two profiles that are meant to be combined. Device profiles are activated by the device answers, not by a checkbox.",
+  "$comment": "Built-in application profiles, revision 3 (2026-11-30: Everyday / Home adds TeraCopy and HWMonitor; 2026-12-03: recommendations of apps removed from the catalog dropped, defaults unchanged; revision 1 is frozen in profiles-v1.json and revision 2, the 2026-11-26 rebuild, in profiles-v2.json, for older deployments and saved profiles). Templates only: they reference catalog ids, are validated at load (src/engine/applications/builtin.ts) and are never edited by the UI. Profiles are additive: ticking several combines their 'defaults' (each app installed once); 'optional' apps are shown unticked as recommendations. Competing tools (PDF readers, remote support, antivirus) are never defaults of two profiles that are meant to be combined. Device profiles are activated by the device answers, not by a checkbox.",
   "profilesVersion": 3,
   "universal": ["core"],
   "profiles": [
@@ -20,7 +20,7 @@
       "description": "A typical family member or customer: Zoom and Teams for calls, LibreOffice for documents, Everything for finding files, TeraCopy for reliable file copying, HWMonitor for temperatures and fan speeds, and Revo Uninstaller for clean removals. Messaging, email, cloud storage, music and a remote-support tool are recommendations, never installed twice or in competing pairs.",
       "inherits": [],
       "defaults": ["zoom", "teams", "libreoffice", "everything", "teracopy", "hwmonitor", "revo-uninstaller"],
-      "optional": ["whatsapp", "signal", "thunderbird", "webex", "google-drive", "onedrive", "spotify", "firefox", "edge", "xnview", "quicklook", "powertoys", "kindle", "calibre", "acrobat-reader", "onlyoffice", "naps2", "pdfsam", "greenshot", "paint-net", "localsend", "malwarebytes", "teamviewer", "rustdesk", "anydesk"],
+      "optional": ["whatsapp", "signal", "thunderbird", "webex", "google-drive", "onedrive", "spotify", "firefox", "edge", "xnview", "quicklook", "powertoys", "calibre", "acrobat-reader", "onlyoffice", "naps2", "pdfsam", "greenshot", "paint-net", "localsend", "malwarebytes", "teamviewer", "rustdesk", "anydesk"],
       "activation": "selectable"
     },
     {
@@ -30,7 +30,7 @@
       "description": "The major game launchers (Steam, Epic Games, Battle.net, GOG GALAXY, Ubisoft Connect, Rockstar Games) and Discord. EA app, Playnite, RetroArch, OBS Studio and gaming utilities are recommendations. No accounts are signed in and no games are downloaded.",
       "inherits": [],
       "defaults": ["steam", "epic", "battlenet", "gog-galaxy", "ubisoft-connect", "rockstar-launcher", "discord"],
-      "optional": ["ea-app", "playnite", "retroarch", "obs-studio", "msi-afterburner", "rtss", "heroic", "amazon-games", "itch", "geforce-now", "prism-launcher", "minecraft-launcher", "moonlight", "parsec", "scummvm", "launchbox", "psplus", "ps-remote-play", "hidhide"],
+      "optional": ["ea-app", "playnite", "retroarch", "obs-studio", "msi-afterburner", "rtss", "heroic", "amazon-games", "itch", "prism-launcher", "minecraft-launcher", "moonlight", "parsec", "scummvm", "launchbox", "ps-remote-play", "hidhide"],
       "activation": "selectable"
     },
     {
@@ -60,7 +60,7 @@
       "description": "Streaming, images, audio and video: OBS Studio, GIMP, Inkscape, Audacity, HandBrake and ShareX. Krita, Blender, video editors and the Adobe and Autodesk app managers are recommendations. No accounts are signed in.",
       "inherits": [],
       "defaults": ["obs-studio", "gimp", "inkscape", "audacity", "handbrake", "sharex"],
-      "optional": ["krita", "blender", "kdenlive", "shotcut", "openshot", "darktable", "digikam", "paint-net", "figma", "screentogif", "greenshot", "ffmpeg", "mkvtoolnix", "mediainfo", "reaper", "voicemeeter", "photodemon", "freecad", "adobe-creative-cloud", "autodesk-access"],
+      "optional": ["krita", "kdenlive", "shotcut", "openshot", "darktable", "digikam", "paint-net", "figma", "screentogif", "greenshot", "ffmpeg", "mkvtoolnix", "mediainfo", "reaper", "voicemeeter", "photodemon", "freecad", "adobe-creative-cloud", "autodesk-access"],
       "activation": "selectable"
     },
     {
@@ -70,7 +70,7 @@
       "description": "A sensible development foundation: Git, Visual Studio Code, Python, Node.js LTS and the GitHub CLI. Docker Desktop, GitHub Desktop, Cursor, Claude Code, PowerShell 7, WSL, IDEs, languages and AI tools are recommendations.",
       "inherits": [],
       "defaults": ["git", "vscode", "python-314", "nodejs-lts", "github-cli"],
-      "optional": ["docker-desktop", "github-desktop", "cursor", "claude-code", "powershell", "wsl", "windows-terminal", "claude-desktop", "chatgpt", "sublime-text", "visual-studio-community", "go", "rustup", "jetbrains-toolbox", "dbeaver", "windsurf", "zed", "nvm-windows", "neovim", "postman", "miniconda", "android-studio", "podman-desktop", "ubuntu-2404", "python-313", "cmake", "drawio", "winmerge", "ripgrep", "gsudo", "lm-studio", "ollama", "gpt4all"],
+      "optional": ["docker-desktop", "github-desktop", "cursor", "claude-code", "powershell", "wsl", "windows-terminal", "claude-desktop", "chatgpt", "sublime-text", "visual-studio-community", "go", "rustup", "jetbrains-toolbox", "dbeaver", "zed", "nvm-windows", "neovim", "postman", "miniconda", "android-studio", "podman-desktop", "ubuntu-2404", "python-313", "cmake", "drawio", "winmerge", "ripgrep", "gsudo", "lm-studio", "ollama", "gpt4all"],
       "activation": "selectable"
     },
     {
@@ -80,7 +80,7 @@
       "description": "Diagnostics, system utilities, networking and remote administration: HWiNFO, CrystalDiskInfo, Sysinternals, WinSCP, PuTTY, Wireshark, Rufus and Revo Uninstaller. Scanners, VPN clients, USB tools and more diagnostics are recommendations. VPNs and remote tools are installed only, never configured.",
       "inherits": [],
       "defaults": ["hwinfo", "crystaldiskinfo", "sysinternals", "winscp", "putty", "wireshark", "rufus", "revo-uninstaller"],
-      "optional": ["crystaldiskmark", "cpu-z", "gpu-z", "hwmonitor", "bluescreenview", "ddu", "bulk-crap-uninstaller", "ventoy", "balena-etcher", "raspberry-pi-imager", "nmap", "advanced-ip-scanner", "angry-ip-scanner", "mremoteng", "mobaxterm", "tabby", "termius", "filezilla", "tailscale", "wireguard", "openvpn-connect", "speedtest", "powershell", "windows-terminal", "winmerge", "wiztree", "treesize-free", "everything", "powertoys", "virtualbox", "qemu", "teamviewer", "rustdesk", "anydesk", "osfmount", "sd-card-formatter", "guiformat", "bind9", "gsudo"],
+      "optional": ["crystaldiskmark", "cpu-z", "gpu-z", "hwmonitor", "bluescreenview", "ddu", "bulk-crap-uninstaller", "ventoy", "balena-etcher", "raspberry-pi-imager", "nmap", "advanced-ip-scanner", "angry-ip-scanner", "mremoteng", "mobaxterm", "tabby", "filezilla", "tailscale", "wireguard", "openvpn-connect", "speedtest", "powershell", "windows-terminal", "winmerge", "wiztree", "treesize-free", "everything", "powertoys", "virtualbox", "qemu", "teamviewer", "rustdesk", "anydesk", "osfmount", "sd-card-formatter", "guiformat", "bind9", "gsudo"],
       "activation": "selectable"
     },
     {
@@ -100,7 +100,7 @@
       "description": "The owner's personal additions: VPN, game streaming, media centre, downloads, PlayStation Remote Play and OpenRGB. Peripheral software (Corsair, Logitech, NZXT) and VMware Workstation Pro are optional: install them only for the hardware and needs of the computer. Nothing is signed in or configured.",
       "inherits": [],
       "defaults": ["pia", "parsec", "stremio", "jdownloader", "qbittorrent", "ps-remote-play", "openrgb"],
-      "optional": ["sabnzbd", "vmware-workstation", "corsair-icue", "logitech-ghub", "nzxt-cam"],
+      "optional": ["sabnzbd", "vmware-workstation", "corsair-icue"],
       "activation": "selectable"
     },
     {

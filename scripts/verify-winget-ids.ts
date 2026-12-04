@@ -19,25 +19,55 @@ const REPO = 'microsoft/winget-pkgs';
 const token = process.env.GITHUB_TOKEN || execSync('gh auth token', { encoding: 'utf8' }).trim();
 const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'windows-deployment-builder-verify' };
 
+/**
+ * 2026-12 (post-deployment 5): only a 404 means "not there". Rate limits, server errors and network
+ * failures are retried and then reported as an error, never as "not found" (an earlier version read
+ * any non-200 answer, including a throttled raw.githubusercontent.com request, as a missing package,
+ * which reported existing identifiers as not found).
+ */
+const transient = (status: number) => status === 403 || status === 429 || status >= 500;
+const pause = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+
 async function api(path: string): Promise<{ status: number; body: unknown }> {
-  for (let i = 0; i < 4; i++) {
-    const r = await fetch(`https://api.github.com/${path}`, { headers });
-    if (r.status === 403 || r.status === 429) {
-      await new Promise((ok) => setTimeout(ok, 5000 * (i + 1)));
+  for (let i = 0; i < 5; i++) {
+    let r: Response;
+    try {
+      r = await fetch(`https://api.github.com/${path}`, { headers });
+    } catch {
+      await pause(3000 * (i + 1));
       continue;
     }
+    if (transient(r.status)) {
+      await pause(5000 * (i + 1));
+      continue;
+    }
+    if (r.status !== 200 && r.status !== 404) throw new Error(`GitHub API answered ${r.status} for ${path}`);
     return { status: r.status, body: r.status === 200 ? await r.json() : null };
   }
-  throw new Error(`GitHub API refused ${path} repeatedly (rate limit)`);
+  throw new Error(`GitHub API refused ${path} repeatedly (rate limit or server error)`);
 }
 
+/** A file at a commit: its text, or null when it does not exist (404). Anything else is retried, then throws. */
 async function raw(sha: string, path: string): Promise<string | null> {
   const url = `https://raw.githubusercontent.com/${REPO}/${sha}/${path.split('/').map(encodeURIComponent).join('/')}`;
-  const r = await fetch(url, { headers: { 'User-Agent': headers['User-Agent'] } });
-  return r.status === 200 ? r.text() : null;
+  for (let i = 0; i < 5; i++) {
+    let r: Response;
+    try {
+      r = await fetch(url, { headers: { 'User-Agent': headers['User-Agent'] } });
+    } catch {
+      await pause(3000 * (i + 1));
+      continue;
+    }
+    if (r.status === 200) return r.text();
+    if (r.status === 404) return null;
+    if (!transient(r.status)) throw new Error(`raw.githubusercontent.com answered ${r.status} for ${path}`);
+    await pause(5000 * (i + 1));
+  }
+  throw new Error(`raw.githubusercontent.com refused ${path} repeatedly`);
 }
 
 type Entry = { name: string; type: string };
+/** A folder's entries, or null when the folder does not exist (404). */
 const list = async (path: string, sha: string) => {
   const r = await api(`repos/${REPO}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${sha}`);
   return r.status === 200 ? (r.body as Entry[]) : null;
@@ -92,10 +122,15 @@ async function verify(id: string, sha: string) {
   const numeric = dirs.filter((n) => /^\d/.test(n)).sort(compareVersions).reverse();
   const candidates = [...numeric, ...dirs.filter((n) => !/^\d/.test(n)).sort(compareVersions).reverse()];
   for (const v of candidates.slice(0, 8)) {
-    const inst = await raw(sha, `${path}/${v}/${canonicalId}.installer.yaml`);
-    if (!inst) continue; // a sub-package folder (Microsoft.VisualStudioCode.Insiders), not a version
+    // The installer manifest is taken from the folder listing (its file name can differ in case from
+    // the folder path); a folder without one is a sub-package (Microsoft.VisualStudioCode.Insiders).
     const files = (await list(`${path}/${v}`, sha)) ?? [];
-    const localeFile = files.find((f) => f.name.startsWith(`${canonicalId}.locale.`) && f.name.endsWith('.yaml') && f.name.includes('en-US')) ?? files.find((f) => f.name.startsWith(`${canonicalId}.locale.`));
+    const lower = canonicalId.toLowerCase();
+    const instFile = files.find((f) => f.type === 'file' && f.name.toLowerCase() === `${lower}.installer.yaml`);
+    if (!instFile) continue;
+    const inst = await raw(sha, `${path}/${v}/${instFile.name}`);
+    if (!inst) continue;
+    const localeFile = files.find((f) => f.name.toLowerCase().startsWith(`${lower}.locale.`) && f.name.endsWith('.yaml') && f.name.includes('en-US')) ?? files.find((f) => f.name.toLowerCase().startsWith(`${lower}.locale.`));
     const locale = localeFile ? ((await raw(sha, `${path}/${v}/${localeFile.name}`)) ?? '') : '';
     const urls = scalars(inst, 'InstallerUrl');
     const shas = scalars(inst, 'InstallerSha256');
@@ -139,9 +174,11 @@ for (const id of [...new Set(ids)]) {
   try {
     results.push(await verify(id, head.sha));
   } catch (e) {
-    results.push({ id, found: false, reason: `error: ${(e as Error).message}` });
+    // Not a "not found": the answer could not be read (reported separately, so it is checked again).
+    results.push({ id, found: false, error: true, reason: `error: ${(e as Error).message}` });
   }
-  process.stdout.write(`${results.at(-1)!.found ? 'ok ' : 'NO '} ${id}\n`);
+  const last = results.at(-1)! as { found: boolean; error?: boolean };
+  process.stdout.write(`${last.found ? 'ok ' : last.error ? 'ERR' : 'NO '} ${id}\n`);
 }
 writeFileSync(out, JSON.stringify({ format: 'windows-deployment-builder/winget-verification', version: 1, repository: REPO, commit: head.sha, commitDate: head.commit.committer.date, checkedUtc: new Date().toISOString(), results }, null, 2) + '\n');
 console.log(`${results.filter((r) => r.found).length} of ${results.length} found; commit ${head.sha}`);

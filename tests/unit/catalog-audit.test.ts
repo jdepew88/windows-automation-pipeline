@@ -19,11 +19,15 @@ type Rec = {
 };
 const RECORDS = audit.entries as unknown as Rec[];
 const record = (id: string) => RECORDS.find((r) => r.id === id);
+/** Post-deployment 5 (2026-12-03): a manual entry added after the audit (Agent 3's security research, docs/post-deployment-5/security-products.json). */
+const POST_AUDIT_MANUAL = ['bitdefender-free'];
 /** Schema 14: entries added after the audit carry their own record (catalog-additions.json). */
-const ADDED_IDS = new Set(additions.entries.map((r) => r.id));
+const ADDED_IDS = new Set([...additions.entries.map((r) => r.id), ...POST_AUDIT_MANUAL]);
 const AUDITED = CATALOG.filter((e) => !ADDED_IDS.has(e.id));
 const automated = AUDITED.filter((e) => !isManual(e));
 const lower = (s: string) => s.toLowerCase();
+/** Post-deployment 5 (2026-12-03): entries removed after the audit (docs/post-deployment-5/catalog-audit.md). */
+const REMOVED_PD5 = CATALOG_EXCLUDED.filter((x) => x.removed?.date === '2026-12-03');
 
 describe('catalog audit 2026-11-27: identity', () => {
   it('ids and package identifiers are unique (case-insensitive), and alternate ids never collide with another entry', () => {
@@ -44,9 +48,12 @@ describe('catalog audit 2026-11-27: identity', () => {
       expect(r.reason.length, r.id).toBeGreaterThan(10);
     }
     for (const e of AUDITED) expect(record(e.id), e.id).toBeDefined();
-    expect(audit.counts.after.entries).toBe(AUDITED.length);
-    expect(audit.counts.after.automated).toBe(automated.length);
-    expect(audit.counts.after.excluded).toBe(CATALOG_EXCLUDED.length);
+    // The 2026-12-03 removals (ten automated entries and the manual .NET Framework 3.5) left the catalog since.
+    expect(REMOVED_PD5).toHaveLength(11);
+    for (const x of REMOVED_PD5) expect(record(x.removed!.formerId), x.removed!.formerId).toBeDefined();
+    expect(audit.counts.after.entries).toBe(AUDITED.length + REMOVED_PD5.length);
+    expect(audit.counts.after.automated).toBe(automated.length + REMOVED_PD5.filter((x) => x.packageIdentifier).length);
+    expect(audit.counts.after.excluded + REMOVED_PD5.length).toBe(CATALOG_EXCLUDED.length);
   });
 
   it('every WinGet entry has a verified audit record of its own identifier, read from the pinned winget-pkgs commit', () => {
@@ -121,7 +128,9 @@ describe('catalog audit 2026-11-27: unattended installation and verification', (
     expect(catalogEntryById('sublime-text')!.detectNames).toContain('Sublime Text');
     const gpt = catalogEntryById('chatgpt')!;
     expect(gpt).toMatchObject({ source: 'msstore', packageIdentifier: '9PLM9XGG6VKS', verify: { perUser: true } });
-    expect(gpt.verify!.appx).toBeUndefined(); // the Store listing does not name the package: never guessed
+    // 2026-12-03: the Store manifest (storeedgefd packageManifests/9PLM9XGG6VKS) names the package family
+    // OpenAI.Codex_2p2nqsd0c76g0, so its package name is evidence now (read, never guessed).
+    expect(gpt.verify!.appx).toEqual(['OpenAI.Codex']);
     expect(catalogEntryById('claude-desktop')).toMatchObject({ scope: 'user', verify: { appx: ['Claude'], perUser: true } });
     expect(catalogEntryById('claude-desktop')!.verify!.after).toBeUndefined();
     const node = catalogEntryById('nodejs-lts')!;
@@ -162,8 +171,8 @@ describe('catalog audit 2026-11-27: conversions, removals and profiles', () => {
       expect(x!.reason.length, r.id).toBeGreaterThan(40);
       expect(catalogEntryById(r.id), r.id).toBeUndefined();
     }
-    // The exclusions that existed before the audit carry no removal record.
-    expect(CATALOG_EXCLUDED.filter((x) => x.removed)).toHaveLength(2);
+    // The exclusions that existed before the audit carry no removal record (the 2026-12-03 ones are dated so).
+    expect(CATALOG_EXCLUDED.filter((x) => x.removed?.date === '2026-11-27')).toHaveLength(2);
   });
 
   it('conversions: Battle.net is a manual follow-up (its setup has no unattended mode); AIMP moved to the Store edition', () => {
@@ -186,7 +195,7 @@ describe('catalog audit 2026-11-27: conversions, removals and profiles', () => {
   });
 
   it('revision 2 profiles refer only to catalog entries, automated except the manual follow-ups chosen deliberately', () => {
-    const allowedManual = new Set(['battlenet', 'rustdesk', 'filezilla', 'freefilesync', 'spybot', 'launchbox', 'vmware-workstation', 'dotnet-framework-35']);
+    const allowedManual = new Set(['battlenet', 'rustdesk', 'filezilla', 'freefilesync', 'spybot', 'launchbox', 'vmware-workstation']);
     for (const p of profilesV2.profiles) {
       for (const id of [...p.defaults, ...p.optional]) {
         const e = catalogEntryById(id);
@@ -200,6 +209,6 @@ describe('catalog audit 2026-11-27: conversions, removals and profiles', () => {
     const v1 = profilesV1.profiles.flatMap((p) => [...p.defaults, ...p.optional]);
     const removedIds = new Set(CATALOG_EXCLUDED.flatMap((x) => (x.removed ? [x.removed.formerId] : [])));
     for (const id of v1) expect(!!catalogEntryById(id) || removedIds.has(id), id).toBe(true);
-    expect(v1.filter((id) => removedIds.has(id))).toEqual(['whiteboard']);
+    expect([...new Set(v1.filter((id) => removedIds.has(id)))].sort()).toEqual(['kindle', 'logitech-ghub', 'nzxt-cam', 'termius', 'whiteboard']);
   });
 });

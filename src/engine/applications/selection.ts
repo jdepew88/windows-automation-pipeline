@@ -1,7 +1,7 @@
 import type { AppProfile, ApplicationsSelection, Devices, PackageRef } from '../schema/applications';
-import { installPriority } from './priority';
+import { essentialRank, installTier, tierRank, type InstallTier } from './priority';
 import { builtinProfile, builtinProfiles, deviceProfiles, isBuiltinProfile, revisionOf, type ProfileRevision } from './builtin';
-import { CONFLICT_GROUPS, OVERLAP_GROUPS, catalogEntryForKey, catalogRef, entryForFormerKey, entryKey, exclusionFor, isManual, methodOf, removalForCatalogId, type CatalogEntry, type ConflictGroup, type ExcludedApp, type InstallMethod } from './catalog';
+import { CONFLICT_GROUPS, OVERLAP_GROUPS, catalogEntryForKey, catalogIndex, catalogRef, entryForFormerKey, entryKey, exclusionFor, isManual, methodOf, removalForCatalogId, unavailableUnattended, type CatalogEntry, type ConflictGroup, type ExcludedApp, type InstallMethod } from './catalog';
 import { CATALOG_SOURCE, packageKey, unresolvedReason } from './ids';
 
 /**
@@ -46,6 +46,10 @@ export interface PlannedPackage {
   removedBy?: string;
   /** The package is deliberately not in the curated catalog (added by custom ID). */
   excludedFromCatalog?: ExcludedApp;
+  /** Schema 16: a catalog entry that cannot be installed unattended at the moment (never installed; reported as skipped). */
+  unavailable?: { reason: string; checkedAt: string };
+  /** Schema 16: the installation tier (priority.ts), for the plan and the engine telemetry. */
+  tier: InstallTier;
 }
 
 export interface Notice {
@@ -172,13 +176,18 @@ function plan(key: string, input: PackageRef, origin: string): PlannedPackage {
   // A former catalog entry removed because it cannot be installed and verified unattended: the saved
   // reference stays (for diagnostics and so the technician can remove or replace it), nothing is installed.
   const removal = catalog ? undefined : isCatalogRef ? removalForCatalogId(input.packageIdentifier) : exclusionFor(input)?.removed ? exclusionFor(input) : undefined;
+  // Schema 16: an entry that cannot be installed unattended at the moment (for example a published
+  // installer whose hash no longer matches its manifest). It stays visible and is never installed.
+  const held = unavailableUnattended(catalog);
   const reason =
     unresolvedReason(input) ??
     (removal
-      ? `${removal.name} was removed from the automated catalog on ${removal.removed!.date}: ${removal.reason} It stays in this profile for reference and is not installed; remove it or choose another application.`
-      : isCatalogRef && !catalog
-        ? `"${input.packageIdentifier}" is not an entry of this catalog.`
-        : undefined);
+      ? removalMessage(removal)
+      : held
+        ? `${catalog!.displayName} is not installed unattended at the moment: ${held.reason} (checked ${held.checkedAt}). It stays in the selection for reference and is reported as skipped; install it by hand later. The hash check is never bypassed.`
+        : isCatalogRef && !catalog
+          ? `"${input.packageIdentifier}" is not an entry of this catalog.`
+          : undefined);
   const method: InstallMethod = catalog ? methodOf(catalog) : input.source.toLowerCase() === 'msstore' ? 'msstore' : 'winget';
   // Portable packages are always installed machine-wide (protected folder, shortcut for all users).
   const ref = method === 'portable' ? { ...input, scope: 'machine' as const } : input;
@@ -198,6 +207,32 @@ function plan(key: string, input: PackageRef, origin: string): PlannedPackage {
     reboot: catalog?.reboot ?? 'unknown',
     after: [],
     excludedFromCatalog: catalog ? undefined : (removal ?? exclusionFor(ref)),
+    ...(held ? { unavailable: { reason: held.reason, checkedAt: held.checkedAt } } : {}),
+    tier: installTier(catalog),
+  };
+}
+
+/**
+ * Schema 16 (contracts §6): the notice for an application that is no longer in the WDB catalog. The
+ * saved reference stays (for diagnostics, and so the technician can remove it); nothing replaces it.
+ */
+export function removalMessage(removal: ExcludedApp): string {
+  return `${removal.name} is no longer in the WDB catalog: it was removed from the automated catalog on ${removal.removed!.date}. ${removal.reason} It stays in this profile for reference and is not installed; remove it or choose another application. Nothing replaces it automatically.`;
+}
+
+/**
+ * Schema 16: the applications of a resolved selection that are no longer in the WDB catalog, and one
+ * summary sentence ("No longer in the WDB catalog: A, B.") for an import or a loaded profile. Empty
+ * when there are none. Removed apps are never installed and never substituted.
+ */
+export function catalogRemovals(r: Pick<SelectionResult, 'packages'>): { names: string[]; keys: string[]; message: string } {
+  const all = r.packages.filter((p) => p.excludedFromCatalog?.removed);
+  const byKey = new Map(all.map((p) => [p.key, p.excludedFromCatalog!.name || p.displayName]));
+  const names = [...new Set(byKey.values())].sort((a, b) => a.localeCompare(b));
+  return {
+    names,
+    keys: [...byKey.keys()],
+    message: names.length ? `No longer in the WDB catalog: ${names.join(', ')}. ${names.length === 1 ? 'It is' : 'They are'} kept in the saved selection for reference, never installed, and nothing replaces ${names.length === 1 ? 'it' : 'them'}.` : '',
   };
 }
 
@@ -329,7 +364,11 @@ export function resolveSelection(input: ApplicationsSelection): SelectionResult 
       const r = recommended.get(key);
       if (r) {
         if (!r.origins.includes(id)) r.origins.push(id);
-      } else recommended.set(key, plan(key, ref, id));
+        continue;
+      }
+      // Schema 16: an app no longer in the catalog (named by a frozen profile revision) is never recommended.
+      const rec = plan(key, ref, id);
+      if (!rec.excludedFromCatalog?.removed) recommended.set(key, rec);
     }
   }
 
@@ -347,8 +386,9 @@ export function resolveSelection(input: ApplicationsSelection): SelectionResult 
   }
   for (const p of kept) {
     if (p.catalog?.selectionWarning) notices.push({ key: p.key, kind: 'warning', message: `${p.displayName}: ${p.catalog.selectionWarning}` });
-    if (p.excludedFromCatalog?.removed) notices.push({ key: p.key, kind: 'warning', message: p.reason ?? `${p.displayName} was removed from the automated catalog.` });
+    if (p.excludedFromCatalog?.removed) notices.push({ key: p.key, kind: 'warning', message: p.reason ?? `${p.displayName} is no longer in the WDB catalog.` });
     else if (p.excludedFromCatalog) notices.push({ key: p.key, kind: 'info', message: `${p.displayName} is not in the curated catalog (${p.excludedFromCatalog.reason}). It is installed by its exact identifier because you added it.` });
+    if (p.unavailable && p.reason) notices.push({ key: p.key, kind: 'warning', message: p.reason });
   }
   // Overlapping tools (two remote-support tools, two PDF readers…): allowed when deliberate, but said.
   for (const g of Object.values(OVERLAP_GROUPS) as { label: string; ids: readonly string[] }[]) {
@@ -377,14 +417,22 @@ export function resolveSelection(input: ApplicationsSelection): SelectionResult 
 }
 
 /**
- * Stable topological order over `after`, installable first, by installation priority (priority.ts); packages that need interaction are
- * placed after unattended ones, manual follow-ups and unresolved packages last. Dependency cycles
- * keep their input order.
+ * Stable topological order over `after`, installable first, by installation tier (priority.ts):
+ * runtimes, the Everyday Essentials in their fixed order, productivity, development, media, gaming,
+ * heavy software, security software last. Packages that need interaction are placed after
+ * unattended ones, manual follow-ups and unresolved packages last. A dependency always comes before
+ * what needs it, whatever its tier. Dependency cycles keep their input order.
  */
 function order(items: PlannedPackage[]): PlannedPackage[] {
-  // Schema 15: within each class, the installation priority (essentials first, security software last).
-  const rank = (p: PlannedPackage) => (p.resolution === 'unresolved' ? 30 : p.resolution === 'manual' ? 20 : p.interaction === 'required' ? 10 : 0) + installPriority(p.catalog);
-  const sorted = [...items].sort((a, b) => rank(a) - rank(b));
+  const cls = (p: PlannedPackage) => (p.resolution === 'unresolved' ? 3 : p.resolution === 'manual' ? 2 : p.interaction === 'required' ? 1 : 0);
+  const key = (p: PlannedPackage) => [cls(p), tierRank(p.tier), p.tier === 1 ? essentialRank(p.catalog, p.catalog ? catalogIndex(p.catalog.id) : -1) : 0];
+  const cmp = (a: PlannedPackage, b: PlannedPackage) => {
+    const x = key(a);
+    const y = key(b);
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
+    return 0;
+  };
+  const sorted = [...items].sort(cmp);
   const out: PlannedPackage[] = [];
   const done = new Set<string>();
   const visiting = new Set<string>();

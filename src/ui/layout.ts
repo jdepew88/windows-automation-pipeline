@@ -277,7 +277,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     {
       title: 'Windows optional features',
       description: 'Turned on or off with Windows servicing (nothing is deleted) and verified; a feature this Windows build does not have is reported, not treated as a failure.',
-      paths: ['system.optionalFeatures.virtualMachinePlatform', 'system.optionalFeatures.windowsSubsystemForLinux', 'system.optionalFeatures.remoteDifferentialCompression', 'system.optionalFeatures.smbDirect', 'system.optionalFeatures.workFoldersClient'],
+      paths: ['system.optionalFeatures.virtualMachinePlatform', 'system.optionalFeatures.windowsSubsystemForLinux', 'system.optionalFeatures.remoteDifferentialCompression', 'system.optionalFeatures.smbDirect', 'system.optionalFeatures.workFoldersClient', 'system.optionalFeatures.netFx3'],
     },
   ],
   explorer: [

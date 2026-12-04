@@ -1,21 +1,24 @@
 {
   "schemaVersion": 1,
-  "engineVersion": "1.10.0",
+  "engineVersion": "1.11.0",
   "dataRoot": "C:\\ProgramData\\WindowsDeploymentBuilder",
   "taskPath": "\\WindowsDeploymentBuilder\\",
   "taskName": "Applications",
   "packagesFile": "winget-packages.json",
   "coordination": {
-    "policy": "updatesFirst",
+    "policy": "concurrent",
     "windowsUpdate": {
       "enabled": true,
       "stateFile": "C:\\ProgramData\\WindowsDeploymentBuilder\\Updates\\state.json",
       "resultFile": "C:\\ProgramData\\WindowsDeploymentBuilder\\Updates\\result.json",
       "taskPath": "\\WindowsDeploymentBuilder\\",
-      "taskName": "WindowsUpdate"
+      "taskName": "WindowsUpdate",
+      "readyMarker": "C:\\ProgramData\\WindowsDeploymentBuilder\\state\\windows-update.ready.json"
     }
   },
   "restartPolicy": "whenRequired",
+  "restartOwner": "orchestrator",
+  "restartRequestsDir": "C:\\ProgramData\\WindowsDeploymentBuilder\\state\\restart-requests",
   "registerAppInstaller": true,
   "onlineRepair": false,
   "minimumWinGetVersion": "1.6.0",
@@ -46,45 +49,6 @@
   },
   "packages": [
     {
-      "key": "winget:google.chrome",
-      "packageIdentifier": "Google.Chrome",
-      "source": "winget",
-      "displayName": "Google Chrome",
-      "publisher": "Google LLC",
-      "version": "",
-      "scope": "",
-      "interaction": "silent",
-      "after": [],
-      "method": "winget",
-      "verify": {}
-    },
-    {
-      "key": "winget:7zip.7zip",
-      "packageIdentifier": "7zip.7zip",
-      "source": "winget",
-      "displayName": "7-Zip",
-      "publisher": "Igor Pavlov",
-      "version": "",
-      "scope": "",
-      "interaction": "silent",
-      "after": [],
-      "method": "winget",
-      "verify": {}
-    },
-    {
-      "key": "winget:notepad++.notepad++",
-      "packageIdentifier": "Notepad++.Notepad++",
-      "source": "winget",
-      "displayName": "Notepad++",
-      "publisher": "Notepad++ Team",
-      "version": "",
-      "scope": "",
-      "interaction": "silent",
-      "after": [],
-      "method": "winget",
-      "verify": {}
-    },
-    {
       "key": "winget:microsoft.vcredist.2015+.x64",
       "packageIdentifier": "Microsoft.VCRedist.2015+.x64",
       "source": "winget",
@@ -104,7 +68,9 @@
             "view": "64"
           }
         ]
-      }
+      },
+      "tier": 0,
+      "iconId": "vcredist-x64"
     },
     {
       "key": "winget:microsoft.vcredist.2015+.x86",
@@ -126,7 +92,39 @@
             "view": "32"
           }
         ]
-      }
+      },
+      "tier": 0,
+      "iconId": "vcredist-x86"
+    },
+    {
+      "key": "winget:google.chrome",
+      "packageIdentifier": "Google.Chrome",
+      "source": "winget",
+      "displayName": "Google Chrome",
+      "publisher": "Google LLC",
+      "version": "",
+      "scope": "",
+      "interaction": "silent",
+      "after": [],
+      "method": "winget",
+      "verify": {},
+      "tier": 1,
+      "iconId": "chrome"
+    },
+    {
+      "key": "winget:7zip.7zip",
+      "packageIdentifier": "7zip.7zip",
+      "source": "winget",
+      "displayName": "7-Zip",
+      "publisher": "Igor Pavlov",
+      "version": "",
+      "scope": "",
+      "interaction": "silent",
+      "after": [],
+      "method": "winget",
+      "verify": {},
+      "tier": 1,
+      "iconId": "7zip"
     },
     {
       "key": "winget:sumatrapdf.sumatrapdf",
@@ -146,22 +144,24 @@
           "SumatraPDF (x64 portable)",
           "SumatraPDF (x86 portable)"
         ]
-      }
+      },
+      "tier": 1,
+      "iconId": "sumatrapdf"
     },
     {
-      "key": "msstore:9nksqgp7f2nh",
-      "packageIdentifier": "9NKSQGP7F2NH",
-      "source": "msstore",
-      "displayName": "WhatsApp",
-      "publisher": "WhatsApp Inc.",
+      "key": "winget:notepad++.notepad++",
+      "packageIdentifier": "Notepad++.Notepad++",
+      "source": "winget",
+      "displayName": "Notepad++",
+      "publisher": "Notepad++ Team",
       "version": "",
       "scope": "",
       "interaction": "silent",
       "after": [],
-      "method": "msstore",
-      "verify": {
-        "perUser": true
-      }
+      "method": "winget",
+      "verify": {},
+      "tier": 1,
+      "iconId": "notepadpp"
     },
     {
       "key": "winget:bitwarden.bitwarden",
@@ -178,7 +178,29 @@
         "appx": [
           "8bitSolutionsLLC.bitwardendesktop"
         ]
-      }
+      },
+      "tier": 1,
+      "iconId": "bitwarden"
+    },
+    {
+      "key": "msstore:9nksqgp7f2nh",
+      "packageIdentifier": "9NKSQGP7F2NH",
+      "source": "msstore",
+      "displayName": "WhatsApp",
+      "publisher": "WhatsApp Inc.",
+      "version": "",
+      "scope": "",
+      "interaction": "silent",
+      "after": [],
+      "method": "msstore",
+      "verify": {
+        "appx": [
+          "5319275A.WhatsAppDesktop"
+        ],
+        "perUser": true
+      },
+      "tier": 2,
+      "iconId": "whatsapp"
     },
     {
       "key": "winget:git.git",
@@ -191,7 +213,9 @@
       "interaction": "silent",
       "after": [],
       "method": "winget",
-      "verify": {}
+      "verify": {},
+      "tier": 3,
+      "iconId": "git"
     },
     {
       "key": "winget:microsoft.wsl",
@@ -208,22 +232,9 @@
         "appx": [
           "MicrosoftCorporationII.WindowsSubsystemForLinux"
         ]
-      }
-    },
-    {
-      "key": "winget:docker.dockerdesktop",
-      "packageIdentifier": "Docker.DockerDesktop",
-      "source": "winget",
-      "displayName": "Docker Desktop",
-      "publisher": "Docker Inc.",
-      "version": "",
-      "scope": "",
-      "interaction": "silent",
-      "after": [
-        "winget:microsoft.wsl"
-      ],
-      "method": "winget",
-      "verify": {}
+      },
+      "tier": 3,
+      "iconId": "wsl"
     },
     {
       "key": "winget:videolan.vlc",
@@ -236,7 +247,9 @@
       "interaction": "silent",
       "after": [],
       "method": "winget",
-      "verify": {}
+      "verify": {},
+      "tier": 4,
+      "iconId": "vlc"
     },
     {
       "key": "winget:duongdieuphap.imageglass",
@@ -253,7 +266,26 @@
         "appx": [
           "DuongDieuPhap.ImageGlass"
         ]
-      }
+      },
+      "tier": 4,
+      "iconId": "imageglass"
+    },
+    {
+      "key": "winget:docker.dockerdesktop",
+      "packageIdentifier": "Docker.DockerDesktop",
+      "source": "winget",
+      "displayName": "Docker Desktop",
+      "publisher": "Docker Inc.",
+      "version": "",
+      "scope": "",
+      "interaction": "silent",
+      "after": [
+        "winget:microsoft.wsl"
+      ],
+      "method": "winget",
+      "verify": {},
+      "tier": 6,
+      "iconId": "docker-desktop"
     }
   ],
   "unresolved": [],

@@ -42,7 +42,7 @@ describe('schema 15 factory defaults', () => {
       removeXpsWriter: true,
       removeOneNotePrinter: true,
       printFeatures: { internetPrinting: 'unchanged', lpdService: 'disable', lprPortMonitor: 'disable', faxAndScan: 'disable' },
-      optionalFeatures: { virtualMachinePlatform: 'enable', windowsSubsystemForLinux: 'enable', remoteDifferentialCompression: 'unchanged', smbDirect: 'unchanged', workFoldersClient: 'unchanged' },
+      optionalFeatures: { virtualMachinePlatform: 'enable', windowsSubsystemForLinux: 'enable', remoteDifferentialCompression: 'unchanged', smbDirect: 'unchanged', workFoldersClient: 'unchanged', netFx3: 'unchanged' },
       systemDriveLabel: 'Windows SSD',
     });
     expect(p.office.excludeOneNote).toBe(true);
@@ -163,7 +163,8 @@ describe('installation priority and security software last', () => {
     });
     const keys = applicationsConfig(p).packages.map((x) => x.packageIdentifier);
     const at = (id: string) => keys.indexOf(id);
-    expect(at('Google.Chrome')).toBe(0);
+    // Schema 16: runtimes (tier 0, the Visual C++ runtimes of Core Essentials) come first, then Chrome.
+    expect(keys.slice(0, at('Google.Chrome')).every((id) => id.startsWith('Microsoft.VCRedist'))).toBe(true);
     expect(at('Google.Chrome')).toBeLessThan(at('TheDocumentFoundation.LibreOffice'));
     expect(at('TheDocumentFoundation.LibreOffice')).toBeLessThan(at('Microsoft.VisualStudioCode'));
     expect(at('Microsoft.VisualStudioCode')).toBeLessThan(at('Valve.Steam'));
