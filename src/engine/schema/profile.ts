@@ -11,7 +11,7 @@ import { HealthSchema } from './health';
  *
  * Bump {@link SCHEMA_VERSION} and add a migration in `migrations.ts` for any breaking change.
  */
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 
 export const ScriptTypeSchema = z.enum(['ps1', 'cmd', 'reg', 'vbs']);
 export type ScriptType = z.infer<typeof ScriptTypeSchema>;
@@ -417,6 +417,39 @@ export const ProfileSchema = z
          * later). A per-user preference (AllAppsViewMode), written only on builds that have that Start menu.
          */
         allAppsView: z.enum(['windowsDefault', 'list', 'grid', 'category']),
+      })
+      .strict(),
+
+    /**
+     * Schema 17: Start Menu Organizer 1.0. At the end of the deployment (before the third-party security
+     * software) the organizer removes unnecessary Start menu shortcuts (uninstallers, manuals, publisher
+     * links, duplicates), flattens redundant folders and optionally organizes applications into
+     * category or publisher folders. Shortcuts only: installed applications and their files are never
+     * removed; everything is backed up first and can be restored.
+     */
+    startMenuOrganizer: z
+      .object({
+        enabled: bool,
+        mode: z.enum(['cleanOnly', 'flatten', 'categorize']),
+        grouping: z.enum(['category', 'publisher']),
+        removeUninstallers: bool,
+        removeDocumentation: bool,
+        removeWebsiteLinks: bool,
+        removePromotional: bool,
+        removeLicenseReadme: bool,
+        removeReleaseNotes: bool,
+        removeDuplicates: bool,
+        flattenSingleAppFolders: bool,
+        flattenPublisherFolders: bool,
+        removeEmptyFolders: bool,
+        simplifyNames: bool,
+        removePublisherPrefixes: bool,
+        preserveCollections: bool,
+        aggressiveCleanup: bool,
+        /** Optional sorting prefix for category folders, e.g. "! " (never "*", which Windows does not allow). */
+        sortPrefix: z.string().max(3),
+        /** Folder names per category key (empty = the default name). */
+        categoryNames: z.record(z.string(), z.string().max(40)),
       })
       .strict(),
 

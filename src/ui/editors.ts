@@ -9,6 +9,7 @@ import { clear, h, uid } from './dom';
 import { icon } from './icons';
 import { choicesOf, customShell, type CustomRenderer } from './form';
 import { additionalSoftwareEditor, applicationsEditor } from './applications';
+import { START_MENU_CATEGORY_DEFAULTS, START_MENU_CATEGORY_KEYS } from '../engine/start-menu';
 
 const newId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`).slice(0, 36);
 
@@ -29,6 +30,30 @@ function booleanMap(get: (p: Profile) => Record<string, boolean>): CustomRendere
     return { el, sync: (p) => rows.forEach((r) => (r.input.checked = Boolean(get(p)[r.key]))) };
   };
 }
+
+/** Schema 17: the Start Menu Organizer's category folder names (empty = the default name). */
+const categoryNames: CustomRenderer = (def, store) => {
+  const rows = START_MENU_CATEGORY_KEYS.map((k) => {
+    const id = uid('smc');
+    const input = h('input', {
+      type: 'text',
+      id,
+      name: `${def.path}.${k}`,
+      maxlength: 40,
+      placeholder: START_MENU_CATEGORY_DEFAULTS[k],
+      autocomplete: 'off',
+      onchange: () =>
+        store.update((p) => {
+          const v = input.value.trim();
+          if (v && v !== START_MENU_CATEGORY_DEFAULTS[k]) p.startMenuOrganizer.categoryNames[k] = v;
+          else delete p.startMenuOrganizer.categoryNames[k];
+        }),
+    });
+    return { key: k, input, row: h('div', { class: 'f-field' }, h('label', { for: id, class: 'f-label' }, START_MENU_CATEGORY_DEFAULTS[k]), input) };
+  });
+  const el = customShell(def, h('div', { class: 'grid-checks', 'data-testid': 'smo-category-names' }, rows.map((r) => r.row)));
+  return { el, sync: (p) => rows.forEach((r) => { if (document.activeElement !== r.input) r.input.value = p.startMenuOrganizer.categoryNames[r.key] ?? ''; }) };
+};
 
 const architectures: CustomRenderer = (def, store) => {
   const rows = choicesOf(def).map((c) => {
@@ -238,6 +263,7 @@ export const CUSTOM_RENDERERS: Record<string, CustomRenderer> = {
   'setup.processorArchitectures': architectures,
   'desktop.icons': booleanMap((p) => p.desktop.icons),
   'start.folders': booleanMap((p) => p.start.folders),
+  'startMenuOrganizer.categoryNames': categoryNames,
   bloatware,
   'scripts.firstLogon': scriptList('firstLogon'),
   'scripts.system': scriptList('system'),
