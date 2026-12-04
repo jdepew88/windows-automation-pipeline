@@ -176,7 +176,9 @@ describe('orchestrator 1.3.0: restart coordination, final state, task visibility
     const order = ['Enter-WddInstallLock', 'Set-WddRestartMarker', 'Save-WddState', 'Invoke-WddRestart', 'Wait-WddRestart', 'Exit-WddInstallLock'].map((s) => body.indexOf(s));
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(body).toMatch(/if \(\[int\] \$rc\['restarts'\] -ge \$max\)/);
+    // Schema 16: the monitor's own restarts and the engines' requested restarts have separate bounds.
+    expect(body).toMatch(/\[int\] \$rc\['ownRestarts'\] -ge \$max/);
+    expect(body).toMatch(/\[int\] \$rc\['requestRestarts'\] -ge \$reqMax/);
     // Invoke-WddRestart is called from the coordinator only.
     expect(orchestratorSource.split('Invoke-WddRestart ').length).toBe(body.split('Invoke-WddRestart ').length);
   });

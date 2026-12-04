@@ -193,7 +193,7 @@ describe('deployment package integration', () => {
     expect(manifest.drivers).toMatchObject({ implemented: true, enabled: true, policy: { windowsUpdateDrivers: 'include' } });
     expect(manifest.files.some((f) => f.path === 'scripts/drivers/DriverEngine.ps1' && f.embedded === 'Drivers\\DriverEngine.ps1')).toBe(true);
     expect(applicationsConfig(p).coordination.drivers).toMatchObject({ enabled: true, taskName: 'Drivers' });
-    expect(orchestrationContract(p).stages.find((s) => s.id === 'applications')!.waitsFor).toEqual(['windowsUpdate', 'drivers']);
+    expect(orchestrationContract(p).stages.find((s) => s.id === 'applications')!.waitsFor).toEqual(['windowsUpdate:ready', 'drivers']); // schema 16 concurrent: the ready marker
     expect(driverAssets(p).map((a) => a.name)).toEqual(['DriverEngine.ps1', 'Install-DriverEngine.ps1', 'drivers-config.json', 'drivers-result.schema.json', 'README-Drivers.txt']);
   });
 
@@ -357,6 +357,7 @@ describe('Quick Deployment', () => {
     expect(s.drivers.detail).toMatch(/^Detected on the installed computer, not by this website\./);
     const off = ownerDefaults();
     off.drivers.enabled = false;
+    off.windowsUpdate.drivers = 'exclude';
     expect(reviewSummary(off).drivers.summary).toMatch(/^WDB driver engine off: Windows installs drivers itself .*health report lists any device still missing a driver/);
   });
 });

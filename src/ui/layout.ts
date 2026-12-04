@@ -139,7 +139,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     {
       title: 'Automation',
       description: 'A scheduled task installs updates after the first sign-in, restarts when needed and resumes until nothing applicable remains.',
-      paths: ['windowsUpdate.enabled'],
+      paths: ['windowsUpdate.enabled', 'windowsUpdate.lifecycle', 'windowsUpdate.recheckIntervalHours'],
     },
     {
       title: 'What to install',
