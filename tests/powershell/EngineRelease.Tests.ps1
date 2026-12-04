@@ -78,7 +78,7 @@ Test-Scenario 'the package as generated verifies with Windows'' ssh-keygen, offl
     $v = Test-WddEngineRelease $pkg
     Assert-Equal "$($v.Ok) $($v.Status) $($v.Reason)" 'True Verified ' "verified: $($v.Message)"
     Assert-Equal $v.KeyFingerprint $published 'the published release key'
-    Assert-True ($v.Message -match '^Application engine 1\.10\.0 verified: release app-engine-1\.10\.0, 3 file\(s\)') $v.Message
+    Assert-True ($v.Message -match '^Application engine 1\.11\.0 verified: release app-engine-1\.11\.0, 3 file\(s\)') $v.Message
 }
 
 Test-Scenario 'copies extracted from the answer file (CRLF line ends, as Windows Setup writes them) verify' {
@@ -217,7 +217,7 @@ Test-Scenario 'an unsafe or invalid pin is refused; a package from before signed
     Set-Pin $d { param($x) $x.PSObject.Properties.Remove('engineRelease'); $x.generator.applicationEngine = '1.8.0' }
     Remove-Item -LiteralPath (Join-Path $d 'release') -Recurse
     $e = Join-Path $d 'scripts\applications\ApplicationEngine.ps1'
-    [IO.File]::WriteAllText($e, ([IO.File]::ReadAllText($e) -replace "(?m)^\`$script:EngineVersion = '1\.10\.0'", "`$script:EngineVersion = '1.8.0'"))
+    [IO.File]::WriteAllText($e, ([IO.File]::ReadAllText($e) -replace "(?m)^\`$script:EngineVersion = '1\.11\.0'", "`$script:EngineVersion = '1.8.0'"))
     $v = Test-WddEngineRelease $d
     Assert-Equal "$($v.Ok) $($v.Status)" 'True NotPinned' $v.Message
 }
