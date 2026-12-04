@@ -2943,13 +2943,15 @@ function Test-WdaConcurrent { param([hashtable] $Config) $c = $Config['coordinat
 
 <#
     Engine 1.11.0: the Windows Update ready marker (contracts 2.2), or '' when it is absent. Its
-    path comes from the configuration (coordination.windowsUpdate.readyMarker), else
-    <dataRoot>\state\windows-update.ready.json. Returns its reason (or 'present') when it exists.
+    path is always <dataRoot>\state\windows-update.ready.json of the deployment
+    (Get-WdaDeploymentStateDir; the configured readyMarker is informational). Returns its reason (or
+    'present') when it exists.
 #>
 function Get-WdaReadyMarker {
     param([hashtable] $Config)
-    $wu = $Config.coordination['windowsUpdate']
-    $path = $(if ($wu -is [System.Collections.IDictionary] -and [string] $wu['readyMarker'] -cmatch $script:LocalFolder) { [string] $wu['readyMarker'] } else { Join-Path (Join-Path $Config.dataRoot 'state') 'windows-update.ready.json' })
+    # Always below the deployment's own data folder (never an absolute path from the configuration),
+    # so a run with a relocated data folder (a test, a recovery copy) never reads another computer state.
+    $path = Join-Path (Get-WdaDeploymentStateDir $Config) 'windows-update.ready.json'
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return '' }
     $m = $null
     try { $m = Read-WdaJson $path } catch { }
@@ -3631,10 +3633,24 @@ function Enter-WdaInstallLockFair {
 <# Engine 1.11.0: true when the orchestrator owns restarts (restartOwner = orchestrator); the engine then only requests them. #>
 function Test-WdaOrchestratorRestarts { param([hashtable] $Config) ([string] $Config['restartOwner'] -eq 'orchestrator') }
 
-<# Engine 1.11.0: this engine's restart request file (contracts 4): <restartRequestsDir>\<owner>.json. #>
+<#
+    Engine 1.11.0: the deployment's main state folder (<dataRoot>\state): for the security run, whose
+    data folder is <dataRoot>\Security, the state folder of its parent. The ready marker and the
+    orchestrator's restart refusal live there.
+#>
+function Get-WdaDeploymentStateDir {
+    param([hashtable] $Config)
+    $root = [string] $Config.dataRoot
+    if ((Split-Path -Leaf $root) -eq 'Security' -and [string] $Config.taskName -eq 'SecuritySoftware') { $root = Split-Path -Parent $root }
+    Join-Path $root 'state'
+}
+
+<# Engine 1.11.0: this engine's restart request file (contracts 4): <dataRoot>\state\restart-requests\<owner>.json. #>
 function Get-WdaRestartRequestPath {
     param([hashtable] $Config)
-    $dir = $(if ([string] $Config['restartRequestsDir'] -cmatch $script:LocalFolder) { [string] $Config['restartRequestsDir'] } else { Join-Path (Join-Path $Config.dataRoot 'state') 'restart-requests' })
+    # <dataRoot>\state\restart-requests of this run (the security run: Security\state\restart-requests;
+    # the orchestrator reads both). Derived from the data folder, never from an absolute configured path.
+    $dir = Join-Path (Join-Path $Config.dataRoot 'state') 'restart-requests'
     $owner = ([string] $Config.taskName).Substring(0, 1).ToLowerInvariant() + ([string] $Config.taskName).Substring(1)
     @{ Dir = $dir; File = (Join-Path $dir "$owner.json"); Owner = $owner }
 }
@@ -3679,13 +3695,11 @@ function Test-WdaRestartRequested {
 <#
     Engine 1.11.0: the orchestrator's refusal of further restarts in this boot (restart limit reached):
     <dataRoot>\state\restart-declined.json { declinedUtc, bootTimeUtc, reason }, written in the main
-    deployment's state folder (the parent of the restart-requests folder), so the security run reads
-    the same file. Returns the reason ('' when there is no refusal for the current boot).
+    deployment's state folder (Get-WdaDeploymentStateDir), so the security run reads the same file. Returns the reason ('' when there is no refusal for the current boot).
 #>
 function Get-WdaRestartDeclined {
     param([hashtable] $Config)
-    $dir = Split-Path -Parent (Get-WdaRestartRequestPath $Config).Dir
-    $file = Join-Path $dir 'restart-declined.json'
+    $file = Join-Path (Get-WdaDeploymentStateDir $Config) 'restart-declined.json'
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return '' }
     $m = $null
     try { $m = Read-WdaJson $file } catch { }
