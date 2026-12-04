@@ -39,6 +39,18 @@
     Schema 13: when the manifest has a display block, display scaling is set after the drivers and
     the last restart (DisplayScaling.ps1), before the report; the report's "display" section says
     what was measured and set, and anything a person should check is a remaining task.
+
+    Post-deployment 5 (contract section 5; functions called by the orchestrator):
+      - Get-WddDeviceReadiness: read-only device readiness (missing drivers, hardware failures,
+        signature failures, disabled, other; generic drivers; restart pending; hardware IDs and the
+        official source of a driver) and graphics readiness (adapter, provider, version, Microsoft
+        Basic Display Adapter, monitors, current and recommended mode, where the driver came from).
+      - Write-WddPrimaryReport: reports\deployment-report-primary.txt/.json before the security
+        software, never overwritten, copied to Public Documents\WDB Reports\<package id>.
+      - Invoke-WddSecurityVerification: reports\security-result.json, verified with Windows Security
+        Center; the final report never calls the deployment complete while that stage has no outcome.
+      - Invoke-WddPreSecurityHooks: no-op placeholders for the future Start Menu Organizer and
+        startup cleanup stages.
 #>
 [CmdletBinding()]
 param(
@@ -115,10 +127,24 @@ function Get-WddAppPerformance {
 function Get-WddAntivirusProducts {
     $list = @()
     foreach ($a in @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop)) {
-        $state = [int] $a.productState
-        $list += , [ordered]@{ name = [string] $a.displayName; enabled = ((($state -shr 12) -band 0xF) -in 1, 3); upToDate = ((($state -shr 4) -band 0xF) -eq 0); productState = $state }
+        $d = ConvertFrom-WddProductState ([int] $a.productState)
+        $list += , [ordered]@{ name = [string] $a.displayName; enabled = $d.enabled; upToDate = $d.upToDate; productState = $d.productState; scanner = $d.scanner }
     }
     return , $list
+}
+
+<#
+    Post-deployment 5: the SecurityCenter2 productState value in words. Microsoft does not document
+    this WMI value; the decode is the widely used one (bits 12-15: scanner 0 off, 1 on, 2 snoozed,
+    3 expired; bits 4-7: definitions 0 up to date). Only "on" counts as protection; an expired or
+    snoozed product is NOT protecting (the earlier decode counted "expired" as on). Windows Security
+    itself stays the authority; the report says so.
+#>
+function ConvertFrom-WddProductState {
+    param([int] $State)
+    $scan = ($State -shr 12) -band 0xF
+    $names = @{ 0 = 'off'; 1 = 'on'; 2 = 'snoozed'; 3 = 'expired' }
+    [ordered]@{ productState = $State; hex = ('0x{0:X6}' -f $State); scanner = $(if ($names.ContainsKey($scan)) { $names[$scan] } else { "unknown ($scan)" }); enabled = ($scan -eq 1); upToDate = ((($State -shr 4) -band 0xF) -eq 0) }
 }
 
 <# Schema 15: where the report copies go (Public Documents\WDB Reports; an adapter so the tests never write there). #>
@@ -144,6 +170,9 @@ function Export-WddReportFiles {
         'main-deployment.json' = (Join-Path $Paths.Root 'reports\main-deployment.json')
         'start-menu-inventory.json' = (Join-Path $Paths.Root 'reports\start-menu-inventory.json'); 'start-menu-inventory.txt' = (Join-Path $Paths.Root 'reports\start-menu-inventory.txt')
         'startup-inventory.json' = (Join-Path $Paths.Root 'reports\startup-inventory.json'); 'startup-inventory.txt' = (Join-Path $Paths.Root 'reports\startup-inventory.txt')
+        # Post-deployment 5: the primary report (unchanged copy), the security result and the display result.
+        'deployment-report-primary.txt' = (Join-Path $Paths.Root 'reports\deployment-report-primary.txt'); 'deployment-report-primary.json' = (Join-Path $Paths.Root 'reports\deployment-report-primary.json')
+        'security-result.json' = (Join-Path $Paths.Root 'reports\security-result.json'); 'display-scaling.json' = (Join-Path $Paths.Root 'reports\display-scaling.json')
         'health-report.json' = $HealthJson
     }
     $copied = @()
@@ -183,67 +212,131 @@ $script:WddProblemCodes = @{
     45 = 'not connected'; 47 = 'prepared for safe removal'; 48 = 'driver blocked'; 52 = 'driver signature could not be verified'
 }
 
-<# Present Plug and Play devices (read-only): name, class, problem code and up to five hardware IDs. #>
+<#
+    Present Plug and Play devices (read-only): name, class, problem code, up to five hardware IDs, the
+    driver service and manufacturer, and the instance id. The instance id is reported only for ROOT\
+    software devices (legacy drivers have no hardware ID); a hardware instance id can contain a serial
+    number and never leaves this function's callers.
+#>
 function Get-WddPnpDevices {
     @(Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction Stop | Where-Object { $_.Present -ne $false } | ForEach-Object {
         @{ name = [string] $_.Name; class = [string] $_.PNPClass; problemCode = $(if ($null -ne $_.ConfigManagerErrorCode) { [int] $_.ConfigManagerErrorCode } else { 0 })
-           hardwareIds = @(@($_.HardwareID) | Where-Object { $_ } | Select-Object -First 5) }
+           hardwareIds = @(@($_.HardwareID) | Where-Object { $_ } | Select-Object -First 5); service = [string] $_.Service; manufacturer = [string] $_.Manufacturer; deviceId = [string] $_.PNPDeviceID }
     })
 }
 
 <#
-    Devices that still need attention at the end of the deployment. Disabled (22) and disconnected
-    (45) devices are not counted. Kinds: NoDriver, UnknownDevice, RestartRequired,
-    HardwareOrConnection (USB descriptor/reset failures: usually a cable, hub, port or device fault,
-    not a missing driver), Problem (any other problem code). Instance IDs are not reported (they can
-    contain serial numbers).
+    Post-deployment 5: graphics adapters (read-only, Win32_VideoController and the signed-driver record
+    of the display class): name, PnP id, driver version, the INF provider and the current mode. The
+    tests simulate it; under WDB_NO_SYSTEM_CHANGES it refuses to read the computer.
 #>
-function Get-WddDeviceReport {
-    $devices = $null
-    # Each device is one pipeline object (a hashtable); an empty list is an empty array.
-    try { $devices = @(Get-WddPnpDevices | Where-Object { $_ -is [System.Collections.IDictionary] }) } catch { return [ordered]@{ checked = $false; checkedUtc = (Get-WddNow).ToString('o'); error = "The device list could not be read: $($_.Exception.Message)"; devices = 0; unresolved = @() } }
-    $out = @()
-    foreach ($d in $devices) {
-        $code = [int] $d['problemCode']
-        $name = [string] $d['name']
-        $class = [string] $d['class']
-        $ids = @(@($d['hardwareIds']) | Where-Object { $_ })
-        $unknown = (-not $class -or $class -eq 'Unknown' -or $name -match '(?i)^unknown device$' -or -not $name)
-        if ($code -in 22, 45) { continue }
-        # Orchestrator 1.3.0: a display adapter running on Windows' generic driver works, but without acceleration.
-        $basicDisplay = $code -eq 0 -and $name -match '(?i)^Microsoft Basic Display Adapter$'
-        if ($code -eq 0 -and -not $unknown -and -not $basicDisplay) { continue }
-        $descriptor = (@($ids | Where-Object { $_ -match '(?i)(DEVICE_DESCRIPTOR_FAILURE|CONFIG_DESCRIPTOR_FAILURE|RESET_FAILURE|SET_ADDRESS_FAILURE)' }).Count -gt 0) -or $name -match '(?i)(Descriptor Request Failed|Port Reset Failed|Set Address Failed)'
-        $problem = $(if ($code -and $script:WddProblemCodes.ContainsKey($code)) { $script:WddProblemCodes[$code] } elseif ($code) { "problem code $code" } else { 'no matching driver' })
-        if ($descriptor) { $kind = 'HardwareOrConnection'; $note = 'The USB device did not answer Windows correctly (descriptor or reset failure). This usually means a hardware, cable, hub or port problem, not a missing driver: reconnect it, try another port, or check the device.' }
-        elseif ($code -eq 28) { $kind = 'NoDriver'; $note = 'No driver is installed. Find the driver by the hardware ID (Windows Update optional updates, or the manufacturer''s support page).' }
-        elseif ($unknown) { $kind = 'UnknownDevice'; $note = 'Windows does not recognise this device. Identify it by its hardware ID.' }
-        elseif ($code -eq 14) { $kind = 'RestartRequired'; $note = 'Restart the computer to finish installing its driver.' }
-        elseif ($basicDisplay) { $kind = 'GenericDriver'; $note = 'The graphics adapter runs on Windows'' generic display driver (no acceleration). Windows Update did not provide its driver.' }
-        else { $kind = 'Problem'; $note = "Device Manager reports code ${code}: $problem. This is not necessarily a missing driver; check the device in Device Manager." }
-        $hint = Get-WddDriverHint $name $class $ids $kind
-        $out += , ([ordered]@{ name = $(if ($name) { $name } else { 'Unknown device' }); class = $class; problemCode = $code; problem = $problem; kind = $kind; hardwareIds = $ids; note = $note; vendor = $hint.vendor; driverSource = $hint.source })
+function Get-WddGraphicsAdapters {
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Reading the graphics adapters refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    $signed = @{}
+    foreach ($s in @(Get-CimInstance -ClassName Win32_PnPSignedDriver -Filter "DeviceClass='DISPLAY'" -ErrorAction SilentlyContinue)) { if ($s.DeviceID) { $signed[([string] $s.DeviceID).ToUpperInvariant()] = $s } }
+    $list = @()
+    foreach ($v in @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop)) {
+        $pnp = [string] $v.PNPDeviceID
+        $sd = $(if ($pnp -and $signed.ContainsKey($pnp.ToUpperInvariant())) { $signed[$pnp.ToUpperInvariant()] } else { $null })
+        $list += , @{ name = ([string] $v.Name).Trim(); pnpId = $pnp; driverVersion = [string] $v.DriverVersion
+                      provider = $(if ($sd -and $sd.DriverProviderName) { [string] $sd.DriverProviderName } else { [string] $v.AdapterCompatibility })
+                      currentWidth = [int] $v.CurrentHorizontalResolution; currentHeight = [int] $v.CurrentVerticalResolution }
     }
-    return [ordered]@{ checked = $true; checkedUtc = (Get-WddNow).ToString('o'); devices = @($devices).Count; unresolved = $out }
+    return , $list
 }
 
+<# Post-deployment 5: active monitors (read-only, WMI root\wmi): name and the EDID preferred mode (0 x 0 when not reported). Refused under WDB_NO_SYSTEM_CHANGES. #>
+function Get-WddMonitors {
+    if ($env:WDB_NO_SYSTEM_CHANGES) { throw 'Reading the monitors refused: WDB_NO_SYSTEM_CHANGES is set (test run).' }
+    $basic = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction Stop)
+    $modes = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorListedSupportedSourceModes -ErrorAction SilentlyContinue)
+    $list = @()
+    foreach ($b in $basic) {
+        if (-not $b.Active) { continue }
+        $m = @($modes | Where-Object { [string] $_.InstanceName -eq [string] $b.InstanceName } | Select-Object -First 1)
+        $w = 0; $h = 0
+        if ($m.Count -and $m[0].MonitorSourceModes) {
+            $all = @($m[0].MonitorSourceModes); $i = [int] $m[0].PreferredMonitorSourceModeIndex
+            if ($i -ge 0 -and $i -lt $all.Count) { $w = [int] $all[$i].HorizontalActivePixels; $h = [int] $all[$i].VerticalActivePixels }
+        }
+        $list += , @{ id = [string] $b.InstanceName; name = ''; width = $w; height = $h }
+    }
+    return , $list
+}
+
+# Post-deployment 5: device classification (contract section 5). Kinds of a problem: missingDriver,
+# hardwareFailure, signature, disabled, other. A problem code alone rarely proves a missing driver.
+$script:WddUsbEnumerationPattern = '(?i)(DEVICE_DESCRIPTOR_FAILURE|CONFIG_DESCRIPTOR_FAILURE|RESET_FAILURE|SET_ADDRESS_FAILURE)'
+$script:WddHardwareCodes = @(12, 24, 29, 41, 43)
+$script:WddDriverFaultCodes = @(1, 3, 10, 18, 19, 31, 32, 37, 39, 40, 48)
+$script:WddGenericDisplayPattern = '(?i)^(Microsoft Basic Display Adapter|Standard VGA Graphics Adapter)$'
+$script:WddUsbEnumerationNote = 'The USB device did not answer Windows correctly (descriptor or reset failure). This usually means a hardware, cable, hub or port problem, not a missing driver: reconnect it, try another port (preferably one directly on the computer), another cable, or check the device. No driver is recommended for this error.'
+$script:WddSignatureNote = 'Windows could not verify the digital signature of this driver (code 52), so it was not loaded. This is not a missing driver. Update the software or device that installed it to a version with a correctly signed driver (from its publisher), or uninstall that software. Do not turn off driver signature enforcement, Secure Boot or memory integrity.'
+
 <#
-    Orchestrator 1.3.0: where a missing chipset or graphics driver officially comes from, by the PCI
-    vendor ID in the hardware ID. Guidance for the technician only: nothing is downloaded, and no
-    third-party driver site is ever suggested. A USB descriptor failure gets no driver hint.
+    One device in words: state ok | problem | pendingRestart | generic | notConnected; kind (for a
+    problem); detail (unknownDevice, usbEnumeration, driverProblem, basicDisplay, genericAudio ...).
 #>
-$script:WddPciVendors = @{ '8086' = 'Intel'; '1022' = 'AMD'; '1002' = 'AMD'; '10DE' = 'NVIDIA'; '10EC' = 'Realtek'; '14E4' = 'Broadcom'; '1B21' = 'ASMedia'; '168C' = 'Qualcomm Atheros'; '1969' = 'Qualcomm Atheros' }
-function Get-WddDriverHint {
-    param([string] $Name, [string] $Class, [object[]] $Ids, [string] $Kind)
-    $o = [ordered]@{ vendor = ''; source = '' }
-    if ($Kind -eq 'HardwareOrConnection') { return $o }
-    foreach ($id in @($Ids)) { if ([string] $id -match '(?i)VEN_([0-9A-F]{4})') { $v = $Matches[1].ToUpperInvariant(); if ($script:WddPciVendors.ContainsKey($v)) { $o.vendor = $script:WddPciVendors[$v] } else { $o.vendor = "PCI vendor $v" }; break } }
-    $chipset = $Name -match '(?i)(SM ?Bus Controller|PCI Memory Controller|PCI Simple Communications Controller|PCI Data Acquisition|Base System Device|PCI Encryption|Signal Processing Controller)'
-    $graphics = $Class -eq 'Display' -or $Name -match '(?i)(Video Controller|Basic Display Adapter|3D Video Controller)'
+function Get-WddDeviceVerdict {
+    param($Device)
+    $code = [int] $Device['problemCode']; $name = [string] $Device['name']; $class = [string] $Device['class']
+    $ids = @(@($Device['hardwareIds']) | Where-Object { $_ })
+    $unknown = ($class -eq 'Unknown' -or -not $name -or $name -match '(?i)^unknown device$')
+    $usb = (@($ids | Where-Object { [string] $_ -match $script:WddUsbEnumerationPattern }).Count -gt 0) -or $name -match '(?i)(Descriptor Request Failed|Port Reset Failed|Set Address Failed)'
+    $v = { param([string] $State, [string] $Kind, [string] $Detail) [ordered]@{ state = $State; kind = $Kind; detail = $Detail } }
+    if ($code -in 45, 47) { return & $v 'notConnected' '' '' }
+    if ($code -eq 22) { return & $v 'problem' 'disabled' 'disabledByUser' }
+    if ($usb -and ($code -ne 0 -or $unknown)) { return & $v 'problem' 'hardwareFailure' 'usbEnumeration' }
+    if ($code -eq 14) { return & $v 'pendingRestart' '' 'restartRequired' }
+    if ($code -eq 52) { return & $v 'problem' 'signature' 'signatureNotVerified' }
+    if ($code -eq 28) { return & $v 'problem' 'missingDriver' $(if ($unknown) { 'unknownDevice' } else { 'noDriver' }) }
+    if ($unknown -and $code -in 0, 1, 18, 39) { return & $v 'problem' 'missingDriver' 'unknownDevice' }
+    if ($code -in $script:WddHardwareCodes) { return & $v 'problem' 'hardwareFailure' $(if ($code -in 12, 29) { 'firmwareOrResources' } else { 'deviceReportedProblem' }) }
+    if ($code -in $script:WddDriverFaultCodes) { return & $v 'problem' 'other' 'driverProblem' }
+    if ($code -ne 0) { return & $v 'problem' 'other' "code$code" }
+    if (($class -eq 'Display' -or -not $class) -and ($name -match $script:WddGenericDisplayPattern -or [string] $Device['service'] -ieq 'BasicDisplay')) { return & $v 'generic' '' 'basicDisplay' }
+    if ($class -eq 'MEDIA' -and $name -match '(?i)^High Definition Audio Device$') { return & $v 'generic' '' 'genericAudio' }
+    return & $v 'ok' '' ''
+}
+
+<# The hardware IDs to report; a ROOT\ software device without one is reported by its instance id (no serial numbers in those). #>
+function Get-WddReportableIds {
+    param($Device)
+    $ids = @(@($Device['hardwareIds']) | Where-Object { $_ } | ForEach-Object { [string] $_ })
+    if (-not $ids.Count -and [string] $Device['deviceId'] -match '(?i)^ROOT\\') { $ids = @([string] $Device['deviceId']) }
+    return , $ids
+}
+
+<# What to do about one device, from evidence only (verdict, hardware ID, PCI class name); never a driver guessed from a display name. #>
+function Get-WddDeviceGuidance {
+    param($Device, $Verdict)
+    $name = [string] $Device['name']; $class = [string] $Device['class']; $code = [int] $Device['problemCode']
+    $ids = Get-WddReportableIds $Device; $ids = @($ids)
+    $words = $(if ($code -and $script:WddProblemCodes.ContainsKey($code)) { $script:WddProblemCodes[$code] } elseif ($code) { "problem code $code" } else { '' })
+    $o = [ordered]@{ vendor = ''; source = ''; note = '' }
+    switch ($Verdict.kind) {
+        'hardwareFailure' {
+            if ($Verdict.detail -eq 'usbEnumeration') { $o.note = $script:WddUsbEnumerationNote }
+            elseif ($Verdict.detail -eq 'firmwareOrResources') { $o.note = "Device Manager reports code ${code}: $words. Check the device's setting in the UEFI/BIOS setup; Windows Deployment Builder never changes firmware settings. No driver is recommended for it." }
+            else { $o.note = "The device reported a hardware problem (code ${code}: $words). This is a malfunction, not a missing driver: check the device, its seating, cables and power. No driver is recommended for it." }
+            return $o
+        }
+        'signature' {
+            $o.note = $script:WddSignatureNote
+            if ($name -match '(?i)^SAS(KUTIL|DIFSV|ENUM|WINLO)' -or (@($ids) -join ' ') -match '(?i)LEGACY_SAS(KUTIL|DIFSV|ENUM|WINLO)') { $o.source = 'Installed by SUPERAntiSpyware (SASKUTIL and SASDIFSV are its kernel drivers): update it from superantispyware.com, or uninstall it if it is not needed.' }
+            else { $o.source = 'Update or uninstall the software or device that installed this driver (its publisher''s support page).' }
+            return $o
+        }
+        'disabled' { $o.note = 'Disabled in Device Manager (code 22). A disabled device is not treated as broken; enable it only if it should be used.'; return $o }
+    }
+    if ($Verdict.state -eq 'pendingRestart') { $o.note = 'Restart the computer to finish installing its driver.'; return $o }
+    foreach ($id in $ids) { if ([string] $id -match '(?i)VEN_([0-9A-F]{4})') { $v = $Matches[1].ToUpperInvariant(); $o.vendor = $(if ($script:WddPciVendors.ContainsKey($v)) { $script:WddPciVendors[$v] } else { "PCI vendor $v" }); break } }
+    $chipset = $name -match '(?i)(SM ?Bus Controller|PCI Memory Controller|PCI Simple Communications Controller|PCI Data Acquisition|Base System Device|PCI Encryption|Signal Processing Controller)'
+    $graphics = $class -eq 'Display' -or $name -match '(?i)(Video Controller|Basic Display Adapter|3D Video Controller)'
     if ($chipset) {
         $o.source = switch ($o.vendor) {
-            'Intel' { 'Chipset driver: Intel Chipset Device Software (Intel Driver & Support Assistant, intel.com) or the motherboard/computer manufacturer''s support page.' }
-            'AMD' { 'Chipset driver: AMD Chipset Software (amd.com/support) or the motherboard/computer manufacturer''s support page.' }
+            'Intel' { 'Chipset driver: Intel Chipset Device Software (Intel''s chipset INF files, intel.com) or the motherboard/computer manufacturer''s support page for this model.' }
+            'AMD' { 'Chipset driver: AMD Chipset Software (amd.com/support) or the motherboard/computer manufacturer''s support page for this model.' }
             default { 'Chipset driver: the motherboard or computer manufacturer''s support page for this model.' }
         }
     } elseif ($graphics) {
@@ -253,11 +346,188 @@ function Get-WddDriverHint {
             'Intel' { 'Graphics driver: Intel Driver & Support Assistant (intel.com), or the computer manufacturer''s support page for laptops.' }
             default { 'Graphics driver: the graphics card or computer manufacturer''s support page.' }
         }
-    } elseif ($Kind -in 'NoDriver', 'UnknownDevice' -and $o.vendor) {
-        $o.source = "Driver: $($o.vendor)'s support site or the computer/motherboard manufacturer's support page (search by the hardware ID)."
+    } elseif ($Verdict.detail -eq 'genericAudio') {
+        $o.source = 'Audio driver (optional): the motherboard or computer manufacturer''s support page, or Windows Update; the generic driver works without the codec''s own features.'
+    } elseif ($Verdict.kind -eq 'missingDriver') {
+        $o.source = $(if ($o.vendor) { "Driver: $($o.vendor)'s support site or the computer/motherboard manufacturer's support page (search by the hardware ID)." } else { 'Identify it by its hardware ID, then get the driver from the computer or motherboard manufacturer''s support page for this model (no driver is guessed from its name).' })
+    }
+    $o.note = switch ($Verdict.detail) {
+        'noDriver' { 'No driver is installed. Find the driver by the hardware ID (Windows Update optional updates, or the manufacturer''s support page).' }
+        'unknownDevice' { if ($ids.Count) { 'Windows does not recognise this device. Identify it by its hardware ID.' } else { 'Windows does not recognise this device and reports no hardware ID for it. Open it in Device Manager > Details (Hardware Ids, Device instance path, Parent) to identify it before installing anything.' } }
+        'basicDisplay' { 'The graphics adapter runs on Windows'' generic display driver (no acceleration, limited resolutions). No vendor graphics driver was installed during the deployment.' }
+        'genericAudio' { 'Works with Windows'' generic High Definition Audio driver.' }
+        'driverProblem' { "A driver is installed but does not work (code ${code}: $words). Reinstall or update it from Windows Update or the device or computer manufacturer's support page." }
+        default { if ($code) { "Device Manager reports code ${code}: $words. This is not necessarily a missing driver; check the device in Device Manager." } else { '' } }
     }
     return $o
 }
+
+<#
+    Devices that still need attention at the end of the deployment (the report's "devices" section and
+    the LAN monitor). Disabled (22), disconnected (45, 47) and working devices are not listed. Kinds:
+    NoDriver, UnknownDevice, RestartRequired, HardwareOrConnection (USB descriptor/reset failures),
+    HardwareFailure, SignatureFailure (code 52), GenericDriver (Microsoft Basic Display Adapter),
+    Problem (any other problem code). Hardware instance IDs are not reported (they can contain serial numbers).
+#>
+function Get-WddDeviceReport {
+    $devices = $null
+    # Each device is one pipeline object (a hashtable); an empty list is an empty array.
+    try { $devices = @(Get-WddPnpDevices | Where-Object { $_ -is [System.Collections.IDictionary] }) } catch { return [ordered]@{ checked = $false; checkedUtc = (Get-WddNow).ToString('o'); error = "The device list could not be read: $($_.Exception.Message)"; devices = 0; unresolved = @() } }
+    $out = @()
+    foreach ($d in $devices) {
+        $code = [int] $d['problemCode']
+        $name = [string] $d['name']
+        $v = Get-WddDeviceVerdict $d
+        if ($v.state -in 'ok', 'notConnected' -or $v.kind -eq 'disabled' -or $v.detail -eq 'genericAudio') { continue }
+        $kind = switch ($v.detail) {
+            'usbEnumeration' { 'HardwareOrConnection' } 'noDriver' { 'NoDriver' } 'unknownDevice' { 'UnknownDevice' } 'restartRequired' { 'RestartRequired' }
+            'basicDisplay' { 'GenericDriver' } 'signatureNotVerified' { 'SignatureFailure' } 'deviceReportedProblem' { 'HardwareFailure' } 'firmwareOrResources' { 'HardwareFailure' } default { 'Problem' }
+        }
+        $problem = $(if ($code -and $script:WddProblemCodes.ContainsKey($code)) { $script:WddProblemCodes[$code] } elseif ($code) { "problem code $code" } else { 'no matching driver' })
+        $g = Get-WddDeviceGuidance $d $v
+        $ids = Get-WddReportableIds $d
+        $out += , ([ordered]@{ name = $(if ($name) { $name } else { 'Unknown device' }); class = [string] $d['class']; problemCode = $code; problem = $problem; kind = $kind; hardwareIds = @($ids); note = $g.note; vendor = $g.vendor; driverSource = $g.source })
+    }
+    return [ordered]@{ checked = $true; checkedUtc = (Get-WddNow).ToString('o'); devices = @($devices).Count; unresolved = $out }
+}
+
+<# True when an adapter record is Windows' generic display driver (the Microsoft Basic Display Adapter or Standard VGA). #>
+function Test-WddBasicDisplay { param($Adapter) ([string] $Adapter['name'] -match $script:WddGenericDisplayPattern) -or ([string] $Adapter['pnpId'] -like 'ROOT\BASICDISPLAY*') }
+
+<#
+    Post-deployment 5: graphics readiness (read-only). The adapter, its driver provider and version,
+    whether Windows still uses the Microsoft Basic Display Adapter, the monitors, the current mode and
+    the monitor's preferred (recommended) mode where the EDID reports it, and honestly where the driver
+    came from: Windows Update during this deployment (its result's drivers list), or not from the
+    deployment (already present, Plug and Play, or installed by hand). WDB never claims a driver it
+    did not install.
+#>
+function Get-WddGraphicsReadiness {
+    param([hashtable] $Paths = $null)
+    $g = [ordered]@{ checked = $false; state = 'unknown'; adapter = ''; provider = ''; version = ''; vendorId = ''; basicDisplay = $null; adapters = @()
+                     monitors = $null; resolution = ''; recommended = ''; recommendedSource = ''; driverSource = 'unknown'; driverSourceText = ''; guidance = ''; errors = @() }
+    $adapters = $null
+    try { $adapters = Get-WddGraphicsAdapters; $adapters = @($adapters | Where-Object { $_ -is [System.Collections.IDictionary] }) } catch { $g.errors += "Graphics adapters could not be read: $($_.Exception.Message)" }
+    if ($null -ne $adapters) {
+        $g.checked = $true
+        $g.adapters = @($adapters | ForEach-Object {
+            $vid = $(if ([string] $_['pnpId'] -match '(?i)VEN_([0-9A-F]{4})') { $Matches[1].ToUpperInvariant() } else { '' })
+            [ordered]@{ name = [string] $_['name']; provider = [string] $_['provider']; version = [string] $_['driverVersion']; basicDisplay = [bool] (Test-WddBasicDisplay $_); vendorId = $vid
+                        resolution = $(if ([int] $_['currentWidth'] -gt 0 -and [int] $_['currentHeight'] -gt 0) { "$([int] $_['currentWidth']) x $([int] $_['currentHeight'])" } else { '' }) }
+        })
+        $vendor = @($g.adapters | Where-Object { -not $_.basicDisplay })
+        $primary = $(if ($vendor.Count) { $vendor[0] } elseif ($g.adapters.Count) { $g.adapters[0] } else { $null })
+        if (-not $primary) { $g.state = 'noAdapter'; $g.basicDisplay = $null }
+        else {
+            $g.state = $(if ($vendor.Count) { 'ready' } else { 'basicDisplay' }); $g.basicDisplay = -not $vendor.Count
+            $g.adapter = $primary.name; $g.provider = $primary.provider; $g.version = $primary.version; $g.vendorId = $primary.vendorId; $g.resolution = $primary.resolution
+        }
+    }
+    try {
+        $mons = Get-WddMonitors; $mons = @($mons | Where-Object { $_ -is [System.Collections.IDictionary] })
+        $g.monitors = $mons.Count
+        $pref = @($mons | Where-Object { [int] $_['width'] -gt 0 -and [int] $_['height'] -gt 0 }) | Select-Object -First 1
+        if ($pref) { $g.recommended = "$([int] $pref['width']) x $([int] $pref['height'])"; $g.recommendedSource = 'the monitor''s preferred mode (EDID, WmiMonitorListedSupportedSourceModes)' }
+    } catch { $g.errors += "Monitors could not be read: $($_.Exception.Message)" }
+    # Where the driver came from: only what the deployment's own Windows Update result recorded.
+    $wu = $(if ($Paths) { Read-WddJson (Join-Path $Paths.Root 'Updates\result.json') } else { $null })
+    $hit = $null
+    if ($wu -is [System.Collections.IDictionary] -and $g.state -eq 'ready') {
+        $vd = $(if ($g.vendorId) { "VEN_$($g.vendorId)" } else { '' })
+        foreach ($d in @($wu['drivers'])) {
+            if ($d -isnot [System.Collections.IDictionary] -or [string] $d['result'] -match '(?i)fail') { continue }
+            $dev = $(if ($d['device'] -is [System.Collections.IDictionary]) { $d['device'] } else { @{} })
+            if ([string] $dev['class'] -ieq 'Display' -or ($vd -and [string] $dev['hardwareID'] -match [regex]::Escape($vd)) -or ($g.adapter -and [string] $dev['model'] -ieq $g.adapter)) { $hit = $d; break }
+        }
+    }
+    $wasBasic = $false
+    if ($Paths) { $prim = Read-WddJson (Join-Path $Paths.Root 'reports\deployment-report-primary.json'); if ($prim -is [System.Collections.IDictionary] -and $prim['deviceReadiness'] -is [System.Collections.IDictionary] -and $prim['deviceReadiness']['graphics'] -is [System.Collections.IDictionary]) { $wasBasic = [bool] $prim['deviceReadiness']['graphics']['basicDisplay'] } }
+    $vendorName = $(if ($g.vendorId -and $script:WddPciVendors.ContainsKey($g.vendorId)) { $script:WddPciVendors[$g.vendorId] } elseif ($g.vendorId) { "PCI vendor $($g.vendorId)" } else { '' })
+    switch ($g.state) {
+        'ready' {
+            if ($hit) { $g.driverSource = 'windowsUpdate'; $g.driverSourceText = "Installed by Windows Update during the deployment: $([string] $hit['title'])." }
+            elseif ($wasBasic) { $g.driverSource = 'outsideDeployment'; $g.driverSourceText = 'Installed after the main deployment, outside Windows Deployment Builder (the primary report still showed the Microsoft Basic Display Adapter and the deployment''s Windows Update result lists no graphics driver).' }
+            else { $g.driverSource = 'notByDeployment'; $g.driverSourceText = 'Not installed by the deployment''s Windows Update searches: it was already in Windows, came from Plug and Play, or was installed outside Windows Deployment Builder.' }
+        }
+        'basicDisplay' {
+            $g.driverSource = 'none'; $g.driverSourceText = 'No vendor graphics driver is installed: Windows uses the Microsoft Basic Display Adapter (no acceleration, limited resolutions).'
+            $g.guidance = (Get-WddDeviceGuidance @{ name = 'Microsoft Basic Display Adapter'; class = 'Display'; hardwareIds = @($(if ($g.vendorId) { "PCI\VEN_$($g.vendorId)" })); problemCode = 0 } ([ordered]@{ state = 'generic'; kind = ''; detail = 'basicDisplay' })).source
+            if ($vendorName) { $g.guidance = "$vendorName graphics. $($g.guidance)" }
+        }
+        'noAdapter' { $g.driverSourceText = 'No graphics adapter was reported.' }
+    }
+    return $g
+}
+
+<#
+    Post-deployment 5 (contract section 5): device readiness, read-only (Win32_PnPEntity, the graphics
+    adapters and the monitors). Returns devices, ok, problems[{ name, class, problemCode, problem,
+    hardwareIds, kind, detail, vendor, guidance, driverSource }], generic[], signatureFailures[],
+    pendingRestart[] (and restartPending), counts, problemCodes, graphics{ ... }, summary. The summary
+    says "No device problems detected" only when the inventory succeeded and nothing is listed.
+    -Paths (optional): the deployment's folders, for where the graphics driver came from.
+#>
+function Get-WddDeviceReadiness {
+    param([hashtable] $Paths = $null)
+    $r = [ordered]@{ checkedUtc = (Get-WddNow).ToString('o'); inventory = 'ok'; error = ''; devices = 0; ok = 0; problems = @(); generic = @(); signatureFailures = @(); pendingRestart = @(); restartPending = $false
+                     counts = [ordered]@{ missingDriver = 0; hardwareFailure = 0; signature = 0; disabled = 0; other = 0; pendingRestart = 0; generic = 0 }; problemCodes = [ordered]@{}; graphics = $null; summary = '' }
+    $devices = $null
+    try { $devices = Get-WddPnpDevices; $devices = @($devices | Where-Object { $_ -is [System.Collections.IDictionary] }) } catch { $r.inventory = 'failed'; $r.error = "The device list could not be read: $($_.Exception.Message)" }
+    if ($null -ne $devices) {
+        $r.devices = $devices.Count
+        foreach ($d in $devices) {
+            $v = Get-WddDeviceVerdict $d
+            $code = [int] $d['problemCode']
+            if ($code -and $v.state -ne 'notConnected') { $k = [string] $code; $r.problemCodes[$k] = [int] $r.problemCodes[$k] + 1 }
+            if ($v.state -in 'ok', 'notConnected') { $r.ok++; continue }
+            $g = Get-WddDeviceGuidance $d $v
+            $ids = Get-WddReportableIds $d
+            $e = [ordered]@{ name = $(if ([string] $d['name']) { [string] $d['name'] } else { 'Unknown device' }); class = [string] $d['class']; problemCode = $code
+                             problem = $(if ($code -and $script:WddProblemCodes.ContainsKey($code)) { $script:WddProblemCodes[$code] } elseif ($code) { "problem code $code" } else { '' })
+                             hardwareIds = @($ids); kind = [string] $v.kind; detail = [string] $v.detail; vendor = $g.vendor; guidance = $g.note; driverSource = $g.source }
+            switch ($v.state) {
+                'problem' { $r.problems += , $e; $r.counts[$v.kind] = [int] $r.counts[$v.kind] + 1; if ($v.kind -eq 'signature') { $r.signatureFailures += , $e } }
+                'pendingRestart' { $r.pendingRestart += , $e; $r.counts.pendingRestart++ }
+                'generic' { $r.generic += , $e; $r.counts.generic++; $r.ok++ }
+            }
+        }
+    }
+    $r.restartPending = @($r.pendingRestart).Count -gt 0
+    $r.graphics = Get-WddGraphicsReadiness $Paths
+    $r.summary = Get-WddReadinessSummary $r
+    return $r
+}
+
+<# One sentence for the device readiness (no percentages, no estimates). #>
+function Get-WddReadinessSummary {
+    param($R)
+    if ($R.inventory -ne 'ok') { $s = "Device health is unverified: $($R.error)" }
+    elseif (-not @($R.problems).Count -and -not @($R.pendingRestart).Count) { $s = "No device problems detected ($($R.devices) devices$(if ($R.counts.generic) { "; $($R.counts.generic) on a generic Windows driver" }))." }
+    elseif (-not @($R.problems).Count) { $s = "No device problems other than $(@($R.pendingRestart).Count) device(s) waiting for a restart to finish installing a driver ($($R.devices) devices)." }
+    else {
+        $parts = @()
+        foreach ($k in 'missingDriver', 'hardwareFailure', 'signature', 'disabled', 'other') { if ([int] $R.counts[$k]) { $parts += "$(@{ missingDriver = 'missing driver'; hardwareFailure = 'hardware failure'; signature = 'driver signature not verified'; disabled = 'disabled'; other = 'other problem' }[$k]) $($R.counts[$k])" } }
+        $s = "$(@($R.problems).Count) device problem(s) of $($R.devices) devices: $($parts -join ', ')$(if (@($R.pendingRestart).Count) { "; $(@($R.pendingRestart).Count) waiting for a restart" })."
+    }
+    $gr = $R.graphics
+    if ($gr) {
+        $s += switch ([string] $gr.state) {
+            'ready' { " Graphics: $($gr.adapter) ($($gr.provider) $($gr.version))." }
+            'basicDisplay' { ' Graphics: Microsoft Basic Display Adapter (no vendor driver).' }
+            'noAdapter' { ' Graphics: no adapter reported.' }
+            default { ' Graphics: not verified.' }
+        }
+    }
+    return $s
+}
+
+<#
+    Orchestrator 1.3.0: where a missing chipset or graphics driver officially comes from, by the PCI
+    vendor ID in the hardware ID (Get-WddDeviceGuidance). Guidance for the technician only: nothing is
+    downloaded, and no third-party driver site is ever suggested. A hardware failure (USB descriptor,
+    code 43) gets no driver hint.
+#>
+$script:WddPciVendors = @{ '8086' = 'Intel'; '1022' = 'AMD'; '1002' = 'AMD'; '10DE' = 'NVIDIA'; '10EC' = 'Realtek'; '14E4' = 'Broadcom'; '1B21' = 'ASMedia'; '168C' = 'Qualcomm Atheros'; '1969' = 'Qualcomm Atheros' }
 
 <#
     How an application result was confirmed (see the description). Verification is by the exact
@@ -277,6 +547,254 @@ function Get-WddAppVerification {
         'NotAttempted' { return 'Incomplete' }
     }
     return 'Incomplete'
+}
+
+# ------------------------------------------------------------------------------------------------
+# Post-deployment 5: the security stage's result (contract section 5)
+# ------------------------------------------------------------------------------------------------
+
+$script:WddSecurityStates = @('protectionActive', 'installedPendingSetup', 'installedNotRegistered', 'failed', 'notSelected', 'pending', 'unverifiable')
+# Worst first: the overall state of several products.
+$script:WddSecurityRank = @{ failed = 0; unverifiable = 1; installedNotRegistered = 2; installedPendingSetup = 3; pending = 4; protectionActive = 5; notSelected = 6 }
+# Products whose vendor documents an account sign-in or a licence activation before protection starts
+# (see docs/post-deployment-5/security-products.md); not registered yet means setup pending, not a fault.
+$script:WddAccountSetupBrands = @('bitdefender', 'eset')
+
+<# The brand word of a product name ('Avira Security' -> 'avira'), used to find it among the Windows Security registrations. #>
+function Get-WddSecurityBrand { param([string] $Name) (([string] $Name).Trim() -split '\s+')[0].ToLowerInvariant() -replace '[^a-z0-9]', '' }
+
+<#
+    The outcome of the security stage, product by product, verified with Windows Security Center
+    (root\SecurityCenter2 AntiVirusProduct, productState). "protectionActive" only when Windows
+    Security reports the product's protection on; otherwise installedPendingSetup (registered but not
+    on, or an account/activation the vendor requires), installedNotRegistered, failed, notSelected,
+    pending (the stage has no outcome yet) or unverifiable (Windows Security could not be read).
+    Read-only; returns the record written to reports\security-result.json.
+#>
+function Get-WddSecurityResult {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State, $Snapshot)
+    $stage = Get-WddStage $Manifest 'security'
+    $sec = @(@($Snapshot.stages) | Where-Object { $_.id -eq 'security' }) | Select-Object -First 1
+    $res = [ordered]@{ format = 'windows-deployment-builder/security-result'; formatVersion = 1; generatedUtc = (Get-WddNow).ToString('o'); packageId = [string] $Manifest.packageId
+                       state = ''; message = ''; stage = $null; products = @(); securityCenter = [ordered]@{ read = $false; error = ''; antivirus = @() }; activeProtection = @()
+                       restartRequested = $false
+                       notes = @('Windows Security Center (SecurityCenter2) productState is decoded with the widely used, undocumented layout; Windows Security itself is the authority.',
+                                 'Microsoft Defender was not turned off and no exclusion was added by Windows Deployment Builder; Windows Security switches providers when a product registers.') }
+    $av = $null
+    try { $av = Get-WddAntivirusProducts; $av = @($av | Where-Object { $_ -is [System.Collections.IDictionary] }); $res.securityCenter.read = $true } catch { $res.securityCenter.error = [string] $_.Exception.Message }
+    if ($null -ne $av) {
+        $res.securityCenter.antivirus = @($av | ForEach-Object {
+            $d = $(if ($_.Contains('scanner')) { $null } else { ConvertFrom-WddProductState ([int] $_['productState']) })
+            [ordered]@{ name = [string] $_['name']; enabled = [bool] $_['enabled']; scanner = $(if ($d) { $d.scanner } else { [string] $_['scanner'] }); upToDate = [bool] $_['upToDate']; productState = [int] $_['productState'] }
+        })
+        $res.activeProtection = @($res.securityCenter.antivirus | Where-Object { $_.enabled } | ForEach-Object { $_.name })
+    }
+    $active = $(if (@($res.activeProtection).Count) { "Windows Security reports protection on: $(@($res.activeProtection) -join ', ')." } elseif ($res.securityCenter.read) { 'Windows Security reports no antivirus with protection on.' } else { "Windows Security could not be read ($($res.securityCenter.error))." })
+    if (-not $stage) {
+        $res.state = 'notSelected'
+        $res.message = "No third-party security software was selected; Microsoft Defender Antivirus (part of Windows) is the protection. $active"
+        return $res
+    }
+    $names = @(@($stage['packages']) | Where-Object { $_ } | ForEach-Object { [string] $_ })
+    $res.stage = [ordered]@{ state = $(if ($sec) { [string] $sec.state } else { 'Unknown' }); status = $(if ($sec) { [string] $sec.status } else { '' }); detail = $(if ($sec) { [string] $sec.detail } else { '' })
+                             releasedUtc = $(if ($State -and $State['stages'] -is [hashtable] -and $State.stages['security'] -is [hashtable]) { $State.stages['security']['releasedUtc'] } else { $null }) }
+    if (-not $sec -or $sec.state -ne 'Final') {
+        $res.state = 'pending'
+        $res.products = @($names | ForEach-Object { [ordered]@{ name = $_; packageIdentifier = ''; installStatus = ''; state = 'pending'; registeredAs = ''; scanner = ''; message = 'Not installed yet: the security stage runs last.' } })
+        $res.message = "Final security installation pending: $($names -join ', ') $(if ($names.Count -eq 1) { 'is' } else { 'are' }) installed after the main deployment and $(if ($names.Count -eq 1) { 'has' } else { 'have' }) no outcome yet. $active"
+        return $res
+    }
+    $pk = @(if ($sec.result) { @($sec.result['packages']) | Where-Object { $_ -is [System.Collections.IDictionary] } })
+    foreach ($n in $names) {
+        $brand = Get-WddSecurityBrand $n
+        $p = @($pk | Where-Object { [string] $_['name'] -eq $n }) | Select-Object -First 1
+        if (-not $p) { $p = @($pk | Where-Object { (Get-WddSecurityBrand ([string] $_['name'])) -eq $brand }) | Select-Object -First 1 }
+        $st = $(if ($p) { [string] $p['status'] } else { '' })
+        $reg = @(@($res.securityCenter.antivirus) | Where-Object { $brand -and ([string] $_.name).ToLowerInvariant() -match [regex]::Escape($brand) })
+        $e = [ordered]@{ name = $n; packageIdentifier = $(if ($p) { [string] $p['packageIdentifier'] } else { '' }); installStatus = $st; state = ''; registeredAs = (@($reg | ForEach-Object { $_.name }) -join ', '); scanner = (@($reg | ForEach-Object { $_.scanner }) -join ', '); message = '' }
+        if (-not $p) { $e.state = 'failed'; $e.message = 'Not in the security stage''s result: it was not attempted.' }
+        elseif ($st -in 'Succeeded', 'AlreadyInstalled') {
+            if (-not $res.securityCenter.read) { $e.state = 'unverifiable'; $e.message = 'Installed (the engine reported it), but Windows Security could not be read to confirm its protection.' }
+            elseif (@($reg | Where-Object { $_.enabled }).Count) { $e.state = 'protectionActive'; $e.message = "Installed; Windows Security reports its protection on ($($e.registeredAs))." }
+            elseif ($reg.Count) { $e.state = 'installedPendingSetup'; $e.message = "Installed and registered with Windows Security ($($e.registeredAs)), but its protection is $($e.scanner): finish its setup (first start, account sign-in or activation) and check Windows Security." }
+            elseif ($brand -in $script:WddAccountSetupBrands) { $e.state = 'installedPendingSetup'; $e.message = 'Installed, not registered with Windows Security yet: the vendor requires an account sign-in or activation before protection starts. Windows Deployment Builder never signs in or enters a licence.' }
+            else { $e.state = 'installedNotRegistered'; $e.message = 'Installed (the engine reported it), but it is not registered with Windows Security, so its protection is not confirmed. Open the product and Windows Security to check.' }
+        }
+        elseif ($st -eq 'RequiresRestart') { $e.state = 'installedPendingSetup'; $e.message = 'Installed; it finishes after a restart. Protection is not confirmed until Windows Security reports it.'; $res.restartRequested = $true }
+        else { $e.state = 'failed'; $e.message = "Not installed ($st). $([string] $p['message'])".Trim() }
+        $res.products += , $e
+    }
+    $worst = @($res.products | Sort-Object { $script:WddSecurityRank[[string] $_.state] }) | Select-Object -First 1
+    $res.state = $(if ($worst) { [string] $worst.state } else { 'failed' })
+    $words = @{ protectionActive = 'protection active'; installedPendingSetup = 'installed, setup pending'; installedNotRegistered = 'installed, not registered with Windows Security'; failed = 'not installed'; unverifiable = 'installed, protection not verifiable' }
+    $res.message = "Security software: $((@($res.products | ForEach-Object { "$($_.name) - $($words[[string] $_.state])" })) -join '; '). $active"
+    return $res
+}
+
+<#
+    Writes a restart request for the security stage (contract section 4: owner 'security', valid only in
+    this boot). The orchestrator's restart coordinator decides when to restart. Returns the file.
+#>
+function Request-WddSecurityRestart {
+    param([hashtable] $Paths, [string] $Reason)
+    $dir = Join-Path $Paths.Root 'state\restart-requests'
+    $file = Join-Path $dir 'security.json'
+    $boot = $(try { (Get-WddBootTime).ToString('o') } catch { '' })
+    $old = Read-WddJson $file
+    if ($old -is [System.Collections.IDictionary] -and [string] $old['bootTimeUtc'] -eq $boot) { return $file }
+    Write-WddJson $file ([ordered]@{ owner = 'security'; reason = $Reason; requestedUtc = (Get-WddNow).ToString('o'); bootTimeUtc = $boot; resume = 'verify' })
+    return $file
+}
+
+<#
+    Verifies the security stage and writes reports\security-result.json (rewritten on each call: the
+    newest verification). With -RequestRestart a product that finishes after a restart gets a restart
+    request (never a restart by this function). Never throws; returns the result.
+#>
+function Invoke-WddSecurityVerification {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State, $Snapshot, [switch] $RequestRestart)
+    $res = $null
+    try { $res = Get-WddSecurityResult $Manifest $Paths $State $Snapshot }
+    catch { $res = [ordered]@{ format = 'windows-deployment-builder/security-result'; formatVersion = 1; generatedUtc = (Get-WddNow).ToString('o'); packageId = [string] $Manifest.packageId; state = 'unverifiable'; message = "The security verification could not run: $($_.Exception.Message)"; products = @(); restartRequested = $false } }
+    if ($RequestRestart -and $res.restartRequested) { try { $res.restartRequest = Request-WddSecurityRestart $Paths 'Security software finishes its installation after a restart' } catch { Write-WddLog "Security restart request: $($_.Exception.Message)" 'WARN' } }
+    try { Write-WddJson (Join-Path $Paths.Root 'reports\security-result.json') $res } catch { Write-WddLog "Security result: $($_.Exception.Message)" 'WARN' }
+    if ($State) { $State['security'] = [ordered]@{ state = $res.state; checkedUtc = $res.generatedUtc; message = $res.message } }
+    return $res
+}
+
+# ------------------------------------------------------------------------------------------------
+# Post-deployment 5: the primary report (before the security software) and the integration hooks
+# ------------------------------------------------------------------------------------------------
+
+<#
+    Integration hook (placeholder; changes nothing): where the future Start Menu Organizer stage runs,
+    after the applications and before the security software. Its input is the read-only Start menu
+    inventory. Returns the record kept in the primary report.
+#>
+function Invoke-WddStartMenuOrganizerHook {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State)
+    [ordered]@{ id = 'startMenuOrganizer'; status = 'notImplemented'; changed = $false; input = 'reports\start-menu-inventory.json'; message = 'Placeholder: the Start Menu Organizer is not part of this version; nothing was moved, renamed or removed.' }
+}
+
+<# Integration hook (placeholder; changes nothing): where the future startup cleanup stage runs, before the security software. Input: the read-only startup inventory. #>
+function Invoke-WddStartupCleanupHook {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State)
+    [ordered]@{ id = 'startupCleanup'; status = 'notImplemented'; changed = $false; input = 'reports\startup-inventory.json'; message = 'Placeholder: startup cleanup is not part of this version; no startup entry was disabled.' }
+}
+
+<# Runs the integration hooks once (their records are kept in the state). Never throws. #>
+function Invoke-WddPreSecurityHooks {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State)
+    if ($State -and $State['preSecurityHooks']) { return @($State['preSecurityHooks']) }
+    $out = @()
+    foreach ($h in 'Invoke-WddStartMenuOrganizerHook', 'Invoke-WddStartupCleanupHook') {
+        try { $out += , (& $h $Manifest $Paths $State) } catch { $out += , [ordered]@{ id = $h; status = 'failed'; changed = $false; input = ''; message = [string] $_.Exception.Message } }
+    }
+    if ($State) { $State['preSecurityHooks'] = $out }
+    return , $out
+}
+
+<# The deployment user's SID for the inventories (WindowsExperience.ps1 when present, else the account that started the deployment). #>
+function Get-WddInventorySid {
+    param([hashtable] $State)
+    if (Get-Command Get-WdxUserSid -ErrorAction SilentlyContinue) { return [string] (Get-WdxUserSid $State) }
+    if ($State -and $State['initializedBy']) { try { return ([Security.Principal.NTAccount] [string] $State['initializedBy']).Translate([Security.Principal.SecurityIdentifier]).Value } catch { return '' } }
+    return ''
+}
+
+<#
+    Office as installed and, separately, its activation (never assumed): product, edition, the
+    Click-to-Run products found, version, the applications left out (ExcludeApp, e.g. OneNote).
+#>
+function Get-WddOfficeDetails {
+    param([hashtable] $Manifest, [hashtable] $State, $Snapshot)
+    if (-not ($Manifest.ContainsKey('office') -and $Manifest.office)) { return $null }
+    $o = $Manifest.office
+    $st = @(@($Snapshot.stages) | Where-Object { $_.id -eq 'office' }) | Select-Object -First 1
+    $r = $(if ($st) { $st.result } else { $null })
+    $inst = $(if ($r -is [System.Collections.IDictionary] -and $r['installed'] -is [System.Collections.IDictionary]) { $r['installed'] } else { $null })
+    $act = $(if ($State -and $State['activation'] -is [hashtable] -and $State.activation['office']) { $State.activation['office'] } else { $null })
+    $plan = $(if ($Manifest.ContainsKey('activation') -and $Manifest.activation -is [hashtable] -and $Manifest.activation['office'] -is [hashtable]) { [string] $Manifest.activation['office']['action'] } else { 'none' })
+    [ordered]@{
+        product = [string] $o['displayName']; edition = [string] $o['edition']; productId = [string] $o['productId']
+        installation = $(if ($st) { "$($st.status) ($($st.state))" } else { 'not started' }); verified = [bool] ($r -is [System.Collections.IDictionary] -and $r['verified'])
+        clickToRunProducts = @(if ($inst) { @($inst['clickToRun']) | Where-Object { $_ } }); version = $(if ($inst) { [string] $inst['version'] } else { '' })
+        excludedApps = @(@($o['excludedApps']) | Where-Object { $_ })
+        activation = $(if ($act) { [ordered]@{ status = [string] $act['status']; verified = [bool] $act['verified']; message = ([string] $act['message'] -replace '\s*\(key ending [A-Za-z0-9]*\)', '') } } elseif ($plan -and $plan -ne 'none') { [ordered]@{ status = 'NotAttempted'; verified = $false; message = 'Activation was requested but has not run.' } } else { [ordered]@{ status = 'NotRequested'; verified = $false; message = 'No activation was requested; installing Office does not activate it.' } })
+    }
+}
+
+<#
+    Contract section 5: the primary report, written once by Step-WddSecurityRelease BEFORE the security
+    task is enabled: reports\deployment-report-primary.txt and .json, plus copies in the public report
+    folder (Public Documents\WDB Reports\<package id>). It holds the applications, Windows Update,
+    driver acquisition, device readiness, Windows settings, display, Office (activation separately),
+    the Start and startup inventories, the integration hooks and the outstanding tasks, and says that
+    the final security installation is pending. Never overwritten: a second call returns the existing
+    files. Never throws. Returns @{ status = Written | AlreadyWritten | Failed; json; text; exported; message }.
+#>
+function Write-WddPrimaryReport {
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State, $Snapshot)
+    $dir = Join-Path $Paths.Root 'reports'
+    $json = Join-Path $dir 'deployment-report-primary.json'; $text = Join-Path $dir 'deployment-report-primary.txt'
+    $out = [ordered]@{ status = ''; json = $json; text = $text; exported = ''; message = '' }
+    if ((Test-Path -LiteralPath $json) -or (Test-Path -LiteralPath $text)) { $out.status = 'AlreadyWritten'; $out.message = 'The primary report exists and is never overwritten.'; return $out }
+    try {
+        if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+        $hooks = Invoke-WddPreSecurityHooks $Manifest $Paths $State
+        if (-not ($Snapshot.Contains('inventory') -and $Snapshot.inventory) -and (Get-Command Invoke-WdiInventory -ErrorAction SilentlyContinue)) {
+            try { $Snapshot.inventory = Invoke-WdiInventory $dir (Get-WddInventorySid $State) } catch { Write-WddLog "Inventories for the primary report: $($_.Exception.Message)" 'WARN' }
+        }
+        $readiness = Get-WddDeviceReadiness $Paths
+        $main = @(@($Snapshot.stages) | Where-Object { $_.id -ne 'security' })
+        $mainOverall = Get-WddOverall $main
+        $hasSecurity = [bool] (Get-WddStage $Manifest 'security')
+        $report = New-WddReport $Manifest $Paths $State $Snapshot $mainOverall $(if ($hasSecurity) { 'Primary report: the main deployment has finished; the final security installation is pending.' } else { 'Primary report: the main deployment has finished.' })
+        $report.reportKind = 'primary'
+        $report.final = $false
+        $report.mainDeploymentOverall = $mainOverall
+        if ($hasSecurity) { $report.overall = 'SecurityInstallationPending'; $report.outcome = 'InProgress'; $report.outcomeCode = $script:OutcomeCodes['InProgress'] }
+        $report.deviceReadiness = $readiness
+        $report.securityResult = Get-WddSecurityResult $Manifest $Paths $State $Snapshot
+        $office = Get-WddOfficeDetails $Manifest $State $Snapshot
+        if ($office) { $report.officeDetails = $office }
+        $report.integrationHooks = @($hooks)
+        if ($hasSecurity) { $report.remainingTasks = @(@($report.remainingTasks) + "Security software: final installation pending ($(@((Get-WddStage $Manifest 'security')['packages']) -join ', ')); see the final deployment report.") }
+        # Write-once: CreateNew fails if another run wrote the file meanwhile.
+        # JSON without a byte order mark (as Write-WddJson), the text with one (as Write-WddReport).
+        foreach ($pair in @(@($json, ($report | ConvertTo-Json -Depth 12), $false), @($text, (Format-WddReport $report), $true))) {
+            $enc = New-Object System.Text.UTF8Encoding([bool] $pair[2])
+            $pre = $enc.GetPreamble(); $b = $enc.GetBytes([string] $pair[1])
+            $fs = [IO.File]::Open($pair[0], [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+            try { if ($pre.Length) { $fs.Write($pre, 0, $pre.Length) }; $fs.Write($b, 0, $b.Length) } finally { $fs.Dispose() }
+        }
+        $out.status = 'Written'
+        try { $out.exported = Export-WddPrimaryReport $Manifest $Paths } catch { Write-WddLog "Could not copy the primary report: $($_.Exception.Message)" 'WARN' }
+        if ($State) { $State['primaryReport'] = [ordered]@{ writtenUtc = (Get-WddNow).ToString('o'); json = $json; text = $text; exported = $out.exported } }
+        Write-WddLog "Primary report written before the security software: $text"
+    } catch {
+        $out.status = $(if ((Test-Path -LiteralPath $json) -and (Test-Path -LiteralPath $text)) { 'AlreadyWritten' } else { 'Failed' }); $out.message = [string] $_.Exception.Message
+        Write-WddLog "Primary report: $($_.Exception.Message)" 'WARN'
+    }
+    return $out
+}
+
+<# Copies the primary report and the inventories to the public report folder (an existing primary copy is kept). Returns the folder. #>
+function Export-WddPrimaryReport {
+    param([hashtable] $Manifest, [hashtable] $Paths)
+    $dest = Join-Path (Get-WddReportExportRoot) $Manifest.packageId
+    $null = New-Item -ItemType Directory -Path $dest -Force -ErrorAction Stop
+    $files = [ordered]@{ 'deployment-report-primary.txt' = $true; 'deployment-report-primary.json' = $true; 'main-deployment.json' = $true
+                         'start-menu-inventory.json' = $false; 'start-menu-inventory.txt' = $false; 'startup-inventory.json' = $false; 'startup-inventory.txt' = $false }
+    foreach ($k in $files.Keys) {
+        $src = Join-Path (Join-Path $Paths.Root 'reports') $k
+        $to = Join-Path $dest $k
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf) -or ($files[$k] -and (Test-Path -LiteralPath $to))) { continue }
+        try { Copy-Item -LiteralPath $src -Destination $to -Force -ErrorAction Stop } catch { }
+    }
+    $readme = Join-Path $dest 'README.txt'
+    if (-not (Test-Path -LiteralPath $readme)) { [IO.File]::WriteAllText($readme, "Windows Deployment Builder - deployment $($Manifest.packageId)`r`n`r`ndeployment-report-primary.txt was written when the main deployment finished, before the security software was installed. The final deployment report (deployment-report.txt) is added here when the deployment ends.`r`nNo passwords, product keys or access tokens are written to these files.`r`n", (New-Object System.Text.UTF8Encoding($true))) }
+    return $dest
 }
 
 function New-WddReport {
@@ -491,7 +1009,7 @@ function New-WddReport {
     if ($overrides.autoLogon -and [string] $overrides.autoLogon.status -ne 'Disabled' -and $overrides.autoLogon.technicianAction) { $remaining += "Automatic sign-in: $($overrides.autoLogon.message) $($overrides.autoLogon.technicianAction)" }
     # Schema 13: display scaling (only when the deployment set it).
     $display = $(if ($Snapshot -and $Snapshot.Contains('display') -and $Snapshot.display) { $Snapshot.display } else { $null })
-    if ($display -and [string] $display.status -in 'ManualFollowUp', 'Failed', 'Skipped') { $remaining += "Display scaling: $($display.message) $($display.followUp)".Trim() }
+    if ($display -and [string] $display.status -in 'ManualFollowUp', 'Failed', 'Skipped', 'Deferred') { $remaining += "Display scaling: $($display.message) $($display.followUp)".Trim() }
     # Schema 14: Start menu and virtual printers (only when the deployment changed them).
     # Schema 15: the security software installed last, reported on its own (the main results are kept in reports\main-deployment.json).
     $secReport = $null
@@ -563,8 +1081,18 @@ function New-WddReport {
 function Format-WddReport {
     param($Report)
     $l = New-Object System.Collections.Generic.List[string]
-    $l.Add('Windows Deployment Builder - deployment report')
+    $primary = $Report.Contains('reportKind') -and [string] $Report.reportKind -eq 'primary'
+    $l.Add($(if ($primary) { 'Windows Deployment Builder - PRIMARY deployment report (before the security software)' } else { 'Windows Deployment Builder - deployment report' }))
     $l.Add('==============================================')
+    # Post-deployment 5: never "complete" while the security stage has no outcome.
+    $secPending = $Report.Contains('securityResult') -and $Report.securityResult -and [string] $Report.securityResult.state -eq 'pending'
+    if ($primary) {
+        $l.Add('This report was written when the main deployment finished. It is kept unchanged (never overwritten).')
+        if ($secPending) { $l.Add('THE DEPLOYMENT IS NOT COMPLETE: the final security installation is pending. The final report (deployment-report.txt) follows when it has an outcome.') }
+        $l.Add("Main deployment: $($Report.mainDeploymentOverall)")
+    } elseif ($secPending) {
+        $l.Add('THE DEPLOYMENT IS NOT COMPLETE: the final security installation has not reached an outcome.')
+    }
     $l.Add("Overall result : $($Report.overall)")
     if ($Report.Contains('outcome')) { $l.Add("Outcome        : $($Report.outcome) (exit code $($Report.outcomeCode))") }
     if ($Report.reason) { $l.Add("               : $($Report.reason)") }
@@ -698,6 +1226,33 @@ function Format-WddReport {
         }
         $l.Add('')
     }
+    # Post-deployment 5: device readiness by kind, and graphics readiness (read-only).
+    if ($Report.Contains('deviceReadiness') -and $Report.deviceReadiness) {
+        $rd = $Report.deviceReadiness
+        $l.Add('Device readiness (read-only; checked ' + $rd.checkedUtc + ')')
+        $l.Add("  $($rd.summary)")
+        if ($rd.inventory -eq 'ok') {
+            $c = $rd.counts
+            $l.Add("  Devices $($rd.devices), without problems $($rd.ok); missing driver $($c.missingDriver), hardware failure $($c.hardwareFailure), signature not verified $($c.signature), disabled $($c.disabled), other $($c.other), waiting for a restart $($c.pendingRestart), generic Windows driver $($c.generic)")
+            if (@($rd.problemCodes.Keys).Count) { $l.Add('  Problem codes: ' + ((@($rd.problemCodes.Keys) | ForEach-Object { "code $_ x$($rd.problemCodes[$_])" }) -join ', ')) }
+            foreach ($d in @(@($rd.problems) + @($rd.pendingRestart) + @($rd.generic))) {
+                if (-not $d) { continue }
+                $l.Add(('  {0,-16} {1} ({2}{3})' -f $(if ($d.kind) { $d.kind } else { $d.detail }), $d.name, $(if ($d.class) { "$($d.class), " }), $(if ($d.problemCode) { "code $($d.problemCode): $($d.problem)" } else { 'working, generic driver' })))
+                if (@($d.hardwareIds).Count) { $l.Add("                   hardware ID: $(@($d.hardwareIds) -join '; ')") }
+                if ($d.guidance) { $l.Add("                   $($d.guidance)") }
+                if ($d.driverSource) { $l.Add("                   $($d.driverSource)") }
+            }
+        }
+        $gr = $rd.graphics
+        if ($gr) {
+            $l.Add("  Graphics: $(switch ([string] $gr.state) { 'ready' { "$($gr.adapter), driver $($gr.provider) $($gr.version)" } 'basicDisplay' { "Microsoft Basic Display Adapter$(if ($gr.vendorId) { " (PCI vendor $($gr.vendorId))" }), no vendor driver" } 'noAdapter' { 'no adapter reported' } default { 'not verified' } })")
+            $l.Add("  Monitors: $(if ($null -eq $gr.monitors) { 'not read' } else { $gr.monitors }); current mode $(if ($gr.resolution) { $gr.resolution } else { 'not reported' }); recommended $(if ($gr.recommended) { "$($gr.recommended) ($($gr.recommendedSource))" } else { 'not reported reliably' })")
+            if ($gr.driverSourceText) { $l.Add("  Graphics driver source: $($gr.driverSourceText)") }
+            if ($gr.guidance) { $l.Add("  $($gr.guidance)") }
+            foreach ($x in @($gr.errors)) { if ($x) { $l.Add("  Not read: $x") } }
+        }
+        $l.Add('')
+    }
     if ($Report.Contains('restartHistory') -and @($Report.restartHistory).Count) {
         $l.Add('Restarts during the deployment')
         foreach ($x in @($Report.restartHistory)) { $l.Add("  $($x.bootUtc)  $(if ($x.planned) { "planned ($($x.by)$(if ($x.reason) { ": $($x.reason)" }))" } else { 'UNEXPECTED (not scheduled by the deployment)' })") }
@@ -708,6 +1263,12 @@ function Format-WddReport {
         $l.Add("Microsoft Office: $($o.product)")
         $l.Add("  Installation: $($o.status) ($($o.state))$(if ($o.verified) { ', verified' })$(if ($o.alreadyInstalled) { ', was already installed' })$(if ($o.version) { ", version $($o.version)" }). $($o.detail)")
         if ($o.source) { $l.Add("  Installer: $($o.source.repository) commit $($o.source.installer.commit); configuration from branch $($o.source.configuration.branch) commit $($o.source.configuration.commit)") }
+        if ($Report.Contains('officeDetails') -and $Report.officeDetails) {
+            $od = $Report.officeDetails
+            $l.Add("  Edition: $($od.edition) ($($od.productId)); Click-to-Run products found: $(if (@($od.clickToRunProducts).Count) { @($od.clickToRunProducts) -join ', ' } else { 'none recorded' })$(if ($od.version) { ", version $($od.version)" })")
+            $l.Add("  Left out: $(if (@($od.excludedApps).Count) { "$(@($od.excludedApps) -join ', ') (an existing copy is never uninstalled)" } else { 'nothing' })")
+            $l.Add("  Activation (separate): $($od.activation.status)$(if ($od.activation.verified) { ' (verified by the licensing service)' }). $($od.activation.message)")
+        }
         $l.Add('  Installing Office does not activate it; see Activation.')
         $l.Add('')
     }
@@ -764,6 +1325,8 @@ function Format-WddReport {
         $ds = $Report.display
         $l.Add('Display scaling (after the graphics drivers)')
         $l.Add("  $($ds.status). $($ds.message)")
+        if ($ds.Contains('requested')) { $l.Add("  Requested $(if ($null -ne $ds.requested) { "$($ds.requested)%" } else { '-' }) ($($ds.rule)); actual $(if ($null -ne $ds.actual) { "$($ds.actual)%" } else { 'not read' }); verified $($ds.verified); sign-out required $($ds.signOutRequired)") }
+        if ($ds.Contains('deferredReason') -and $ds.deferredReason) { $l.Add("  Deferred: $($ds.deferredReason)") }
         foreach ($d in @($ds.displays)) { $l.Add("  - $(if ($d.name) { $d.name } else { 'Display' }): $($d.width) x $($d.height)$(if ($d.diagonalInches) { ", $($d.diagonalInches) in" }) -> $(if ($null -ne $d.percent) { "$($d.percent)%" } else { 'unknown' })") }
         if ($ds.followUp) { $l.Add("  $($ds.followUp)") }
         $l.Add('')
@@ -783,6 +1346,20 @@ function Format-WddReport {
         foreach ($p in @($ss.packages)) { $l.Add("  $($p.name): $($p.status), $($p.verification). $($p.message)".TrimEnd()) }
         if (@($ss.registeredAntivirus).Count) { $l.Add("  Registered with Windows Security: $((@($ss.registeredAntivirus) | ForEach-Object { "$($_.name) ($(if ($_.enabled) { 'on' } else { 'off' })$(if (-not $_.upToDate) { ', definitions out of date' }))" }) -join '; ')") }
         elseif ($ss.registrationError) { $l.Add("  Windows Security registration not read: $($ss.registrationError)") }
+        $l.Add('')
+    }
+    # Post-deployment 5: the security stage's verified outcome (reports\security-result.json).
+    if ($Report.Contains('securityResult') -and $Report.securityResult) {
+        $sr = $Report.securityResult
+        $l.Add("Security (verified with Windows Security): $($sr.state)")
+        $l.Add("  $($sr.message)")
+        foreach ($p in @($sr.products)) { if ($p) { $l.Add("  - $($p.name): $($p.state)$(if ($p.installStatus) { " (installation $($p.installStatus))" })$(if ($p.registeredAs) { "; Windows Security: $($p.registeredAs) $($p.scanner)" }). $($p.message)") } }
+        if ($sr.Contains('restartRequest') -and $sr.restartRequest) { $l.Add("  Restart requested from the deployment monitor: $($sr.restartRequest)") }
+        $l.Add('')
+    }
+    if ($Report.Contains('integrationHooks') -and @($Report.integrationHooks).Count) {
+        $l.Add('Stages before the security software (integration hooks)')
+        foreach ($h in @($Report.integrationHooks)) { if ($h) { $l.Add("  $($h.id): $($h.status). $($h.message)") } }
         $l.Add('')
     }
     if ($Report.Contains('inventory') -and $Report.inventory) {
@@ -860,6 +1437,14 @@ function Complete-WddDeployment {
     if ($overall -eq 'Succeeded' -and (Get-Command Test-WddActivationAttention -ErrorAction SilentlyContinue) -and (Test-WddActivationAttention $State)) { $overall = 'CompletedWithFollowUp' }
     if ($overall -eq 'Succeeded' -and $Manifest.ContainsKey('activation') -and $Manifest.activation -and $State['activation'] -isnot [hashtable]) { $overall = 'CompletedWithFollowUp' }
     $reason = if ($DeadlineReached -and -not $Snapshot.allFinal) { "The deployment deadline ($($State.deadlineUtc)) passed before every stage finished." } elseif (@($Snapshot.stages).Count -eq 0) { 'No post-installation stage was enabled.' } else { 'Every enabled stage has a final result.' }
+    # Post-deployment 5: the security stage's outcome, verified with Windows Security (reports\security-result.json).
+    # The deployment is never called complete while that stage has no outcome.
+    $secResult = $null
+    if (Get-WddStage $Manifest 'security') {
+        $secResult = Invoke-WddSecurityVerification $Manifest $Paths $State $Snapshot
+        if ($secResult.state -eq 'pending') { $reason = "$reason The final security installation has not reached an outcome, so the deployment is not complete." }
+        elseif ($overall -eq 'Succeeded' -and $secResult.state -ne 'protectionActive') { $overall = 'CompletedWithFollowUp' }
+    }
     # Schema 12: the deployment has ended (whatever its result): the original power plan comes back and
     # the deployment-only automatic sign-in is switched off, before the report and the health check.
     if (Get-Command Restore-WddTemporaryOverrides -ErrorAction SilentlyContinue) {
@@ -867,9 +1452,13 @@ function Complete-WddDeployment {
         $pv = Get-WddPowerView $Paths
         if ($pv) { $Snapshot.power = $pv }
     }
-    # Schema 13: display scaling after the drivers and the last restart (never fails the deployment).
+    # Post-deployment 5: device and graphics readiness after the drivers and the last restart (read-only).
+    $readiness = $null
+    try { $readiness = Get-WddDeviceReadiness $Paths } catch { Write-WddLog "Device readiness could not be checked: $($_.Exception.Message)" 'WARN' }
+    # Schema 13: display scaling after the drivers and the last restart (never fails the deployment);
+    # post-deployment 5: after the graphics readiness check (deferred while Windows uses the basic display driver).
     if ($Manifest.ContainsKey('display') -and $Manifest.display -and (Get-Command Invoke-WddDisplayScaling -ErrorAction SilentlyContinue)) {
-        try { $Snapshot.display = Invoke-WddDisplayScaling $Manifest $Paths $State } catch { Write-WddLog "Display scaling could not run: $($_.Exception.Message)" 'WARN' }
+        try { $Snapshot.display = Invoke-WddDisplayScaling $Manifest $Paths $State $(if ($readiness) { $readiness.graphics } else { $null }) } catch { Write-WddLog "Display scaling could not run: $($_.Exception.Message)" 'WARN' }
     }
     # Schema 14: one-time Start pins, the All apps view and the virtual printers, after the applications
     # and Office (never fails the deployment).
@@ -886,6 +1475,17 @@ function Complete-WddDeployment {
         try { $Snapshot.inventory = Invoke-WdiInventory (Join-Path $Paths.Root 'reports') $sid } catch { Write-WddLog "Inventories could not be collected: $($_.Exception.Message)" 'WARN' }
     }
     $report = New-WddReport $Manifest $Paths $State $Snapshot $overall $reason
+    $report.reportKind = 'final'
+    if ($readiness) { $report.deviceReadiness = $readiness }
+    if ($secResult) {
+        $report.securityResult = $secResult
+        if ($secResult.state -notin 'protectionActive', 'notSelected') { $report.remainingTasks = @(@($report.remainingTasks) + "Security: $($secResult.state). $($secResult.message)") }
+    }
+    $officeDetails = Get-WddOfficeDetails $Manifest $State $Snapshot
+    if ($officeDetails) { $report.officeDetails = $officeDetails }
+    if ($State['preSecurityHooks']) { $report.integrationHooks = @($State['preSecurityHooks']) }
+    $prim = Join-Path $Paths.Root 'reports\deployment-report-primary.txt'
+    if (Test-Path -LiteralPath $prim) { $report.logs['primaryReport'] = $prim }
     Write-WddReport $report $Paths
     $now = (Get-WddNow).ToString('o')
     Write-WddJson $Paths.Marker ([ordered]@{ status = $overall; finishedUtc = $now; report = $Paths.ReportJson })

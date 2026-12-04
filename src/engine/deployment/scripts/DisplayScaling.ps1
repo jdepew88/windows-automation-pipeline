@@ -21,6 +21,15 @@
          report its native resolution, or a computer still using the basic display driver.
       4. Writes <dataRoot>\reports\display-scaling.json and returns the summary for the report.
 
+    Post-deployment 5 (1.1.0): runs after the graphics readiness check (Get-WddDeviceReadiness in
+    Complete-Deployment.ps1, passed as -Graphics). While Windows still uses the Microsoft Basic Display
+    Adapter the step is Deferred with the reason (nothing is written; the resolution of the generic
+    driver is not the display's own). The result also says what was requested, what is set now
+    (actual, read back), whether a sign-out is still needed and whether it is verified, plus the
+    current and the monitor's recommended (EDID preferred) mode when they are reported. It is
+    idempotent: the finalization calls it again and a value already set is AlreadySet. The profile's
+    fixed value (the owner default is 125%) is used as it is; no other value is substituted.
+
     The resolution is never changed. Nothing is undocumented: no per-monitor DpiValue keys.
     Every access to Windows goes through Get-WdscDisplays, Get-WdscVideoControllers and
     Invoke-WdscUserRegistry, so the tests replace exactly those; with WDB_NO_SYSTEM_CHANGES set they
@@ -28,7 +37,7 @@
 #>
 Set-StrictMode -Version 2.0
 
-$script:WdscVersion = '1.0.0'
+$script:WdscVersion = '1.1.0'
 $script:WdscSteps = @(100, 125, 150, 175, 200, 225, 250, 300)
 $script:WdscDefaultResolutionRules = @(
     @{ maxShortSide = 800; percent = 100 }, @{ maxShortSide = 1200; percent = 125 }, @{ maxShortSide = 1600; percent = 125 },
@@ -118,6 +127,8 @@ function Get-WdscRuleSet {
 function Get-WdscScale {
     param([hashtable] $Display, [hashtable] $Rules)
     $w = [int] $Display.width; $h = [int] $Display.height
+    # Post-deployment 5: a fixed value does not depend on the resolution (a display without EDID still gets it).
+    if ($Rules.rule -eq 'fixed' -and ($w -le 0 -or $h -le 0)) { return @{ percent = [int] $Rules.fixed; basis = 'fixed'; ppi = $null; diagonalInches = $null; reason = "Fixed value chosen in the deployment profile ($($Rules.fixed)%); the display does not report its native resolution." } }
     if ($w -le 0 -or $h -le 0) { return @{ percent = $null; basis = 'unknown'; ppi = $null; diagonalInches = $null; reason = 'The native resolution is not reported (no EDID); Windows keeps its own choice.' } }
     $wc = [double] $Display.widthCm; $hc = [double] $Display.heightCm
     $diagCm = $(if ($wc -gt 0 -and $hc -gt 0) { [Math]::Sqrt($wc * $wc + $hc * $hc) } else { 0 })
@@ -141,6 +152,9 @@ function Get-WdscScale {
 # The step
 # ------------------------------------------------------------------------------------------------
 
+<# The current boot (DeploymentCommon's Get-WddBootTime), or '' when it cannot be read. #>
+function Get-WdscBootUtc { if (Get-Command Get-WddBootTime -ErrorAction SilentlyContinue) { try { return (Get-WddBootTime).ToString('o') } catch { } }; return '' }
+
 <# The deployment user's SID from the deployment state (the account that started it), or ''. #>
 function Get-WdscUserSid {
     param([hashtable] $State)
@@ -152,14 +166,21 @@ function Get-WdscUserSid {
 <#
     Sets display scaling as described above. Never throws; returns the summary (also written to
     reports\display-scaling.json):
-      status  Applied | AlreadySet | KeptWindowsRecommendation | ManualFollowUp | Failed | Skipped
+      status  Applied | AlreadySet | KeptWindowsRecommendation | Deferred | ManualFollowUp | Failed | Skipped
+      requested (percent or $null), actual (percent read back, $null when not read), signOutRequired,
+      verified (actual = requested), deferredReason, currentResolution, recommendedResolution.
+    -Graphics: the graphics readiness (Get-WddGraphicsReadiness); without it the adapters are read here.
 #>
 function Invoke-WddDisplayScaling {
-    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State)
+    param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State, $Graphics = $null)
     $now = $(if (Get-Command Get-WddNow -ErrorAction SilentlyContinue) { (Get-WddNow).ToString('o') } else { (Get-Date).ToUniversalTime().ToString('o') })
-    $r = [ordered]@{ engineVersion = $script:WdscVersion; checkedUtc = $now; status = ''; percent = $null; logPixels = $null; rule = ''; user = ''; displays = @(); adapters = @(); message = ''; detail = ''; followUp = ''; takesEffect = 'next sign-in' }
+    $r = [ordered]@{ engineVersion = $script:WdscVersion; checkedUtc = $now; status = ''; percent = $null; logPixels = $null; rule = ''; user = ''; displays = @(); adapters = @(); message = ''; detail = ''; followUp = ''; takesEffect = 'next sign-in'
+                     requested = $null; actual = $null; signOutRequired = $false; verified = $false; deferredReason = ''; graphicsState = ''; currentResolution = ''; recommendedResolution = ''; resolutionChanged = $false }
     $rules = Get-WdscRuleSet $Manifest
     $r.rule = $rules.rule
+    if ($Graphics -is [System.Collections.IDictionary]) {
+        $r.graphicsState = [string] $Graphics['state']; $r.currentResolution = [string] $Graphics['resolution']; $r.recommendedResolution = [string] $Graphics['recommended']
+    }
     try {
         # The adapters return their list with the comma operator: assign first, then make sure it is an array.
         $adapters = Get-WdscVideoControllers; $adapters = @($adapters | Where-Object { $_ -is [hashtable] })
@@ -175,9 +196,14 @@ function Invoke-WddDisplayScaling {
         $r.displays += , ([ordered]@{ name = [string] $d.name; width = [int] $d.width; height = [int] $d.height; diagonalInches = $s.diagonalInches; ppi = $s.ppi; percent = $s.percent; basis = $s.basis; reason = $s.reason })
     }
     $values = @($r.displays | ForEach-Object { $_.percent } | Select-Object -Unique)
-    if ($adapters.Count -and @($adapters | Where-Object { -not $_.basic }).Count -eq 0) {
-        $r.status = 'ManualFollowUp'; $r.message = 'The graphics driver is not installed yet (Microsoft Basic Display Adapter); scaling is left to Windows.'
-        $r.followUp = 'Install the graphics driver, then check Settings > System > Display > Scale.'
+    if ($rules.rule -eq 'fixed') { $r.requested = [int] $rules.fixed } elseif ($values.Count -eq 1 -and $null -ne $values[0]) { $r.requested = [int] $values[0] }
+    $basicOnly = $(if ($Graphics -is [System.Collections.IDictionary] -and [string] $Graphics['state'] -in 'ready', 'basicDisplay') { [string] $Graphics['state'] -eq 'basicDisplay' } else { $adapters.Count -and @($adapters | Where-Object { -not $_.basic }).Count -eq 0 })
+    if ($basicOnly) {
+        # Post-deployment 5: deferred, not a failure: the generic driver offers only limited modes, so scaling waits for the graphics driver.
+        $r.status = 'Deferred'; $r.graphicsState = 'basicDisplay'
+        $r.deferredReason = "Windows still uses the Microsoft Basic Display Adapter (no vendor graphics driver), so the display's own resolution is not available$(if ($r.currentResolution) { " (current mode $($r.currentResolution))" }). Scaling$(if ($null -ne $r.requested) { " $($r.requested)%" }) is applied once the graphics driver is installed."
+        $r.message = 'Display scaling is deferred until the graphics driver is installed (Microsoft Basic Display Adapter).'
+        $r.followUp = "Install the graphics driver, then set Settings > System > Display > Scale$(if ($null -ne $r.requested) { " to $($r.requested)%" }) (or run the deployment's finalization again)."
     } elseif (-not $displays.Count) {
         $r.status = 'ManualFollowUp'; $r.message = 'No active display was found; scaling is left to Windows.'
         $r.followUp = 'Check Settings > System > Display > Scale with the display connected.'
@@ -195,8 +221,8 @@ function Invoke-WddDisplayScaling {
         $r.followUp = 'Adjust Settings > System > Display > Scale if text looks too small or too large.'
     } else {
         $pct = [int] $values[0]
-        if ($script:WdscSteps -notcontains $pct) { $pct = 125 }
-        $r.percent = $pct; $r.logPixels = [int] [Math]::Round(96 * $pct / 100)
+        if ($script:WdscSteps -notcontains $pct) { $r.detail = "$pct% is not one of Windows' scaling steps; 125% is used instead."; $pct = 125 }
+        $r.percent = $pct; if ($null -eq $r.requested) { $r.requested = $pct }; $r.logPixels = [int] [Math]::Round(96 * $pct / 100)
         $sid = Get-WdscUserSid $State
         $r.user = $(if ($State -and $State.ContainsKey('initializedBy')) { [string] $State['initializedBy'] } else { '' })
         if (-not $sid) {
@@ -207,15 +233,22 @@ function Invoke-WddDisplayScaling {
                 $cur = Invoke-WdscUserRegistry -Operation Get -Sid $sid
                 if ($null -ne $cur.LogPixels -and [int] $cur.LogPixels -eq $r.logPixels -and [int] $cur.Win8DpiScaling -eq 1) {
                     $r.status = 'AlreadySet'; $r.message = "Scaling is already $pct%."
+                    $r.actual = [int] [Math]::Round([int] $cur.LogPixels * 100 / 96)
+                    # Idempotent re-apply: a sign-out announced by an earlier run that wrote the value is still owed
+                    # in the same boot (a restart signs the user out).
+                    $prev = $(if ($State -and $State['display'] -is [System.Collections.IDictionary]) { $State['display'] } else { $null })
+                    $r.signOutRequired = [bool] ($prev -and [bool] $prev['signOutRequired'] -and [int] $prev['percent'] -eq $pct -and [string] $prev['bootUtc'] -and [string] $prev['bootUtc'] -eq (Get-WdscBootUtc))
                 } else {
                     $null = Invoke-WdscUserRegistry -Operation Set -Sid $sid -LogPixels $r.logPixels
                     $after = Invoke-WdscUserRegistry -Operation Get -Sid $sid
+                    if ($null -ne $after.LogPixels) { $r.actual = [int] [Math]::Round([int] $after.LogPixels * 100 / 96) }
                     if ($null -ne $after.LogPixels -and [int] $after.LogPixels -eq $r.logPixels) {
-                        $r.status = 'Applied'; $r.message = "Scaling set to $pct% for the deployment account (takes effect at the next sign-in)."
+                        $r.status = 'Applied'; $r.message = "Scaling set to $pct% for the deployment account (takes effect at the next sign-in)."; $r.signOutRequired = $true
                     } else {
                         $r.status = 'Failed'; $r.message = "Scaling $pct% was written but does not read back."; $r.followUp = "Set Settings > System > Display > Scale to $pct%."
                     }
                 }
+                $r.verified = ($null -ne $r.actual -and [int] $r.actual -eq $pct)
                 if ($r.status -in 'Applied', 'AlreadySet') { $r.followUp = "Windows shows this as custom scaling; Settings > System > Display offers ""Turn off custom scaling and sign out"" to return to Windows' per-display choice." }
             } catch {
                 # Review fix: the exception text (which can contain a profile path) stays in the local
@@ -241,7 +274,7 @@ function Save-WdscResult {
             if (Get-Command Write-WddJson -ErrorAction SilentlyContinue) { Write-WddJson $file $Result }
         } catch { }
     }
-    if ($State) { $State['display'] = [ordered]@{ status = $Result.status; percent = $Result.percent; message = $Result.message; checkedUtc = $Result.checkedUtc } }
+    if ($State) { $State['display'] = [ordered]@{ status = $Result.status; percent = $Result.percent; requested = $Result['requested']; actual = $Result['actual']; signOutRequired = [bool] $Result['signOutRequired']; verified = [bool] $Result['verified']; bootUtc = (Get-WdscBootUtc); message = $Result.message; checkedUtc = $Result.checkedUtc } }
     if (Get-Command Write-WddLog -ErrorAction SilentlyContinue) { Write-WddLog "Display scaling: $($Result.status). $($Result.message)" $(if ($Result.status -in 'Applied', 'AlreadySet', 'KeptWindowsRecommendation') { 'INFO' } else { 'WARN' }) }
     return $Result
 }

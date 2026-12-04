@@ -16,7 +16,7 @@ import type { Profile } from '../schema/profile';
 
 export const DISPLAY_SCRIPT = 'scripts/common/DisplayScaling.ps1';
 export const DISPLAY_REPORT = 'reports\\display-scaling.json';
-export const DISPLAY_ENGINE_VERSION = '1.0.0';
+export const DISPLAY_ENGINE_VERSION = '1.1.0';
 
 /** Scaling steps Windows offers in Settings (percent) and the LogPixels value for each. */
 export const SCALE_STEPS = [100, 125, 150, 175, 200, 225, 250, 300] as const;
@@ -116,7 +116,7 @@ export function displayManifest(p: Profile) {
     fixedPercent: p.display.rule === 'fixed' ? p.display.fixedPercent : null,
     resolutionRules: RESOLUTION_RULES.map((r) => ({ maxShortSide: Number.isFinite(r.maxShortSide) ? r.maxShortSide : null, percent: r.percent })),
     densityRules: DENSITY_RULES,
-    when: 'Finalization, after Windows Update, the driver stage and their restarts',
+    when: 'Finalization, after Windows Update, the driver stage, their restarts and the graphics readiness check (deferred while Windows uses the Microsoft Basic Display Adapter)',
     mechanism: 'HKCU\\Control Panel\\Desktop LogPixels + Win8DpiScaling (Windows custom scaling) for the deployment user; only one display or identical values',
     report: DISPLAY_REPORT,
     takesEffect: 'next sign-in',
