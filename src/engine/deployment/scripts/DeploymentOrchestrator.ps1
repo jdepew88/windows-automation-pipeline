@@ -221,16 +221,17 @@ function Get-WddRestartNeed {
         if ($dev.Count) { $reasons += "$($dev.Count) device(s) need a restart to finish installing their driver ($((@($dev | ForEach-Object { [string] $_['name'] }) | Select-Object -First 3) -join ', '))" }
     } catch { }
     # Schema 16: restart requests of the engines (valid in this boot only).
+    $requested = $false
     if ($Paths) {
         $all = Get-WddRestartRequests $Paths
-        foreach ($r in @(@($all) | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['valid'] })) { $reasons += "$($r.owner) requested a restart$(if ($r.reason) { ": $($r.reason)" })" }
+        foreach ($r in @(@($all) | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['valid'] })) { $reasons += "$($r.owner) requested a restart$(if ($r.reason) { ": $($r.reason)" })"; $requested = $true }
     }
     foreach ($s in @($Snapshot.stages)) {
         if ($s.state -ne 'Final' -or $s.result -isnot [hashtable] -or -not $s.result.ContainsKey('packages')) { continue }
         $apps = @(@($s.result['packages']) | Where-Object { $_ -is [hashtable] -and [string] $_['status'] -eq 'RequiresRestart' })
         if ($apps.Count) { $reasons += "$($apps.Count) application(s) need a restart to finish ($((@($apps | ForEach-Object { [string] $_['name'] }) | Select-Object -First 3) -join ', '))" }
     }
-    return @{ Required = ($reasons.Count -gt 0); Reasons = $reasons }
+    return @{ Required = ($reasons.Count -gt 0); Reasons = $reasons; Requested = $requested }
 }
 
 <#
@@ -266,11 +267,23 @@ function Step-WddRestartCoordinator {
         return $rc.status
     }
     $rc.reasons = @($need.Reasons)
-    if ([int] $rc['restarts'] -ge $max) {
+    # Schema 16: restarts an engine requested (each engine enforces its own maxReboots before asking)
+    # have their own bound, requestedRestarts; coordinatedRestarts limits the restarts the monitor
+    # decides on its own (Windows still pending after the stages).
+    $reqMax = Get-WddOrchestratorLimit $Manifest 'requestedRestarts' 15
+    $overLimit = $(if ($need.Requested) { [int] $rc['requestRestarts'] -ge $reqMax } else { [int] $rc['ownRestarts'] -ge $max -or ([int] $rc['restarts'] -ge $max -and -not $rc.ContainsKey('ownRestarts')) })
+    if ($overLimit) {
+        if ($need.Requested) { $max = $reqMax }
         if ($rc['status'] -ne 'LimitReached') {
             $rc.message = "Windows still needs a restart ($(@($need.Reasons) -join '; ')) after $max automatic restart(s); no further automatic restart (restart-loop protection). Restart the computer once by hand, then check the report."
             Add-WddActivity $Paths $rc.message 'error'
             Write-WddEvent 3010 $rc.message 'Error'
+        }
+        # Schema 16: engines waiting for their requested restart stop waiting (they report it as a follow-up).
+        if ($need.Requested -and $Paths['RestartDeclined']) {
+            $b = $(try { (Get-WddBootTime).ToString('o') } catch { '' })
+            $d = Read-WddJson $Paths.RestartDeclined
+            if ($d -isnot [hashtable] -or [string] $d['bootTimeUtc'] -ne $b) { try { Write-WddJson $Paths.RestartDeclined ([ordered]@{ declinedUtc = (Get-WddNow).ToString('o'); bootTimeUtc = $b; reason = "restart limit reached ($max)"; reasons = @($need.Reasons) }) } catch { } }
         }
         $rc.status = 'LimitReached'
         return $rc.status
@@ -311,6 +324,7 @@ function Step-WddRestartCoordinator {
     try {
         $reason = "Windows needs a restart ($(@($need.Reasons) -join '; '))"
         $rc.restarts = [int] $rc['restarts'] + 1
+        if ($need.Requested) { $rc.requestRestarts = [int] $rc['requestRestarts'] + 1; if (-not $rc.ContainsKey('ownRestarts')) { $rc.ownRestarts = 0 } } else { $rc.ownRestarts = [int] $rc['ownRestarts'] + 1 }
         $rc.status = 'Restarting'; $rc.blockers = @(); $rc.blockedBy = ''; $rc.lastRestartBoot = $boot; $rc.lastRestartUtc = $now.ToString('o'); $rc.pendingSinceUtc = $null
         $rc.history = @(@(@($rc['history']) | Where-Object { $_ }) + @([ordered]@{ atUtc = $now.ToString('o'); reasons = @($need.Reasons); restart = [int] $rc.restarts }) | Select-Object -Last 20)
         $rc.message = "$reason. Restarting the computer (automatic restart $($rc.restarts) of at most $max); the deployment continues after the restart."
@@ -616,7 +630,8 @@ function Invoke-WddMonitor {
         $deadlineReached = [bool] ($deadline -and (Get-WddNow) -ge $deadline)
         # Schema 16: tell the Windows Update lifecycle when the deployment enters finalization (also
         # 3 hours before the deadline, so the final search still fits).
-        if (-not $deadlineReached) {
+        # At the deadline itself too: a Windows Update stage never told to finish would keep its task.
+        & {
             $near = [bool] ($deadline -and (Get-WddNow) -ge $deadline.AddHours(-3))
             try { $fin = Step-WddFinalizationSignal $manifest $Paths $state $snapshot -DeadlineNear:$near; if ($fin) { $snapshot.finalization = $fin } } catch { Write-WddLog "Finalization signal: $($_.Exception.Message)" 'WARN' }
         }

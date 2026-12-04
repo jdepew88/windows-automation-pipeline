@@ -27,7 +27,7 @@ import { ALLOWED_SIGNERS_FILE, ENGINE_RELEASE, RELEASE_DIR, RELEASE_MANIFEST_FIL
 import { verifyText } from '../release/verify-text';
 import { migrationActive, settingsRestoreActive } from '../migration/plan';
 import { adapterById } from '../migration/adapters';
-import { allProfiles, effectiveDevices, resolveSelection } from '../applications/selection';
+import { allProfiles, effectiveDevices, manualItems, resolveSelection } from '../applications/selection';
 import { DRIVER_STAGE, DRIVER_FINAL_STATUSES } from '../drivers/contract';
 import { DRIVER_ENGINE_VERSION, DRIVER_TASK_NAME, EMBEDDED_DRIVER_FILES, MEDIA_DRIVERS_DIR, MEDIA_WINPE_DRIVERS_DIR, driverAssets, driverTiming, driversActive } from '../drivers';
 import { isEffective, PHASES } from '../../features/scripts';
@@ -120,6 +120,8 @@ export const ORCHESTRATOR_LIMITS = {
   graceHours: 24,
   /** Orchestrator 1.3.0: restarts the monitor itself does when Windows still needs one (restart-loop limit). */
   coordinatedRestarts: 3,
+  /** Schema 16: restarts the engines requested (restartOwner = orchestrator); each engine also keeps its own maxReboots. */
+  requestedRestarts: 15,
   /** Warning shown before such a restart. */
   restartWarningSeconds: 120,
   /** How long a needed restart may stay blocked before the deployment finishes and reports it. */
@@ -575,6 +577,11 @@ export function buildManifest(p: Profile) {
             applications: p.applications.coordination,
           },
         }
+      : {}),
+    // Schema 16: a primary antivirus selected as a manual follow-up (Bitdefender Antivirus Free cannot be
+    // installed unattended): named in the security result instead of "nothing selected".
+    ...(applicationsActive(p) && manualItems(resolveSelection(p.applications.selection)).some((x) => x.catalog?.conflictGroup === 'realtime-antivirus')
+      ? { securityManual: manualItems(resolveSelection(p.applications.selection)).filter((x) => x.catalog?.conflictGroup === 'realtime-antivirus').map((x) => x.displayName) }
       : {}),
     temporaryOverrides: {
       preventSleep: p.system.preventSleepDuringDeployment && deploymentActive(p),

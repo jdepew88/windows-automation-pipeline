@@ -38,6 +38,14 @@ test('Quick Deployment: Defender recommended, one third-party antivirus installe
   await expect(sec.locator('[data-security="avira"] input')).not.toBeChecked();
   await sec.locator('[data-security="defender"] input').check();
   await expect(sec.locator('[data-security="avg"] input')).not.toBeChecked();
+  // Malwarebytes is not a primary antivirus: it can stay next to Defender, and Defender stays the choice.
+  await sec.locator('[data-security="malwarebytes"] input').check();
+  await expect(sec.locator('[data-security="defender"] input')).toBeChecked();
+  await sec.locator('[data-security="defender"] input').check();
+  await expect(sec.locator('[data-security="malwarebytes"] input')).toBeChecked();
+  await sec.locator('[data-security="malwarebytes"] input').uncheck();
+  // Bitdefender Antivirus Free: offered as a manual follow-up (cannot be installed unattended).
+  await expect(sec.locator('[data-security="bitdefender-free"], [data-security^="bitdefender"]').first()).toBeVisible();
   await wiz(page).locator('[data-wiz="go-review"]').click();
   const updates = wiz(page).getByTestId('review-updates');
   await expect(updates).toContainText('Kept open for the whole deployment');

@@ -590,6 +590,13 @@ function Get-WddSecurityResult {
         $res.activeProtection = @($res.securityCenter.antivirus | Where-Object { $_.enabled } | ForEach-Object { $_.name })
     }
     $active = $(if (@($res.activeProtection).Count) { "Windows Security reports protection on: $(@($res.activeProtection) -join ', ')." } elseif ($res.securityCenter.read) { 'Windows Security reports no antivirus with protection on.' } else { "Windows Security could not be read ($($res.securityCenter.error))." })
+    $manualAv = @(@($Manifest['securityManual']) | Where-Object { $_ } | ForEach-Object { [string] $_ })
+    if (-not $stage -and $manualAv.Count) {
+        $res.state = 'manualFollowUp'
+        $res.manual = @($manualAv)
+        $res.message = "$($manualAv -join ', ') was selected as a manual follow-up (it cannot be installed unattended): install it by hand after the deployment. Microsoft Defender Antivirus protects the computer until then. $active"
+        return $res
+    }
     if (-not $stage) {
         $res.state = 'notSelected'
         $res.message = "No third-party security software was selected; Microsoft Defender Antivirus (part of Windows) is the protection. $active"
@@ -738,7 +745,8 @@ function Write-WddPrimaryReport {
     $dir = Join-Path $Paths.Root 'reports'
     $json = Join-Path $dir 'deployment-report-primary.json'; $text = Join-Path $dir 'deployment-report-primary.txt'
     $out = [ordered]@{ status = ''; json = $json; text = $text; exported = ''; message = '' }
-    if ((Test-Path -LiteralPath $json) -or (Test-Path -LiteralPath $text)) { $out.status = 'AlreadyWritten'; $out.message = 'The primary report exists and is never overwritten.'; return $out }
+    # Both files written: never again. One missing (a failure between the two): only that one is created.
+    if ((Test-Path -LiteralPath $json) -and (Test-Path -LiteralPath $text)) { $out.status = 'AlreadyWritten'; $out.message = 'The primary report exists and is never overwritten.'; return $out }
     try {
         if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
         $hooks = Invoke-WddPreSecurityHooks $Manifest $Paths $State
@@ -763,6 +771,7 @@ function Write-WddPrimaryReport {
         # Write-once: CreateNew fails if another run wrote the file meanwhile.
         # JSON without a byte order mark (as Write-WddJson), the text with one (as Write-WddReport).
         foreach ($pair in @(@($json, ($report | ConvertTo-Json -Depth 12), $false), @($text, (Format-WddReport $report), $true))) {
+            if (Test-Path -LiteralPath $pair[0]) { continue }
             $enc = New-Object System.Text.UTF8Encoding([bool] $pair[2])
             $pre = $enc.GetPreamble(); $b = $enc.GetBytes([string] $pair[1])
             $fs = [IO.File]::Open($pair[0], [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)

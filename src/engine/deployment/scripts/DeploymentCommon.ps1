@@ -322,6 +322,8 @@ function Get-WddPaths {
         # the finalization signal for the Windows Update lifecycle and its ready marker.
         RestartRequests = Join-Path $state 'restart-requests'
         FinalizeSignal  = Join-Path $state 'finalize-requested.json'
+        # Written when the restart limit is reached: engines waiting for a restart continue and report it.
+        RestartDeclined = Join-Path $state 'restart-declined.json'
         UpdatesReady    = Join-Path $state 'windows-update.ready.json'
         Reports       = $reports
         ReportJson    = Join-Path $reports 'deployment-report.json'
@@ -862,7 +864,10 @@ function Get-WddRestartRequests {
             $r = Read-WddJson $f.FullName
             if ($r -isnot [hashtable]) { continue }
             $rb = ConvertTo-WddDate $r['bootTimeUtc']
-            $valid = [bool] ($boot -and $rb -and [Math]::Abs(($rb - $boot).TotalSeconds) -le 2)
+            # 240 s: Windows may correct its clock after the boot (LastBootUpTime moves), while two boots of a
+            # deployment are always further apart (the coordinator announces a restart at least one monitor
+            # interval before doing it).
+            $valid = [bool] ($boot -and $rb -and [Math]::Abs(($rb - $boot).TotalSeconds) -le 240)
             $list += [ordered]@{ owner = $(if ($r['owner']) { [string] $r['owner'] } else { $f.BaseName }); reason = [string] $r['reason']; requestedUtc = [string] $r['requestedUtc']; valid = $valid; file = $f.FullName }
         }
     }

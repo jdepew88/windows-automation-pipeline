@@ -32,7 +32,7 @@ Quick Deployment or in Advanced, which edit the same configuration:
 | Application coordination | **Install while Windows Update continues** (concurrent) | Advanced › Applications |
 | Application runtime allowance | **8 h** for a full catalog (the 4 h default is a safeguard, not a target; the review shows the recommendation for the selection) | Advanced › Applications |
 | Microsoft Office | As before, **OneNote excluded** | Office |
-| Security | **Bitdefender Antivirus Free explicitly selected**; no other primary antivirus | Applications › Security protection |
+| Security | **Bitdefender Antivirus Free selected as a manual follow-up** (see the note below); no other primary antivirus; Microsoft Defender stays on | Applications › Security protection |
 | Deployment monitor | On (this computer only) | Advanced › Deployment |
 | Reports | Detailed technician report on | Advanced › Verification |
 
@@ -44,6 +44,31 @@ Quick Deployment or in Advanced, which edit the same configuration:
 - Security software: Bitdefender, installed last.
 - Runtime: 8 h, not below the recommendation.
 - The note that the website has **not** tested the target computer.
+
+> **Bitdefender Antivirus Free cannot be installed unattended** (research 2026-12-03,
+> docs/post-deployment-5/security-products.md):
+>
+> - The only WinGet package is a 2022 manifest of the online agent `bitdefender_online.exe`, which
+>   has no silent mode.
+> - The free edition is installed through a Bitdefender Central account.
+> - The Microsoft Store listing is Bitdefender Total Security (a trial), a different edition, which
+>   WDB never installs in its place.
+>
+> WDB therefore lists Bitdefender Free as a **manual follow-up**. It appears in the final report, and
+> Microsoft Defender protects the computer until you install Bitdefender by hand, after the
+> deployment. The automated "antivirus installed last" stage still applies to the products that do
+> install unattended (AVG, Avast, Malwarebytes, Avira with its warning). To exercise that stage in
+> this run, select one of them instead and note which.
+
+> **Graphics driver:** in deployment 4 the Windows Update search offered Intel chipset, network and
+> WLAN drivers, but **no NVIDIA display driver**. If that happens again:
+>
+> - the GTX 1080 stays on the Microsoft Basic Display Adapter;
+> - the report says `DevicesStillNeedDrivers`;
+> - display scaling is **deferred** (not applied at 1024 × 768);
+> - `Invoke-WindowsUpdateRetry.ps1 -Mode Status` points to RetryDrivers.
+>
+> Record whether Windows Update offered the NVIDIA driver at all.
 
 ## 2. The physical run: what to observe
 
@@ -84,9 +109,12 @@ Record a timestamp for each step. Photos of the monitor page are enough.
 18. [ ] **Primary report** written before the antivirus:
     - `C:\ProgramData\WindowsDeploymentBuilder\reports\deployment-report-primary.txt`;
     - it says the final security installation is pending.
-19. [ ] **Bitdefender Antivirus Free** installs at the very end (security stage). Its result is in
-    `reports\security-result.json`. Protection is reported active only if Windows Security confirms
-    it; if account setup is pending, it says so.
+19. [ ] **Security:**
+    - Bitdefender Free is listed as a manual follow-up and Microsoft Defender is reported active.
+    - If an unattended antivirus was selected instead, it installs at the very end (security stage).
+      Its result is in `reports\security-result.json`.
+    - Protection is reported active only when Windows Security confirms it.
+    - Pending account setup is reported as such.
 20. [ ] The power plan is restored, the final report is written, and the deployment tasks are
     removed.
 21. [ ] Reports and the recovery tool remain available after Bitdefender. If anything is

@@ -234,6 +234,14 @@ export function validate(p: Profile, issues: Issue[]): void {
       `${w.drivers === 'resolveMissing' ? 'Resolving missing drivers' : 'Installing drivers'} conflicts with "Do not include drivers with Windows quality updates": that policy hides drivers from Windows Update. Turn the policy off or choose another driver option.`,
     );
   }
+  // Schema 16: "after Windows Update" waits for the stage to be final, and a stage kept open until
+  // finalization becomes final only after the applications: the two would wait for each other.
+  if (w.lifecycle === 'untilFinalization' && p.applications.enabled && p.applications.coordination === 'updatesFirst') {
+    err(
+      'applications.coordination',
+      'Applications "after Windows Update has finished" cannot be combined with Windows Update kept open until finalization (the stage finishes only after the applications). Install applications while Windows Update continues, or use the single-run lifecycle.',
+    );
+  }
   const { invalid } = parseKbList(w.excludedKbs);
   if (invalid.length > 0) err('windowsUpdate.excludedKbs', `Not a KB number: ${invalid.slice(0, 5).join(', ')}. Use the form KB5034441.`);
 }

@@ -151,7 +151,9 @@ export function securityProducts(): CatalogEntry[] {
  * (the existing conflict group enforces it). Selecting one only adds it to the final security stage.
  */
 export function securityPanel(mutate: (fn: (s: ApplicationsSelection) => void) => void) {
-  const list = h('div', { class: 'security-choices', 'data-testid': 'security-choices' });
+  // One radio group per panel (Quick and Advanced editors can be in the page at the same time).
+  const group = uid('security-choice');
+  const list = h('fieldset', { class: 'security-choices', 'data-testid': 'security-choices' }, h('legend', { class: 'sr-only' }, 'Security protection'));
   const el = h(
     'div',
     { class: 'apps-block security-block', id: 'app-security', 'data-testid': 'app-security' },
@@ -172,7 +174,8 @@ export function securityPanel(mutate: (fn: (s: ApplicationsSelection) => void) =
   );
   function sync(sel: ApplicationsSelection, r: SelectionResult): void {
     const planned = new Set(r.packages.map((p) => p.key));
-    const chosen = securityProducts().filter((e) => planned.has(entryKey(e)));
+    const primary = (e: CatalogEntry) => e.conflictGroup === 'realtime-antivirus';
+    const chosen = securityProducts().filter((e) => primary(e) && planned.has(entryKey(e)));
     const defenderId = uid('sec');
     const rows: HTMLElement[] = [
       h(
@@ -181,9 +184,10 @@ export function securityPanel(mutate: (fn: (s: ApplicationsSelection) => void) =
         h('input', {
           type: 'radio',
           id: defenderId,
-          name: 'security-choice',
+          name: group,
           checked: chosen.length === 0,
-          onchange: () => mutate((s) => { for (const e of securityProducts()) { const ref = catalogRef(e); if (ref) removePackage(s, entryKey(e)); } }),
+          // Only the primary real-time antivirus products: Malwarebytes may stay next to Defender.
+          onchange: () => mutate((s) => { for (const e of securityProducts()) if (primary(e)) removePackage(s, entryKey(e)); }),
         }),
         h('span', {}, h('strong', {}, 'Microsoft Defender only (recommended)'), h('span', { class: 'choice-desc' }, ' Built into Windows; nothing to install.')),
       ),
@@ -191,22 +195,22 @@ export function securityPanel(mutate: (fn: (s: ApplicationsSelection) => void) =
     for (const e of securityProducts()) {
       const id = uid('sec');
       const on = planned.has(entryKey(e));
-      const primary = e.conflictGroup === 'realtime-antivirus';
+      const isPrimary = primary(e);
       rows.push(
         h(
           'label',
           { class: `security-choice${on ? ' on' : ''}`, for: id, 'data-security': e.id },
           h('input', {
-            type: primary ? 'radio' : 'checkbox',
+            type: isPrimary ? 'radio' : 'checkbox',
             id,
-            name: primary ? 'security-choice' : undefined,
+            name: isPrimary ? group : undefined,
             checked: on,
             onchange: (ev: Event) => {
               const want = (ev.target as HTMLInputElement).checked;
               const ref = catalogRef(e);
               if (!ref) return;
               mutate((s) => {
-                if (want && primary) for (const other of securityProducts()) if (other.id !== e.id && other.conflictGroup === 'realtime-antivirus') removePackage(s, entryKey(other));
+                if (want && isPrimary) for (const other of securityProducts()) if (other.id !== e.id && other.conflictGroup === 'realtime-antivirus') removePackage(s, entryKey(other));
                 if (want) addPackage(s, ref);
                 else removePackage(s, entryKey(e));
               });
@@ -225,7 +229,7 @@ export function securityPanel(mutate: (fn: (s: ApplicationsSelection) => void) =
       );
     }
     void sel;
-    patchChildren(list, rows);
+    patchChildren(list, [list.querySelector('legend'), ...rows]);
   }
   return { el, sync };
 }

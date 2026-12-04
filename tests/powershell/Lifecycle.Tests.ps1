@@ -158,6 +158,42 @@ Test-Scenario 'restart requests: one from an earlier boot is no reason to restar
     Assert-True (-not $need.Required) 'not required'
 }
 
+Test-Scenario 'restart requests have their own bound: more than three engine restarts are done; at the bound the engines are told to continue' {
+    Initialize-Embedded | Out-Null
+    Set-UpdateMonitoring
+    $st = Get-State
+    $st.restartCoordinator = @{ restarts = 5; ownRestarts = 0; requestRestarts = 5; status = 'NotRequired'; reasons = @(); blockers = @(); history = @() }
+    Save-WddState $script:Paths $st
+    New-RestartRequest 'windowsUpdate' 'KB5099998 requires a restart' $script:SimBoot
+    [void] (Invoke-WddMonitor $script:Paths)
+    $script:SimNow = $script:SimNow.AddMinutes(5)
+    [void] (Invoke-WddMonitor $script:Paths)
+    Assert-Equal $script:SimRestarts.Count 1 'sixth restart done (engine requests are not limited by coordinatedRestarts = 3)'
+    $rc = (Read-WddJson $script:Paths.State).restartCoordinator
+    Assert-Equal "$($rc.restarts) $($rc.requestRestarts) $($rc.ownRestarts)" '6 6 0' 'counted as a requested restart'
+    # At the bound: LimitReached and the declined marker for this boot.
+    Invoke-SimBoot
+    $st = Get-State
+    $st.restartCoordinator.requestRestarts = 15
+    Save-WddState $script:Paths $st
+    New-RestartRequest 'applications' 'Visual C++ requires a restart' $script:SimBoot
+    [void] (Invoke-WddMonitor $script:Paths)
+    Assert-Equal (Read-WddJson $script:Paths.State).restartCoordinator.status 'LimitReached' 'limit reached'
+    $d = Read-WddJson $script:Paths.RestartDeclined
+    Assert-Equal (ConvertTo-WddDate $d.bootTimeUtc) $script:SimBoot 'declined for this boot'
+    Assert-Equal $script:SimRestarts.Count 1 'no further restart'
+}
+
+Test-Scenario 'deadline reached: the finalize signal is written so Windows Update does not keep its task' {
+    Initialize-Embedded | Out-Null
+    Set-UpdateMonitoring
+    Set-EngineStatus 'applications' 'Installing' 'Installing Steam' 50 60
+    $st = Get-State
+    $script:SimNow = (ConvertTo-WddDate $st.deadlineUtc).AddMinutes(1)
+    [void] (Invoke-WddMonitor $script:Paths)
+    Assert-True (Test-Path -LiteralPath $script:Paths.FinalizeSignal) 'signal written at the deadline'
+}
+
 Test-Scenario 'security last: the primary report is written before the security software is released' {
     $script:Fixture2 = Join-Path $Fixture 'security'
     $script:Manifest = Read-WddManifest (Join-Path $script:Fixture2 'usb\WindowsDeployment\deployment-manifest.json')

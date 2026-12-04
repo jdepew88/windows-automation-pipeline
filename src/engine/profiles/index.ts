@@ -103,6 +103,8 @@ export function importProfile(text: string): ImportResult {
   // Schema 16: applications that are no longer in the WDB catalog are named (kept, never installed, never substituted).
   const removed = catalogRemovals(resolveSelection(parsed.data.applications.selection));
   if (removed.message) warnings.push(removed.message);
+  const inProfiles = [...new Set(parsed.data.applications.selection.profiles.flatMap((ap) => ap.packages.map((ref) => catalogRemovals(resolveSelection({ ...parsed.data.applications.selection, selectedProfiles: [], added: [ref], removed: [] })).names).flat()))].filter((n) => !removed.names.includes(n));
+  if (inProfiles.length) warnings.push(`Saved profiles in this file name applications that are no longer in the WDB catalog: ${inProfiles.sort((a, b) => a.localeCompare(b)).join(', ')}. They are never installed and nothing replaces them.`);
   const missing = missingRedactedSecrets(parsed.data);
   if (missing.length) {
     warnings.push(`Passwords were left out of this profile when it was saved: enter ${missing.map((x) => REDACTED_LABEL[x]).join(' and ')} again before generating a package (or choose "no password" or another connection on purpose).`);
