@@ -196,6 +196,7 @@ test('connection: Ethernet, Wi-Fi or offline; the missing-network warning in ste
   await expect(warning).toBeHidden();
   await wiz(page).getByTestId('wiz-ssid').fill('Workshop');
   await wiz(page).getByTestId('wiz-wifi-password').fill('wifi-pass-123');
+  await wiz(page).getByTestId('wiz-wifi-password-confirm').fill('wifi-pass-123');
   await toReview(page);
   await expect(review.getByTestId('review-connectivity')).toHaveAttribute('data-readiness', 'wifi');
   await expect(review.getByTestId('review-network')).toContainText('Workshop');

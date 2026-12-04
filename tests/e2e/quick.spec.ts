@@ -237,6 +237,7 @@ test('Journey D: laptop with Android phone and iPad, location allowed, Wi-Fi con
   const ssid = 'Café "Guest" & <5G>';
   await wiz(page).getByTestId('wiz-ssid').fill(ssid);
   await wiz(page).getByTestId('wiz-wifi-password').fill('p@ss&<word>"1');
+  await wiz(page).getByTestId('wiz-wifi-password-confirm').fill('p@ss&<word>"1');
   await expect(wiz(page).getByTestId('wiz-wifi-password')).toHaveAttribute('type', 'password');
   await wiz(page).getByTestId('wiz-wifi-show').click();
   await expect(wiz(page).getByTestId('wiz-wifi-password')).toHaveAttribute('type', 'text');
@@ -404,6 +405,7 @@ test('Wi-Fi in Advanced: SSID and password on the same page, masked, consent bef
   await expect(page.locator('input[name="wifi.password"]')).toHaveAttribute('type', 'password');
   await page.locator('input[name="wifi.ssid"]').fill('Office');
   await page.locator('input[name="wifi.password"]').fill('advanced-secret-1');
+  await page.locator('input[name="wifi.passwordConfirm"]').fill('advanced-secret-1');
   await page.locator('.mode-switch [data-mode="quick"]').click();
   // Schema 12: the Wi-Fi details are at the bottom of step 1.
   await step(page, 'identity').locator('button').click();

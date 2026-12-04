@@ -136,6 +136,7 @@ test('validation errors are shown at the field and block output', async ({ page 
   await radio(page, 'wifi.mode', 'parameters').check();
   await page.locator('input[name="wifi.ssid"]').fill('Home');
   await page.locator('input[name="wifi.password"]').fill('short');
+  await page.locator('input[name="wifi.passwordConfirm"]').fill('short');
   await expect(field(page, 'wifi.password').locator('.issues .error')).toContainText('8–63');
   await expect(page.getByTestId('status')).toContainText('Cannot generate');
   // The sidebar flags the section and the overall state.
@@ -148,6 +149,7 @@ test('validation errors are shown at the field and block output', async ({ page 
   await page.getByTestId('status').getByRole('link', { name: 'Wi-Fi password' }).click();
   await expect(page.locator('input[name="wifi.password"]')).toBeVisible();
   await page.locator('input[name="wifi.password"]').fill('long enough');
+  await page.locator('input[name="wifi.passwordConfirm"]').fill('long enough');
   await expect(page.getByTestId('status')).toContainText('Ready');
   await expect(page.locator('.sidebar a.nav-item[data-target="section-wifi"] .nav-badge.err')).toHaveCount(0);
 });
