@@ -1621,11 +1621,16 @@ function Invoke-WsmOrganizer {
         $out.exitCode = 20
         $out.message = $msg
         $out.detail = $_.ScriptStackTrace
-        if ($ctx -and $ctx.reportPath) {
+        # The refusal is reported too: in the validated report folder, or (refused before validation) in an
+        # explicit -ReportPath that is not inside any 'Start Menu' folder.
+        $rp = ''
+        if ($ctx -and $ctx.reportPath) { $rp = $ctx.reportPath }
+        elseif ($P.ReportPath) { try { $full = [IO.Path]::GetFullPath($P.ReportPath).TrimEnd('\'); if ($full -notmatch '(?i)\\Start Menu(\\|$)' -and -not [IO.File]::Exists($full)) { $rp = $full } } catch { } }
+        if ($rp) {
             try {
-                if (-not [IO.Directory]::Exists($ctx.reportPath)) { [void] [IO.Directory]::CreateDirectory($ctx.reportPath) }
-                $rep = [ordered]@{ version = $script:WsmVersion; mode = $ctx.mode; preview = (-not $P.Apply); startedUtc = $started; durationMs = [int] $sw.ElapsedMilliseconds; status = 'refused'; exitCode = 20; message = $msg; counts = $null; actions = @(); backup = $null }
-                $out.reportPath = Join-Path $ctx.reportPath $(if ($P.Restore) { 'start-menu-organizer-restore.json' } else { 'start-menu-organizer.json' })
+                if (-not [IO.Directory]::Exists($rp)) { [void] [IO.Directory]::CreateDirectory($rp) }
+                $rep = [ordered]@{ version = $script:WsmVersion; mode = $(if ($ctx) { $ctx.mode } else { $P.Mode }); preview = (-not $P.Apply); startedUtc = $started; durationMs = [int] $sw.ElapsedMilliseconds; status = 'refused'; exitCode = 20; message = $msg; counts = $null; actions = @(); backup = $null }
+                $out.reportPath = Join-Path $rp $(if ($P.Restore) { 'start-menu-organizer-restore.json' } else { 'start-menu-organizer.json' })
                 Write-WsmJson $out.reportPath $rep
                 $out.report = $rep
             } catch { }

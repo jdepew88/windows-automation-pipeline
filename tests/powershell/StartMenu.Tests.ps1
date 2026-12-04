@@ -478,6 +478,8 @@ Test-Scenario 'running as SYSTEM: refused without -TargetUser; SYSTEM''s own Sta
     $r = Invoke-Org $script:Fx @{ Mode = 'Flatten'; Apply = $true; ReportPath = (Join-Path $script:Fx.base 'Rsys') }
     Assert-Equal $r.exitCode 20 'refused'
     Assert-True ($r.message -match 'requires -TargetUser') $r.message
+    Assert-Equal $r.report.status 'refused' 'the refusal is reported in -ReportPath'
+    Assert-True ([IO.File]::Exists((Join-Path $script:Fx.base 'Rsys\start-menu-organizer.json'))) 'refusal report file'
     foreach ($t in 'S-1-5-18', 'NT AUTHORITY\SYSTEM', 'SYSTEM', 'S-1-5-19') {
         Assert-Equal (Invoke-Org $script:Fx @{ TargetUser = $t; ReportPath = (Join-Path $script:Fx.base 'Rsys') }).exitCode 20 "-TargetUser $t refused"
     }
