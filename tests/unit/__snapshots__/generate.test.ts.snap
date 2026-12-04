@@ -1206,6 +1206,8 @@ $script:ConfigDefaults = @{
     restartRequests             = ''                     # '' = &lt;dataRoot&gt;\\state\\restart-requests
     restartOwner                = ''                     # 'orchestrator' = request restarts instead of restarting
     searchReason                = ''                     # forces the reason of every search record (Retry Windows Update: recovery)
+    restartRequestWaitMinutes   = 120                    # a restart request not honoured in this boot after this long ends the wait
+    restartRequestFinalizeWaitMinutes = 30               # the same while the deployment finalizes (0 = at once)
 }
 
 function Get-WduConfig {
@@ -2124,6 +2126,69 @@ function Add-WdbActivity {
 
 # endregion WDB coordination
 
+&lt;#
+    Engine 2.4.0 (integration review): two boot times are the same boot when they are within
+    BootToleranceSeconds (240 s) of each other, compared as parsed dates. LastBootUpTime moves when
+    Windows corrects its clock after starting, so string equality is not reliable. Values that are not
+    dates (tests, 'unknown') are compared as text.
+#&gt;
+$script:BootToleranceSeconds = 240
+function Test-WduSameBoot {
+    param([string] $A, [string] $B)
+    if (-not $A -or -not $B) { return $false }
+    $da = [DateTime]::MinValue; $db = [DateTime]::MinValue
+    $styles = [Globalization.DateTimeStyles]::RoundtripKind
+    $ci = [Globalization.CultureInfo]::InvariantCulture
+    $okA = [DateTime]::TryParse($A, $ci, $styles, [ref] $da)
+    $okB = [DateTime]::TryParse($B, $ci, $styles, [ref] $db)
+    if ($okA -and $okB) { return ([Math]::Abs(($da.ToUniversalTime() - $db.ToUniversalTime()).TotalSeconds) -le $script:BootToleranceSeconds) }
+    return ($A -eq $B)
+}
+
+&lt;#
+    Engine 2.4.0 (integration review): install-lock fairness. The lock is tried at once; when another
+    engine holds it, &lt;dataRoot&gt;\\state\\install-lock.waiting\\windowsUpdate.json { owner, sinceUtc,
+    bootTimeUtc } announces the wait (the application engine pauses before taking the lock again while
+    another owner's file of this boot exists) and is deleted as soon as the lock is taken or the wait
+    ends. The time spent waiting is kept in $script:WduLockWaitSeconds: it is not active runtime.
+#&gt;
+$script:WduLockWaitSeconds = 0
+function Get-WduLockWaitingPath { param([hashtable] $Config) Join-Path (Join-Path (Join-Path $Config.dataRoot 'state') 'install-lock.waiting') 'windowsUpdate.json' }
+
+function Enter-WduInstallLockFair {
+    param([hashtable] $Config, [int] $TimeoutSeconds)
+    $lock = Enter-WdbInstallLock $Config.dataRoot 'WindowsUpdate' 0
+    if ($lock) { return $lock }
+    $file = Get-WduLockWaitingPath $Config
+    $from = Get-WduNow
+    try {
+        try {
+            $dir = Split-Path -Parent $file
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            Write-WduJson $file ([ordered]@{ owner = 'windowsUpdate'; sinceUtc = $from.ToString('o'); bootTimeUtc = (Get-WdbBootTime) })
+        } catch { Write-WduLog "Could not announce the wait for the install lock: $($_.Exception.Message)" 'WARN' }
+        $lock = Enter-WdbInstallLock $Config.dataRoot 'WindowsUpdate' $TimeoutSeconds
+    } finally {
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        $script:WduLockWaitSeconds = [double] $script:WduLockWaitSeconds + ((Get-WduNow) - $from).TotalSeconds
+    }
+    return $lock
+}
+
+&lt;#
+    Engine 2.4.0 (integration review): the orchestrator declined further restarts (its restart limit):
+    &lt;dataRoot&gt;\\state\\restart-declined.json { declinedUtc, bootTimeUtc, reason } of this boot.
+#&gt;
+function Get-WduRestartDeclined {
+    param([hashtable] $Paths, [string] $Boot)
+    $f = Join-Path $Paths.MarkerDir 'restart-declined.json'
+    if (-not (Test-Path -LiteralPath $f)) { return $null }
+    $d = $null
+    try { $d = Read-WduJson $f } catch { }
+    if ($d -is [hashtable] -and (Test-WduSameBoot ([string] $d['bootTimeUtc']) $Boot)) { return $d }
+    return $null
+}
+
 # ------------------------------------------------------------------------------------------------
 # Single instance
 # ------------------------------------------------------------------------------------------------
@@ -2208,7 +2273,7 @@ function Get-WduPlan {
     foreach ($u in $Updates) {
         $a = $State.attempts[$u.Id]
         if ($a -and $a['restartChance'] -eq 'waiting') {
-            if ([string] $a['restartChanceBoot'] -eq (Get-WdbBootTime)) {
+            if (Test-WduSameBoot ([string] $a['restartChanceBoot']) (Get-WdbBootTime)) {
                 $plan.AfterRestart += @{ id = $u.Id; title = $u.Title; kbs = @($u.Kbs); kind = (Get-WduKind $u); attempts = $a.count; lastResult = $a.lastResult; lastHResult = $a.lastHResult; error = (Get-WduHResultText ([string] $a.lastHResult)); reason = 'failed while a restart was pending; retried after the restart' }
                 continue
             }
@@ -2537,7 +2602,7 @@ function Get-WduRunDecision {
         return @{ Run = $true; Reason = $(if ($State.nextSearchReason -eq 'afterRestart') { 'afterRestart' } else { 'final' }) }
     }
     if (-not $State.monitoring) { return @{ Run = $true; Reason = [string] $State.nextSearchReason } }
-    if ($State.nextSearchReason -eq 'afterRestart' -or ($State.lastSearchBoot -and [string] $State.lastSearchBoot -ne $Boot)) { return @{ Run = $true; Reason = 'afterRestart' } }
+    if ($State.nextSearchReason -eq 'afterRestart' -or ($State.lastSearchBoot -and -not (Test-WduSameBoot ([string] $State.lastSearchBoot) $Boot))) { return @{ Run = $true; Reason = 'afterRestart' } }
     if ($Config.drivers -ne 'exclude' -and $State.deviceSignature -and $State.deviceSignature -ne 'unavailable') {
         $sig = Get-WduDeviceSignature (Get-WduDevicesNeedingDrivers (Get-WduPnpDevices))
         if ($sig -ne 'unavailable' -and $sig -ne [string] $State.deviceSignature) { return @{ Run = $true; Reason = 'afterDriverChange' } }
@@ -2657,6 +2722,13 @@ function Complete-Wdu {
     $result.updateState = $us.state
     $result.updateStateText = $us.text
     $result.summary = $us.summary
+    # Integration review: the requested restart did not happen (Complete-WduWithoutRestart).
+    if ($Plan -is [hashtable] -and $Plan.ContainsKey('RestartRequired') -and $Plan.RestartRequired) {
+        $result.restartRequired = $Plan.RestartRequired
+        $result.updateState = 'RestartRequired'
+        $result.updateStateText = "A restart is still required to finish installing updates ($($Plan.RestartRequired['reason'])); the engine did not restart the computer."
+        $result.summary.awaitingRestart = $true
+    }
     # Engine 2.4.0: lifecycle, search records, device report, ready marker, finalization.
     if (-not $State['readyMarker']) {
         Write-WduReadyMarker $Config $Paths $State "Windows Update stage finished ($Status) before its readiness passes completed: $Reason" -Degraded:($Status -notin 'Succeeded', 'CompletedWithFollowUp', 'CompletedWithFailures')
@@ -2752,7 +2824,7 @@ function Request-WduReboot {
     # Engine 2.4.0: the deployment orchestrator owns restarts (schema 16 packages, untilFinalization).
     if ([string] $Config['restartOwner'] -eq 'orchestrator') { return Request-WduOrchestratorRestart $Config $Paths $State $Reason }
     # Never restart while an application is being installed.
-    $lock = Enter-WdbInstallLock $Config.dataRoot 'WindowsUpdate' ([int] $Config.lockWaitMinutes * 60)
+    $lock = Enter-WduInstallLockFair $Config ([int] $Config.lockWaitMinutes * 60)
     if (-not $lock) {
         Write-WduLog "Restart deferred ($Reason): another installation holds the install lock. Trying again at the next start." 'WARN'
         Set-WduStatus 'RebootDeferred' $Reason $State
@@ -2783,7 +2855,7 @@ function Test-WduDeadline {
     # Engine 2.4.0: untilFinalization bounds the active time (searching and installing), not
     # monitoring; before the first successful search (readiness, offline) the wall clock counts.
     if ([string] $Config.lifecycle -eq 'untilFinalization' -and $State.readiness -and $State.readiness['searchSucceeded']) {
-        $run = $(if ($script:WduRunStart) { ((Get-WduNow) - $script:WduRunStart).TotalSeconds } else { 0 })
+        $run = $(if ($script:WduRunStart) { [Math]::Max(0, ((Get-WduNow) - $script:WduRunStart).TotalSeconds - [double] $script:WduLockWaitSeconds) } else { 0 })
         return (([double] $State['activeSeconds'] + $run) / 3600) -ge [double] $Config.maxRuntimeHours
     }
     ((Get-WduNow) - (ConvertTo-WduDate $State.firstStartUtc)).TotalHours -ge [double] $Config.maxRuntimeHours
@@ -3123,8 +3195,26 @@ function Invoke-WduRun {
 
     # Engine 2.4.0: a restart requested from the deployment orchestrator (restartOwner). In the same
     # boot the engine only waits; in a new boot the restart happened and the run searches again.
+    $script:WduLockWaitSeconds = 0
     if ($State['pendingRestart'] -is [System.Collections.IDictionary]) {
-        if ([string] $State.pendingRestart['bootTimeUtc'] -eq $boot) {
+        if (Test-WduSameBoot ([string] $State.pendingRestart['bootTimeUtc']) $boot) {
+            # Integration review: the wait is bounded. A finalize signal is recorded at once (and
+            # shortens the wait); the orchestrator declining restarts, or the wait running out, ends it:
+            # the final verification runs as far as it can without the restart, and the result says
+            # RestartRequired. The engine never restarts the computer itself here.
+            if ($until -and -not (Test-WduFinalizing $State)) {
+                $sig = Get-WduFinalizeSignal $Paths
+                if ($null -ne $sig) { Start-WduFinalization $Config $State $sig }
+            }
+            $requested = $(try { ConvertTo-WduDate $State.pendingRestart['requestedUtc'] } catch { $null })
+            $waited = $(if ($requested) { ((Get-WduNow) - $requested).TotalMinutes } else { 0 })
+            $limit = $(if (Test-WduFinalizing $State) { [double] $Config.restartRequestFinalizeWaitMinutes } else { [double] $Config.restartRequestWaitMinutes })
+            $declined = Get-WduRestartDeclined $Paths $boot
+            if ($declined -or $waited -ge $limit) {
+                $why = $(if ($declined) { "the deployment declined further restarts$(if ($declined['reason']) { " ($($declined['reason']))" })" }
+                         else { "the restart requested at $($State.pendingRestart['requestedUtc']) ($($State.pendingRestart['reason'])) did not happen within $([int] $limit) min$(if (Test-WduFinalizing $State) { ' while the deployment finalizes' })" })
+                return Complete-WduWithoutRestart $Config $Paths $State $why
+            }
             $State.lastHeartbeatUtc = (Get-WduNow).ToString('o')
             Save-WduState $State $Paths
             Set-WduStatus 'WaitingForRestart' "Waiting for the deployment to restart the computer ($($State.pendingRestart['reason'])); Windows Update continues after the restart." $State
@@ -3136,7 +3226,7 @@ function Invoke-WduRun {
         $State.nextSearchReason = 'afterRestart'
         try {
             $old = Read-WduJson $Paths.RestartRequest
-            if ($old -and [string] $old['bootTimeUtc'] -ne $boot) { Remove-Item -LiteralPath $Paths.RestartRequest -Force -ErrorAction SilentlyContinue }
+            if ($old -and -not (Test-WduSameBoot ([string] $old['bootTimeUtc']) $boot)) { Remove-Item -LiteralPath $Paths.RestartRequest -Force -ErrorAction SilentlyContinue }
         } catch { }
         Save-WduState $State $Paths
     }
@@ -3222,7 +3312,7 @@ function Invoke-WduRun {
     $emptyScans = 0
     $scanFailures = 0
     # Engine 2.4.0: why the next search runs (search records, contract section 2.4).
-    if (-not $reason) { $reason = $(if (@($State.searches).Count -eq 0) { 'initial' } elseif ($State.lastSearchBoot -and [string] $State.lastSearchBoot -ne $boot) { 'afterRestart' } else { 'scheduled' }) }
+    if (-not $reason) { $reason = $(if (@($State.searches).Count -eq 0) { 'initial' } elseif ($State.lastSearchBoot -and -not (Test-WduSameBoot ([string] $State.lastSearchBoot) $boot)) { 'afterRestart' } else { 'scheduled' }) }
     $State.nextSearchReason = ''
     for ($pass = 1; $pass -le 50; $pass++) {
         if (Test-WduDeadline $Config $State) { return Complete-Wdu $Config $Paths $State 'Failed' "Runtime limit ($($Config.maxRuntimeHours) h) reached." }
@@ -3451,7 +3541,7 @@ function Invoke-WduRun {
             if ($servicing -eq 'Idle') {
                 # Coordination: no update installation while an application is being installed.
                 Set-WduStatus 'WaitingForLock' "Waiting for the install lock before installing $(@($batch).Count) update(s)." $State
-                $lock = Enter-WdbInstallLock $Config.dataRoot 'WindowsUpdate' ([int] $Config.lockWaitMinutes * 60)
+                $lock = Enter-WduInstallLockFair $Config ([int] $Config.lockWaitMinutes * 60)
                 if (-not $lock) { $lockMissed = $true }
             }
             if (-not $lock) {
@@ -3576,6 +3666,44 @@ function Invoke-WduRun {
 }
 
 &lt;#
+    Engine 2.4.0 (integration review): the requested restart did not happen (declined by the
+    orchestrator, or not within restartRequestWaitMinutes). The engine never restarts by itself here:
+    it searches once more (nothing is installed: Windows waits for the restart), verifies as far as it
+    can and finishes CompletedWithFollowUp with updateState RestartRequired. The request file stays,
+    so the orchestrator may still restart in this boot.
+#&gt;
+function Complete-WduWithoutRestart {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Why)
+    $script:WduActiveRun = $true
+    Write-WduLog "The requested restart did not happen: $Why. Finishing the final verification without it; the engine does not restart the computer." 'WARN'
+    Add-WdbActivity $Config.dataRoot 'windowsUpdate' "Windows Update stops waiting for its restart ($Why) and finishes; a restart is still required." 'warning'
+    if ([string] $Config.lifecycle -eq 'untilFinalization' -and -not (Test-WduFinalizing $State) -and $State['finalization'] -isnot [System.Collections.IDictionary]) {
+        Start-WduFinalization $Config $State $null 'engine' "restart not available: $Why"
+    }
+    $plan = @{ Install = @(); Later = @(); Skipped = @(); GaveUp = @(); Interaction = @(); AfterRestart = @(); Deferred = @() }
+    $script:LastWduException = $null
+    $rec = Start-WduSearchRecord $State $Config 'final'
+    try {
+        Set-WduStatus 'Scanning' "Final search without the requested restart ($Why)." $State
+        $updates = Invoke-WduOperation 'search: IUpdateSearcher.Search' { Get-WduAvailableUpdates $Config }
+        foreach ($x in @($updates)) { if ($x -is [hashtable] -and -not $x.ContainsKey('Class')) { Set-WduUpdateClass $x } }
+        if ($Config.drivers -ne 'exclude' -and @($updates | Where-Object { $_ -is [hashtable] -and $_['IsDriver'] }).Count) { Add-WduDriverMatches @($updates) (Get-WduPnpDevices) }
+        $plan = Get-WduPlan $updates $Config $State
+        Complete-WduSearchRecord $State $rec $updates $plan
+        $State.pass = 'D'
+        Set-WduStatus 'Verifying' "$(Get-WduPassName 'D'): checking installed updates and devices (a restart is still required)." $State
+        $plan.Verification = Get-WduVerification $State $updates $Config
+    } catch {
+        Complete-WduSearchRecord $State $rec @() $null "$($_.Exception.Message)"
+        Write-WduLog "The final search without the restart failed: $($_.Exception.Message)" 'WARN'
+    }
+    $remaining = @(@(@($plan.Install) + @($plan.Later) + @($plan.AfterRestart)) | Where-Object { $_ } | ForEach-Object { if ($_ -is [hashtable] -and $_.ContainsKey('Title')) { Get-WduLabel $_ } else { [string] $_['title'] } })
+    $plan.RestartRequired = [ordered]@{ reason = $Why; request = $State['pendingRestart']; remainingAfterRestart = @($remaining) }
+    $plan.TechnicianAction = 'Restart the computer once so Windows can finish installing; then check Retry Windows Update -Mode Status (and -Mode RetryUpdates if updates remain).'
+    return Complete-Wdu $Config $Paths $State 'CompletedWithFollowUp' "A restart is still required: $Why. The final verification ran without it$(if ($remaining.Count) { "; $($remaining.Count) update(s) wait for the restart" }). Restart the computer to finish." $plan
+}
+
+&lt;#
     Engine 2.4.0: gives back the attempts counted for updates of queue entries $From.. that no
     installation call was made for (servicing busy, install lock busy). An attempt record that was
     created only for this round, never tried, is removed again.
@@ -3621,7 +3749,7 @@ function Invoke-WduMain {
         if ($script:WduActiveRun -and $script:WduRunStart -and [string] $Config.lifecycle -eq 'untilFinalization' -and [string] $outcome -notlike 'Finished:*') {
             try {
                 $st = Read-WduState $paths
-                $st.activeSeconds = [double] $st['activeSeconds'] + ((Get-WduNow) - $script:WduRunStart).TotalSeconds
+                $st.activeSeconds = [double] $st['activeSeconds'] + [Math]::Max(0, ((Get-WduNow) - $script:WduRunStart).TotalSeconds - [double] $script:WduLockWaitSeconds)
                 Save-WduState $st $paths
             } catch { }
         }
@@ -6417,7 +6545,7 @@ function Test-WdaRestartedSinceInstall {
     # installBoot: the boot the installer that asked for a restart ran in (engine 1.6.0). A state
     # from an earlier engine has none: then only "Windows reports no pending restart" counts.
     $ib = [string] $Entry['installBoot']
-    if ($ib -and $ib -ne 'unknown') { $now = Get-WdbBootTime; return ($now -ne 'unknown' -and $now -ne $ib) }
+    if ($ib -and $ib -ne 'unknown') { $now = Get-WdbBootTime; return ($now -ne 'unknown' -and -not (Test-WdaSameBoot $now $ib)) }
     return -not (Test-WdaRebootPending)
 }
 
@@ -7851,7 +7979,7 @@ function Resume-WdaEntries {
             Set-WdaPackage $e 'Pending' 'The previous attempt was interrupted; checking again.'
             if ($Paths) { Add-WdaAttempt $Paths $e @{ trigger = 'automatic'; attempt = [int] $e.totalAttempts; endUtc = (Get-WdaNow).ToString('o'); result = 'Interrupted'; class = 'Interrupted'; countsTowardLimit = $true; nextAction = 'reconcile with winget list'; message = 'The engine stopped during this attempt (crash, power loss or restart).' } }
             Write-WdaLog "  $($e.name): previous attempt was interrupted."  'WARN'
-        } elseif ($e.status -eq 'RequiresRestart' -and $e.restart -and $e.restartBoot -ne $boot) {
+        } elseif ($e.status -eq 'RequiresRestart' -and $e.restart -and -not (Test-WdaSameBoot ([string] $e.restartBoot) $boot)) {
             $e.interrupted = $true
             Set-WdaPackage $e 'Pending' 'Checking again after the restart.'
         }
@@ -8125,6 +8253,77 @@ function Get-WdaRestoration {
     }
 }
 
+# --- Engine 1.11.0: install-lock fairness ---------------------------------------------------------
+# An engine that waits for the install lock writes &lt;dataRoot&gt;\\state\\install-lock.waiting\\&lt;owner&gt;.json
+# { owner, sinceUtc, bootTimeUtc }. Between two packages this engine lets a waiting engine of another
+# owner (this boot, waiting for less than 30 min) take the lock first: it pauses, checking every 2 s,
+# for at most 5 min. While it waits for the lock itself, it writes its own waiting file.
+$script:FairnessMaxSeconds = 300
+$script:FairnessPollSeconds = 2
+$script:FairnessStaleMinutes = 30
+
+function Get-WdaLockWaitingDir { param([hashtable] $Config) Join-Path (Join-Path $Config.dataRoot 'state') 'install-lock.waiting' }
+function Get-WdaLockOwner { param([hashtable] $Config) (Get-WdaRestartRequestPath $Config).Owner }
+
+&lt;# Owners (other than this engine) waiting for the install lock now: this boot, for less than 30 minutes. #&gt;
+function Get-WdaLockWaiters {
+    param([hashtable] $Config)
+    $dir = Get-WdaLockWaitingDir $Config
+    $out = @()
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return , $out }
+    $me = Get-WdaLockOwner $Config
+    $boot = Get-WdbBootTime
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+        $m = $null
+        try { $m = Read-WdaJson $f.FullName } catch { }
+        if ($m -isnot [System.Collections.IDictionary]) { continue }
+        $owner = $(if ($m['owner']) { [string] $m['owner'] } else { $f.BaseName })
+        if ($owner -eq $me -or $f.BaseName -eq $me) { continue }
+        if (-not (Test-WdaSameBoot ([string] $m['bootTimeUtc']) $boot)) { continue }
+        $since = $null
+        try { $since = ConvertTo-WdaDate ([string] $m['sinceUtc']) } catch { }
+        if (-not $since -or ((Get-WdaNow) - $since).TotalMinutes -ge $script:FairnessStaleMinutes) { continue }
+        $out += $owner
+    }
+    return , $out
+}
+
+function Set-WdaLockWaiting {
+    param([hashtable] $Config, [bool] $On)
+    $dir = Get-WdaLockWaitingDir $Config
+    $file = Join-Path $dir ((Get-WdaLockOwner $Config) + '.json')
+    try {
+        if ($On) {
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            Write-WdaJson $file ([ordered]@{ owner = (Get-WdaLockOwner $Config); sinceUtc = (Get-WdaNow).ToString('o'); bootTimeUtc = (Get-WdbBootTime) })
+        } elseif (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+    } catch { Write-WdaLog "Install-lock waiting file: $($_.Exception.Message)" 'WARN' }
+}
+
+&lt;#
+    Takes the install lock for the next package: first lets a waiting engine of another owner go
+    (bounded), then tries the lock at once; if it is held, announces its own wait and waits up to
+    lockWaitMinutes. Returns the lock, or $null.
+#&gt;
+function Enter-WdaInstallLockFair {
+    param([hashtable] $Config)
+    $from = Get-WdaNow
+    $waiters = Get-WdaLockWaiters $Config
+    if (@($waiters).Count) {
+        Write-WdaLog "  $(@($waiters) -join ', ') is waiting for the install lock; letting it go first (at most $($script:FairnessMaxSeconds / 60) min)."
+        while (@($waiters).Count -and ((Get-WdaNow) - $from).TotalSeconds -lt $script:FairnessMaxSeconds) {
+            Wait-Wda $script:FairnessPollSeconds
+            Invoke-WdaBackgroundWork
+            $waiters = Get-WdaLockWaiters $Config
+        }
+    }
+    $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' 0
+    if ($lock) { return $lock }
+    Set-WdaLockWaiting $Config $true
+    try { return (Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)) }
+    finally { Set-WdaLockWaiting $Config $false }
+}
+
 &lt;# Engine 1.11.0: true when the orchestrator owns restarts (restartOwner = orchestrator); the engine then only requests them. #&gt;
 function Test-WdaOrchestratorRestarts { param([hashtable] $Config) ([string] $Config['restartOwner'] -eq 'orchestrator') }
 
@@ -8147,6 +8346,22 @@ function Write-WdaRestartRequest {
     } catch { Write-WdaLog "The restart request could not be written: $($_.Exception.Message)" 'WARN'; return $false }
 }
 
+&lt;#
+    Engine 1.11.0: two boot times (Get-WdbBootTime, ISO 8601 UTC) name the same boot when they differ
+    by at most 240 s (Windows can report the last boot time a few seconds apart). Values that are not
+    dates (or 'unknown') are compared as text.
+#&gt;
+function Test-WdaSameBoot {
+    param([string] $A, [string] $B)
+    if (-not $A -or -not $B -or $A -eq 'unknown' -or $B -eq 'unknown') { return ($A -and $A -eq $B -and $A -ne 'unknown') }
+    $x = [DateTime]::MinValue; $y = [DateTime]::MinValue
+    $st = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    if ([DateTime]::TryParse($A, [Globalization.CultureInfo]::InvariantCulture, $st, [ref] $x) -and [DateTime]::TryParse($B, [Globalization.CultureInfo]::InvariantCulture, $st, [ref] $y)) {
+        return ([Math]::Abs(($x - $y).TotalSeconds) -le 240)
+    }
+    return ($A -eq $B)
+}
+
 &lt;# True while this engine's own restart request of the current boot is outstanding (the computer has not restarted yet). #&gt;
 function Test-WdaRestartRequested {
     param([hashtable] $Config)
@@ -8154,24 +8369,73 @@ function Test-WdaRestartRequested {
     if (-not (Test-Path -LiteralPath $r.File -PathType Leaf)) { return $false }
     $m = $null
     try { $m = Read-WdaJson $r.File } catch { }
-    return ($m -is [System.Collections.IDictionary] -and [string] $m['bootTimeUtc'] -eq (Get-WdbBootTime))
+    return ($m -is [System.Collections.IDictionary] -and (Test-WdaSameBoot ([string] $m['bootTimeUtc']) (Get-WdbBootTime)))
+}
+
+&lt;#
+    Engine 1.11.0: the orchestrator's refusal of further restarts in this boot (restart limit reached):
+    &lt;dataRoot&gt;\\state\\restart-declined.json { declinedUtc, bootTimeUtc, reason }, written in the main
+    deployment's state folder (the parent of the restart-requests folder), so the security run reads
+    the same file. Returns the reason ('' when there is no refusal for the current boot).
+#&gt;
+function Get-WdaRestartDeclined {
+    param([hashtable] $Config)
+    $dir = Split-Path -Parent (Get-WdaRestartRequestPath $Config).Dir
+    $file = Join-Path $dir 'restart-declined.json'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return '' }
+    $m = $null
+    try { $m = Read-WdaJson $file } catch { }
+    if ($m -isnot [System.Collections.IDictionary] -or -not (Test-WdaSameBoot ([string] $m['bootTimeUtc']) (Get-WdbBootTime))) { return '' }
+    $why = [string] $m['reason']
+    return $(if ($why) { Protect-WdaText $why 300 } else { 'the deployment restart limit was reached' })
+}
+
+&lt;#
+    Engine 1.11.0: the orchestrator declined further restarts. This engine's own request is withdrawn,
+    the packages that waited for the restart become RequiresRestart follow-ups (nothing is restarted,
+    nothing is assumed installed), and the run continues with the other packages. Returns $true when
+    the refusal applies.
+#&gt;
+function Resolve-WdaRestartDeclined {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State)
+    if (-not (Test-WdaOrchestratorRestarts $Config)) { return $false }
+    $why = Get-WdaRestartDeclined $Config
+    if (-not $why) { return $false }
+    $r = Get-WdaRestartRequestPath $Config
+    if (Test-Path -LiteralPath $r.File) { Remove-Item -LiteralPath $r.File -Force -ErrorAction SilentlyContinue }
+    foreach ($e in @($State.packages.Values)) {
+        if ($e -isnot [hashtable] -or [string] $e['status'] -ne 'RequiresRestart' -or -not $e['restart']) { continue }
+        $installed = ([string] $e['restart'] -eq 'verify')
+        $e.restart = ''
+        $e.failureClass = 'RebootRequired'
+        Set-WdaPackage $e 'RequiresRestart' $(if ($installed) { "Installed; it finishes after a restart, which the deployment declined ($why). Restart the computer to finish it." } else { "Not installed: it needs a restart first, which the deployment declined ($why). Restart the computer, then retry it with the recovery tool." })
+    }
+    if (-not $State['restartDeclined']) {
+        $State.restartDeclined = @{ atUtc = (Get-WdaNow).ToString('o'); reason = $why }
+        Write-WdaLog "The deployment declined further restarts ($why); continuing without one. Packages that needed it are restart follow-ups." 'WARN'
+    }
+    Save-WdaState $State $Paths
+    return $true
 }
 
 function Request-WdaReboot {
     param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Reason)
     # Engine 1.11.0 (contracts 4): the orchestrator owns restarts. The engine records the restart as
-    # before (counted, packages marked with this boot), writes its request and stops at this safe
-    # point; it never restarts the computer itself. The orchestrator restarts under the install lock.
+    # before (counted, packages marked with this boot), saves that, then writes its request and stops
+    # at this safe point; it never restarts the computer itself. The orchestrator restarts under the install lock.
     if (Test-WdaOrchestratorRestarts $Config) {
-        if (-not (Write-WdaRestartRequest $Config $Reason)) {
-            Set-WdaStatus 'RebootDeferred' $Reason $State
-            return 'RebootDeferred'
-        }
         $State.reboots = [int] $State.reboots + 1
         $boot = Get-WdbBootTime
         foreach ($e in @($State.packages.Values)) { if ($e.status -eq 'RequiresRestart') { $e.restartBoot = $boot } }
         Set-WdaRuntimeRestart $State
+        # The state is saved before the request exists, so a restart right after the request never loses it.
         Save-WdaState $State $Paths
+        if (-not (Write-WdaRestartRequest $Config $Reason)) {
+            $State.reboots = [int] $State.reboots - 1
+            Save-WdaState $State $Paths
+            Set-WdaStatus 'RebootDeferred' $Reason $State
+            return 'RebootDeferred'
+        }
         Write-WdaLog "Restart $($State.reboots)/$($Config.maxReboots) requested from the orchestrator: $Reason. Stopping until after it."
         Set-WdaStatus 'WaitingForRestart' $Reason $State
         Write-WdaEvent 2001 "Restart requested to continue application setup ($Reason); the deployment orchestrator restarts the computer."
@@ -8203,7 +8467,8 @@ function Request-WdaReboot {
 
 function Test-WdaCanRestart {
     param([hashtable] $Config, [hashtable] $State)
-    ($Config.restartPolicy -eq 'whenRequired') -and ([int] $State.reboots -lt [int] $Config.maxReboots)
+    # Engine 1.11.0: no restart once the orchestrator has declined further restarts in this boot.
+    ($Config.restartPolicy -eq 'whenRequired') -and ([int] $State.reboots -lt [int] $Config.maxReboots) -and -not ((Test-WdaOrchestratorRestarts $Config) -and (Get-WdaRestartDeclined $Config))
 }
 
 function Get-WdaFinalStatus {
@@ -8635,7 +8900,8 @@ function Invoke-WdaQueueCore {
             Start-WdaRuntime $Config $State 'waiting'
             Set-WdaCurrentPackage $p 'waitingForLock'
             $lockFrom = Get-WdaNow
-            $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)
+            # Engine 1.11.0: another engine waiting for the lock goes first (bounded), then the lock is taken.
+            $lock = Enter-WdaInstallLockFair $Config
             $lockWait = ((Get-WdaNow) - $lockFrom).TotalSeconds
             Add-WdaTime $e 'lockWaitSeconds' $lockWait
             if ($lockWait -ge 5) { Add-WdaEvent $e ("Waited {0:N0} s for the installation lock (another installation was running)" -f $lockWait) }
@@ -9170,6 +9436,8 @@ function Invoke-WdaRun {
         return Complete-Wda $Config $Paths $State 'Failed' 'The application stage must run as the signed-in user: WinGet is not supported in the SYSTEM account.' $queue
     }
     if (-not $ctx.IsElevated) { Write-WdaLog 'Not elevated: machine-wide installers may fail. The scheduled task should run with highest privileges.' 'WARN' }
+    # Engine 1.11.0: the orchestrator declined further restarts in this boot: stop waiting for one.
+    [void] (Resolve-WdaRestartDeclined $Config $Paths $State)
     # Engine 1.11.0: a restart this engine requested from the orchestrator in this boot is still outstanding.
     if ((Test-WdaOrchestratorRestarts $Config) -and (Test-WdaRestartRequested $Config)) {
         Write-WdaLog 'The restart requested from the orchestrator has not happened yet; nothing is installed until after it.'
@@ -10534,6 +10802,8 @@ function Get-WddPaths {
         # the finalization signal for the Windows Update lifecycle and its ready marker.
         RestartRequests = Join-Path $state 'restart-requests'
         FinalizeSignal  = Join-Path $state 'finalize-requested.json'
+        # Written when the restart limit is reached: engines waiting for a restart continue and report it.
+        RestartDeclined = Join-Path $state 'restart-declined.json'
         UpdatesReady    = Join-Path $state 'windows-update.ready.json'
         Reports       = $reports
         ReportJson    = Join-Path $reports 'deployment-report.json'
@@ -11074,7 +11344,10 @@ function Get-WddRestartRequests {
             $r = Read-WddJson $f.FullName
             if ($r -isnot [hashtable]) { continue }
             $rb = ConvertTo-WddDate $r['bootTimeUtc']
-            $valid = [bool] ($boot -and $rb -and [Math]::Abs(($rb - $boot).TotalSeconds) -le 2)
+            # 240 s: Windows may correct its clock after the boot (LastBootUpTime moves), while two boots of a
+            # deployment are always further apart (the coordinator announces a restart at least one monitor
+            # interval before doing it).
+            $valid = [bool] ($boot -and $rb -and [Math]::Abs(($rb - $boot).TotalSeconds) -le 240)
             $list += [ordered]@{ owner = $(if ($r['owner']) { [string] $r['owner'] } else { $f.BaseName }); reason = [string] $r['reason']; requestedUtc = [string] $r['requestedUtc']; valid = $valid; file = $f.FullName }
         }
     }
@@ -13128,16 +13401,17 @@ function Get-WddRestartNeed {
         if ($dev.Count) { $reasons += "$($dev.Count) device(s) need a restart to finish installing their driver ($((@($dev | ForEach-Object { [string] $_['name'] }) | Select-Object -First 3) -join ', '))" }
     } catch { }
     # Schema 16: restart requests of the engines (valid in this boot only).
+    $requested = $false
     if ($Paths) {
         $all = Get-WddRestartRequests $Paths
-        foreach ($r in @(@($all) | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['valid'] })) { $reasons += "$($r.owner) requested a restart$(if ($r.reason) { ": $($r.reason)" })" }
+        foreach ($r in @(@($all) | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['valid'] })) { $reasons += "$($r.owner) requested a restart$(if ($r.reason) { ": $($r.reason)" })"; $requested = $true }
     }
     foreach ($s in @($Snapshot.stages)) {
         if ($s.state -ne 'Final' -or $s.result -isnot [hashtable] -or -not $s.result.ContainsKey('packages')) { continue }
         $apps = @(@($s.result['packages']) | Where-Object { $_ -is [hashtable] -and [string] $_['status'] -eq 'RequiresRestart' })
         if ($apps.Count) { $reasons += "$($apps.Count) application(s) need a restart to finish ($((@($apps | ForEach-Object { [string] $_['name'] }) | Select-Object -First 3) -join ', '))" }
     }
-    return @{ Required = ($reasons.Count -gt 0); Reasons = $reasons }
+    return @{ Required = ($reasons.Count -gt 0); Reasons = $reasons; Requested = $requested }
 }
 
 &lt;#
@@ -13173,11 +13447,23 @@ function Step-WddRestartCoordinator {
         return $rc.status
     }
     $rc.reasons = @($need.Reasons)
-    if ([int] $rc['restarts'] -ge $max) {
+    # Schema 16: restarts an engine requested (each engine enforces its own maxReboots before asking)
+    # have their own bound, requestedRestarts; coordinatedRestarts limits the restarts the monitor
+    # decides on its own (Windows still pending after the stages).
+    $reqMax = Get-WddOrchestratorLimit $Manifest 'requestedRestarts' 15
+    $overLimit = $(if ($need.Requested) { [int] $rc['requestRestarts'] -ge $reqMax } else { [int] $rc['ownRestarts'] -ge $max -or ([int] $rc['restarts'] -ge $max -and -not $rc.ContainsKey('ownRestarts')) })
+    if ($overLimit) {
+        if ($need.Requested) { $max = $reqMax }
         if ($rc['status'] -ne 'LimitReached') {
             $rc.message = "Windows still needs a restart ($(@($need.Reasons) -join '; ')) after $max automatic restart(s); no further automatic restart (restart-loop protection). Restart the computer once by hand, then check the report."
             Add-WddActivity $Paths $rc.message 'error'
             Write-WddEvent 3010 $rc.message 'Error'
+        }
+        # Schema 16: engines waiting for their requested restart stop waiting (they report it as a follow-up).
+        if ($need.Requested -and $Paths['RestartDeclined']) {
+            $b = $(try { (Get-WddBootTime).ToString('o') } catch { '' })
+            $d = Read-WddJson $Paths.RestartDeclined
+            if ($d -isnot [hashtable] -or [string] $d['bootTimeUtc'] -ne $b) { try { Write-WddJson $Paths.RestartDeclined ([ordered]@{ declinedUtc = (Get-WddNow).ToString('o'); bootTimeUtc = $b; reason = "restart limit reached ($max)"; reasons = @($need.Reasons) }) } catch { } }
         }
         $rc.status = 'LimitReached'
         return $rc.status
@@ -13218,6 +13504,7 @@ function Step-WddRestartCoordinator {
     try {
         $reason = "Windows needs a restart ($(@($need.Reasons) -join '; '))"
         $rc.restarts = [int] $rc['restarts'] + 1
+        if ($need.Requested) { $rc.requestRestarts = [int] $rc['requestRestarts'] + 1; if (-not $rc.ContainsKey('ownRestarts')) { $rc.ownRestarts = 0 } } else { $rc.ownRestarts = [int] $rc['ownRestarts'] + 1 }
         $rc.status = 'Restarting'; $rc.blockers = @(); $rc.blockedBy = ''; $rc.lastRestartBoot = $boot; $rc.lastRestartUtc = $now.ToString('o'); $rc.pendingSinceUtc = $null
         $rc.history = @(@(@($rc['history']) | Where-Object { $_ }) + @([ordered]@{ atUtc = $now.ToString('o'); reasons = @($need.Reasons); restart = [int] $rc.restarts }) | Select-Object -Last 20)
         $rc.message = "$reason. Restarting the computer (automatic restart $($rc.restarts) of at most $max); the deployment continues after the restart."
@@ -13523,7 +13810,8 @@ function Invoke-WddMonitor {
         $deadlineReached = [bool] ($deadline -and (Get-WddNow) -ge $deadline)
         # Schema 16: tell the Windows Update lifecycle when the deployment enters finalization (also
         # 3 hours before the deadline, so the final search still fits).
-        if (-not $deadlineReached) {
+        # At the deadline itself too: a Windows Update stage never told to finish would keep its task.
+        &amp; {
             $near = [bool] ($deadline -and (Get-WddNow) -ge $deadline.AddHours(-3))
             try { $fin = Step-WddFinalizationSignal $manifest $Paths $state $snapshot -DeadlineNear:$near; if ($fin) { $snapshot.finalization = $fin } } catch { Write-WddLog "Finalization signal: $($_.Exception.Message)" 'WARN' }
         }
@@ -14685,6 +14973,13 @@ function Get-WddSecurityResult {
         $res.activeProtection = @($res.securityCenter.antivirus | Where-Object { $_.enabled } | ForEach-Object { $_.name })
     }
     $active = $(if (@($res.activeProtection).Count) { "Windows Security reports protection on: $(@($res.activeProtection) -join ', ')." } elseif ($res.securityCenter.read) { 'Windows Security reports no antivirus with protection on.' } else { "Windows Security could not be read ($($res.securityCenter.error))." })
+    $manualAv = @(@($Manifest['securityManual']) | Where-Object { $_ } | ForEach-Object { [string] $_ })
+    if (-not $stage -and $manualAv.Count) {
+        $res.state = 'manualFollowUp'
+        $res.manual = @($manualAv)
+        $res.message = "$($manualAv -join ', ') was selected as a manual follow-up (it cannot be installed unattended): install it by hand after the deployment. Microsoft Defender Antivirus protects the computer until then. $active"
+        return $res
+    }
     if (-not $stage) {
         $res.state = 'notSelected'
         $res.message = "No third-party security software was selected; Microsoft Defender Antivirus (part of Windows) is the protection. $active"
@@ -14833,7 +15128,8 @@ function Write-WddPrimaryReport {
     $dir = Join-Path $Paths.Root 'reports'
     $json = Join-Path $dir 'deployment-report-primary.json'; $text = Join-Path $dir 'deployment-report-primary.txt'
     $out = [ordered]@{ status = ''; json = $json; text = $text; exported = ''; message = '' }
-    if ((Test-Path -LiteralPath $json) -or (Test-Path -LiteralPath $text)) { $out.status = 'AlreadyWritten'; $out.message = 'The primary report exists and is never overwritten.'; return $out }
+    # Both files written: never again. One missing (a failure between the two): only that one is created.
+    if ((Test-Path -LiteralPath $json) -and (Test-Path -LiteralPath $text)) { $out.status = 'AlreadyWritten'; $out.message = 'The primary report exists and is never overwritten.'; return $out }
     try {
         if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
         $hooks = Invoke-WddPreSecurityHooks $Manifest $Paths $State
@@ -14858,6 +15154,7 @@ function Write-WddPrimaryReport {
         # Write-once: CreateNew fails if another run wrote the file meanwhile.
         # JSON without a byte order mark (as Write-WddJson), the text with one (as Write-WddReport).
         foreach ($pair in @(@($json, ($report | ConvertTo-Json -Depth 12), $false), @($text, (Format-WddReport $report), $true))) {
+            if (Test-Path -LiteralPath $pair[0]) { continue }
             $enc = New-Object System.Text.UTF8Encoding([bool] $pair[2])
             $pre = $enc.GetPreamble(); $b = $enc.GetBytes([string] $pair[1])
             $fs = [IO.File]::Open($pair[0], [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
@@ -23046,9 +23343,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "version": "1.11.0",
   "releaseTag": "app-engine-1.11.0",
   "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-  "sourceCommit": "7596bc486b19492a863fc8804aa05e84f3d70c22",
+  "sourceCommit": "3425e5c4559230ff3eca030872cf87a70aa0bad7",
   "configSchemaVersion": 1,
-  "createdUtc": "2026-12-04T04:51:01Z",
+  "createdUtc": "2026-12-04T05:10:04Z",
   "signer": {
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
@@ -23058,9 +23355,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "name": "ApplicationEngine.ps1",
       "packagePath": "scripts/applications/ApplicationEngine.ps1",
-      "size": 334838,
-      "sha256": "AA6C5067AF9C0196A946D638FE9B32D00A712F540757FAE5A816B9FF12AE6935",
-      "textSha256": "E039ED060B8E81A6910682746793FF08D8F3F469A990503C43F0525A23BBC89A",
+      "size": 343060,
+      "sha256": "3B2BC4A9C654102F5176601DCB35510A77858F9F153458DC45BFF7B166C986C5",
+      "textSha256": "C5723C6BB81C322173899FABA68DC4C8E26645F6D6CB48E57AC905219974C648",
       "required": true
     },
     {
@@ -23094,8 +23391,8 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 -----BEGIN SSH SIGNATURE-----
 U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg64S6CDs0oGXLfVtw5PyPreI9bL
 YW/Z4D8sKOW2tFUbgAAAASd2RiLWVuZ2luZS1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABT
-AAAAC3NzaC1lZDI1NTE5AAAAQCBnN2ZIxt6p7urgvsJyrUp8FsZ+AoE+8tWGGMfp+DNDPr
-Aulyqjszwhc5eUFq1Af2l7rNsUnKhSsNVWJQEw/w8=
+AAAAC3NzaC1lZDI1NTE5AAAAQGOywJaqKESN/ynVVBlaT51Dwpzadt7BfgRCvNvOp+LYJf
+SeNNBlJ6Lga4NBaniQb1jQ8guNTZQEFQ8B+mhf1AM=
 -----END SSH SIGNATURE-----
 		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\allowed_signers">
@@ -23205,7 +23502,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "DB2C54E578C3B2EB",
+  "packageId": "91A7D51F645501D5",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -23219,14 +23516,14 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     "version": "1.11.0",
     "releaseTag": "app-engine-1.11.0",
     "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-    "sourceCommit": "7596bc486b19492a863fc8804aa05e84f3d70c22",
-    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/7596bc486b19492a863fc8804aa05e84f3d70c22/src/engine/applications/scripts",
+    "sourceCommit": "3425e5c4559230ff3eca030872cf87a70aa0bad7",
+    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/3425e5c4559230ff3eca030872cf87a70aa0bad7/src/engine/applications/scripts",
     "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.11.0",
     "configSchemaVersion": 1,
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
     "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs",
-    "manifestSha256": "3CD329E5F1B67847A8857D125B4FA2A44B4A4F1A2E006F820631896460DE0574",
+    "manifestSha256": "84150CD38A46161B4B95612BB0A75D3B95D5DC471384D6A58ECF5509F938E0EC",
     "files": {
       "manifest": "release/wdb-engine-release.json",
       "signature": "release/wdb-engine-release.json.sig",
@@ -23751,6 +24048,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
       "monitorIntervalMinutes": 5,
       "graceHours": 24,
       "coordinatedRestarts": 3,
+      "requestedRestarts": 15,
       "restartWarningSeconds": 120,
       "restartWaitMinutes": 120,
       "updateRechecks": 1,
@@ -23808,9 +24106,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/common/DeploymentCommon.ps1",
       "role": "orchestrator",
-      "size": 103366,
-      "sha256": "5303AE6E8E6D1EF5830EFF1A459C41DBF60930ADD40BB2679D4071EAF16A1724",
-      "textSha256": "3CDC6902796F27C8F3BAC0EEF4F308403C7C65EFAC9D8D39789900553BC89E01",
+      "size": 103807,
+      "sha256": "7A337E6DB4FBE8FBFCA8FAB0DA84A3E49D0B5F0F2DA1E81B0EE8DE17DA27021F",
+      "textSha256": "2283B56A228BF4998441587860A13E5F4FA4AF4B9BAEA076AAB7461F6E405D0B",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentCommon.ps1"
     },
     {
@@ -23840,9 +24138,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/orchestrator/DeploymentOrchestrator.ps1",
       "role": "orchestrator",
-      "size": 49189,
-      "sha256": "E09B2D4FB102537BB5E68CC4CFCF455B497FE6379E4D2AC843E2F0BF1E85F4EA",
-      "textSha256": "AF9592DB4FEC0A4701929BEAE78DC38B7B0D502473C978EBEE6015D24623D8C5",
+      "size": 50724,
+      "sha256": "02C904CF3DF26D10976AB2E287AABACA89D6160C52A7D522318DB42529886E70",
+      "textSha256": "7D14660278CE0DC72C5AEDB985EBE9BB5FE741C7BD5E5D9A52C103E334D71D17",
       "embedded": "Deployment\\\\scripts\\\\orchestrator\\\\DeploymentOrchestrator.ps1"
     },
     {
@@ -23864,9 +24162,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 138547,
-      "sha256": "2C673F6028E03FD0EC319BE57FA78D0349F622917E8B54AE8E5A618CC2B0364C",
-      "textSha256": "D5CC3C8062F011C8026A97DDAF906AC1F9878E603ADC529CFD5D6F9EA9677AD4",
+      "size": 139206,
+      "sha256": "2A64C60E3CC2BA917D1FDD500CB9EB0FCC7A642CEDA973E34DDE8C8C9E996D67",
+      "textSha256": "3945DFDF39E204BDDC2389B284998DC979BA7E94B0D29BDA8B5F44F047F1F807",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -23920,9 +24218,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/windows-update/WindowsUpdateEngine.ps1",
       "role": "engine",
-      "size": 188032,
-      "sha256": "E39CDAB628F4844C2971C70F7620553D058985AA9591B8AB9ED7BF6DD5B0C8CF",
-      "textSha256": "5829F58CB2ACE139C4093DE4BE063109B96BA22B3BB83C514847E2E612524AC1",
+      "size": 197246,
+      "sha256": "22443A5A5B46887F6CCB0AFC58F1C541B5FF17BD1437AFE0D413E4E4BDCFCD2B",
+      "textSha256": "A98249589C3828D25192291E7080EB1108A17398BD9076539891A128AC63AE46",
       "embedded": "WindowsUpdate\\\\WindowsUpdateEngine.ps1"
     },
     {
@@ -23976,9 +24274,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 334838,
-      "sha256": "AA6C5067AF9C0196A946D638FE9B32D00A712F540757FAE5A816B9FF12AE6935",
-      "textSha256": "E039ED060B8E81A6910682746793FF08D8F3F469A990503C43F0525A23BBC89A",
+      "size": 343060,
+      "sha256": "3B2BC4A9C654102F5176601DCB35510A77858F9F153458DC45BFF7B166C986C5",
+      "textSha256": "C5723C6BB81C322173899FABA68DC4C8E26645F6D6CB48E57AC905219974C648",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -24017,16 +24315,16 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
       "path": "release/wdb-engine-release.json",
       "role": "release",
       "size": 1916,
-      "sha256": "3CD329E5F1B67847A8857D125B4FA2A44B4A4F1A2E006F820631896460DE0574",
-      "textSha256": "3CD329E5F1B67847A8857D125B4FA2A44B4A4F1A2E006F820631896460DE0574",
+      "sha256": "84150CD38A46161B4B95612BB0A75D3B95D5DC471384D6A58ECF5509F938E0EC",
+      "textSha256": "84150CD38A46161B4B95612BB0A75D3B95D5DC471384D6A58ECF5509F938E0EC",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json"
     },
     {
       "path": "release/wdb-engine-release.json.sig",
       "role": "release",
       "size": 313,
-      "sha256": "5B917CD3A7430E38C6C46E5CC7FB3FE53C91732871E0C8E032F4D8BD5F7C385E",
-      "textSha256": "5B917CD3A7430E38C6C46E5CC7FB3FE53C91732871E0C8E032F4D8BD5F7C385E",
+      "sha256": "1B759721DBD8ACACCA39ED39AF6C16803E25A8C5A242569ED45B189457224AF8",
+      "textSha256": "1B759721DBD8ACACCA39ED39AF6C16803E25A8C5A242569ED45B189457224AF8",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json.sig"
     },
     {
@@ -25388,6 +25686,8 @@ $script:ConfigDefaults = @{
     restartRequests             = ''                     # '' = &lt;dataRoot&gt;\\state\\restart-requests
     restartOwner                = ''                     # 'orchestrator' = request restarts instead of restarting
     searchReason                = ''                     # forces the reason of every search record (Retry Windows Update: recovery)
+    restartRequestWaitMinutes   = 120                    # a restart request not honoured in this boot after this long ends the wait
+    restartRequestFinalizeWaitMinutes = 30               # the same while the deployment finalizes (0 = at once)
 }
 
 function Get-WduConfig {
@@ -26306,6 +26606,69 @@ function Add-WdbActivity {
 
 # endregion WDB coordination
 
+&lt;#
+    Engine 2.4.0 (integration review): two boot times are the same boot when they are within
+    BootToleranceSeconds (240 s) of each other, compared as parsed dates. LastBootUpTime moves when
+    Windows corrects its clock after starting, so string equality is not reliable. Values that are not
+    dates (tests, 'unknown') are compared as text.
+#&gt;
+$script:BootToleranceSeconds = 240
+function Test-WduSameBoot {
+    param([string] $A, [string] $B)
+    if (-not $A -or -not $B) { return $false }
+    $da = [DateTime]::MinValue; $db = [DateTime]::MinValue
+    $styles = [Globalization.DateTimeStyles]::RoundtripKind
+    $ci = [Globalization.CultureInfo]::InvariantCulture
+    $okA = [DateTime]::TryParse($A, $ci, $styles, [ref] $da)
+    $okB = [DateTime]::TryParse($B, $ci, $styles, [ref] $db)
+    if ($okA -and $okB) { return ([Math]::Abs(($da.ToUniversalTime() - $db.ToUniversalTime()).TotalSeconds) -le $script:BootToleranceSeconds) }
+    return ($A -eq $B)
+}
+
+&lt;#
+    Engine 2.4.0 (integration review): install-lock fairness. The lock is tried at once; when another
+    engine holds it, &lt;dataRoot&gt;\\state\\install-lock.waiting\\windowsUpdate.json { owner, sinceUtc,
+    bootTimeUtc } announces the wait (the application engine pauses before taking the lock again while
+    another owner's file of this boot exists) and is deleted as soon as the lock is taken or the wait
+    ends. The time spent waiting is kept in $script:WduLockWaitSeconds: it is not active runtime.
+#&gt;
+$script:WduLockWaitSeconds = 0
+function Get-WduLockWaitingPath { param([hashtable] $Config) Join-Path (Join-Path (Join-Path $Config.dataRoot 'state') 'install-lock.waiting') 'windowsUpdate.json' }
+
+function Enter-WduInstallLockFair {
+    param([hashtable] $Config, [int] $TimeoutSeconds)
+    $lock = Enter-WdbInstallLock $Config.dataRoot 'WindowsUpdate' 0
+    if ($lock) { return $lock }
+    $file = Get-WduLockWaitingPath $Config
+    $from = Get-WduNow
+    try {
+        try {
+            $dir = Split-Path -Parent $file
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            Write-WduJson $file ([ordered]@{ owner = 'windowsUpdate'; sinceUtc = $from.ToString('o'); bootTimeUtc = (Get-WdbBootTime) })
+        } catch { Write-WduLog "Could not announce the wait for the install lock: $($_.Exception.Message)" 'WARN' }
+        $lock = Enter-WdbInstallLock $Config.dataRoot 'WindowsUpdate' $TimeoutSeconds
+    } finally {
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        $script:WduLockWaitSeconds = [double] $script:WduLockWaitSeconds + ((Get-WduNow) - $from).TotalSeconds
+    }
+    return $lock
+}
+
+&lt;#
+    Engine 2.4.0 (integration review): the orchestrator declined further restarts (its restart limit):
+    &lt;dataRoot&gt;\\state\\restart-declined.json { declinedUtc, bootTimeUtc, reason } of this boot.
+#&gt;
+function Get-WduRestartDeclined {
+    param([hashtable] $Paths, [string] $Boot)
+    $f = Join-Path $Paths.MarkerDir 'restart-declined.json'
+    if (-not (Test-Path -LiteralPath $f)) { return $null }
+    $d = $null
+    try { $d = Read-WduJson $f } catch { }
+    if ($d -is [hashtable] -and (Test-WduSameBoot ([string] $d['bootTimeUtc']) $Boot)) { return $d }
+    return $null
+}
+
 # ------------------------------------------------------------------------------------------------
 # Single instance
 # ------------------------------------------------------------------------------------------------
@@ -26390,7 +26753,7 @@ function Get-WduPlan {
     foreach ($u in $Updates) {
         $a = $State.attempts[$u.Id]
         if ($a -and $a['restartChance'] -eq 'waiting') {
-            if ([string] $a['restartChanceBoot'] -eq (Get-WdbBootTime)) {
+            if (Test-WduSameBoot ([string] $a['restartChanceBoot']) (Get-WdbBootTime)) {
                 $plan.AfterRestart += @{ id = $u.Id; title = $u.Title; kbs = @($u.Kbs); kind = (Get-WduKind $u); attempts = $a.count; lastResult = $a.lastResult; lastHResult = $a.lastHResult; error = (Get-WduHResultText ([string] $a.lastHResult)); reason = 'failed while a restart was pending; retried after the restart' }
                 continue
             }
@@ -26719,7 +27082,7 @@ function Get-WduRunDecision {
         return @{ Run = $true; Reason = $(if ($State.nextSearchReason -eq 'afterRestart') { 'afterRestart' } else { 'final' }) }
     }
     if (-not $State.monitoring) { return @{ Run = $true; Reason = [string] $State.nextSearchReason } }
-    if ($State.nextSearchReason -eq 'afterRestart' -or ($State.lastSearchBoot -and [string] $State.lastSearchBoot -ne $Boot)) { return @{ Run = $true; Reason = 'afterRestart' } }
+    if ($State.nextSearchReason -eq 'afterRestart' -or ($State.lastSearchBoot -and -not (Test-WduSameBoot ([string] $State.lastSearchBoot) $Boot))) { return @{ Run = $true; Reason = 'afterRestart' } }
     if ($Config.drivers -ne 'exclude' -and $State.deviceSignature -and $State.deviceSignature -ne 'unavailable') {
         $sig = Get-WduDeviceSignature (Get-WduDevicesNeedingDrivers (Get-WduPnpDevices))
         if ($sig -ne 'unavailable' -and $sig -ne [string] $State.deviceSignature) { return @{ Run = $true; Reason = 'afterDriverChange' } }
@@ -26839,6 +27202,13 @@ function Complete-Wdu {
     $result.updateState = $us.state
     $result.updateStateText = $us.text
     $result.summary = $us.summary
+    # Integration review: the requested restart did not happen (Complete-WduWithoutRestart).
+    if ($Plan -is [hashtable] -and $Plan.ContainsKey('RestartRequired') -and $Plan.RestartRequired) {
+        $result.restartRequired = $Plan.RestartRequired
+        $result.updateState = 'RestartRequired'
+        $result.updateStateText = "A restart is still required to finish installing updates ($($Plan.RestartRequired['reason'])); the engine did not restart the computer."
+        $result.summary.awaitingRestart = $true
+    }
     # Engine 2.4.0: lifecycle, search records, device report, ready marker, finalization.
     if (-not $State['readyMarker']) {
         Write-WduReadyMarker $Config $Paths $State "Windows Update stage finished ($Status) before its readiness passes completed: $Reason" -Degraded:($Status -notin 'Succeeded', 'CompletedWithFollowUp', 'CompletedWithFailures')
@@ -26934,7 +27304,7 @@ function Request-WduReboot {
     # Engine 2.4.0: the deployment orchestrator owns restarts (schema 16 packages, untilFinalization).
     if ([string] $Config['restartOwner'] -eq 'orchestrator') { return Request-WduOrchestratorRestart $Config $Paths $State $Reason }
     # Never restart while an application is being installed.
-    $lock = Enter-WdbInstallLock $Config.dataRoot 'WindowsUpdate' ([int] $Config.lockWaitMinutes * 60)
+    $lock = Enter-WduInstallLockFair $Config ([int] $Config.lockWaitMinutes * 60)
     if (-not $lock) {
         Write-WduLog "Restart deferred ($Reason): another installation holds the install lock. Trying again at the next start." 'WARN'
         Set-WduStatus 'RebootDeferred' $Reason $State
@@ -26965,7 +27335,7 @@ function Test-WduDeadline {
     # Engine 2.4.0: untilFinalization bounds the active time (searching and installing), not
     # monitoring; before the first successful search (readiness, offline) the wall clock counts.
     if ([string] $Config.lifecycle -eq 'untilFinalization' -and $State.readiness -and $State.readiness['searchSucceeded']) {
-        $run = $(if ($script:WduRunStart) { ((Get-WduNow) - $script:WduRunStart).TotalSeconds } else { 0 })
+        $run = $(if ($script:WduRunStart) { [Math]::Max(0, ((Get-WduNow) - $script:WduRunStart).TotalSeconds - [double] $script:WduLockWaitSeconds) } else { 0 })
         return (([double] $State['activeSeconds'] + $run) / 3600) -ge [double] $Config.maxRuntimeHours
     }
     ((Get-WduNow) - (ConvertTo-WduDate $State.firstStartUtc)).TotalHours -ge [double] $Config.maxRuntimeHours
@@ -27305,8 +27675,26 @@ function Invoke-WduRun {
 
     # Engine 2.4.0: a restart requested from the deployment orchestrator (restartOwner). In the same
     # boot the engine only waits; in a new boot the restart happened and the run searches again.
+    $script:WduLockWaitSeconds = 0
     if ($State['pendingRestart'] -is [System.Collections.IDictionary]) {
-        if ([string] $State.pendingRestart['bootTimeUtc'] -eq $boot) {
+        if (Test-WduSameBoot ([string] $State.pendingRestart['bootTimeUtc']) $boot) {
+            # Integration review: the wait is bounded. A finalize signal is recorded at once (and
+            # shortens the wait); the orchestrator declining restarts, or the wait running out, ends it:
+            # the final verification runs as far as it can without the restart, and the result says
+            # RestartRequired. The engine never restarts the computer itself here.
+            if ($until -and -not (Test-WduFinalizing $State)) {
+                $sig = Get-WduFinalizeSignal $Paths
+                if ($null -ne $sig) { Start-WduFinalization $Config $State $sig }
+            }
+            $requested = $(try { ConvertTo-WduDate $State.pendingRestart['requestedUtc'] } catch { $null })
+            $waited = $(if ($requested) { ((Get-WduNow) - $requested).TotalMinutes } else { 0 })
+            $limit = $(if (Test-WduFinalizing $State) { [double] $Config.restartRequestFinalizeWaitMinutes } else { [double] $Config.restartRequestWaitMinutes })
+            $declined = Get-WduRestartDeclined $Paths $boot
+            if ($declined -or $waited -ge $limit) {
+                $why = $(if ($declined) { "the deployment declined further restarts$(if ($declined['reason']) { " ($($declined['reason']))" })" }
+                         else { "the restart requested at $($State.pendingRestart['requestedUtc']) ($($State.pendingRestart['reason'])) did not happen within $([int] $limit) min$(if (Test-WduFinalizing $State) { ' while the deployment finalizes' })" })
+                return Complete-WduWithoutRestart $Config $Paths $State $why
+            }
             $State.lastHeartbeatUtc = (Get-WduNow).ToString('o')
             Save-WduState $State $Paths
             Set-WduStatus 'WaitingForRestart' "Waiting for the deployment to restart the computer ($($State.pendingRestart['reason'])); Windows Update continues after the restart." $State
@@ -27318,7 +27706,7 @@ function Invoke-WduRun {
         $State.nextSearchReason = 'afterRestart'
         try {
             $old = Read-WduJson $Paths.RestartRequest
-            if ($old -and [string] $old['bootTimeUtc'] -ne $boot) { Remove-Item -LiteralPath $Paths.RestartRequest -Force -ErrorAction SilentlyContinue }
+            if ($old -and -not (Test-WduSameBoot ([string] $old['bootTimeUtc']) $boot)) { Remove-Item -LiteralPath $Paths.RestartRequest -Force -ErrorAction SilentlyContinue }
         } catch { }
         Save-WduState $State $Paths
     }
@@ -27404,7 +27792,7 @@ function Invoke-WduRun {
     $emptyScans = 0
     $scanFailures = 0
     # Engine 2.4.0: why the next search runs (search records, contract section 2.4).
-    if (-not $reason) { $reason = $(if (@($State.searches).Count -eq 0) { 'initial' } elseif ($State.lastSearchBoot -and [string] $State.lastSearchBoot -ne $boot) { 'afterRestart' } else { 'scheduled' }) }
+    if (-not $reason) { $reason = $(if (@($State.searches).Count -eq 0) { 'initial' } elseif ($State.lastSearchBoot -and -not (Test-WduSameBoot ([string] $State.lastSearchBoot) $boot)) { 'afterRestart' } else { 'scheduled' }) }
     $State.nextSearchReason = ''
     for ($pass = 1; $pass -le 50; $pass++) {
         if (Test-WduDeadline $Config $State) { return Complete-Wdu $Config $Paths $State 'Failed' "Runtime limit ($($Config.maxRuntimeHours) h) reached." }
@@ -27633,7 +28021,7 @@ function Invoke-WduRun {
             if ($servicing -eq 'Idle') {
                 # Coordination: no update installation while an application is being installed.
                 Set-WduStatus 'WaitingForLock' "Waiting for the install lock before installing $(@($batch).Count) update(s)." $State
-                $lock = Enter-WdbInstallLock $Config.dataRoot 'WindowsUpdate' ([int] $Config.lockWaitMinutes * 60)
+                $lock = Enter-WduInstallLockFair $Config ([int] $Config.lockWaitMinutes * 60)
                 if (-not $lock) { $lockMissed = $true }
             }
             if (-not $lock) {
@@ -27758,6 +28146,44 @@ function Invoke-WduRun {
 }
 
 &lt;#
+    Engine 2.4.0 (integration review): the requested restart did not happen (declined by the
+    orchestrator, or not within restartRequestWaitMinutes). The engine never restarts by itself here:
+    it searches once more (nothing is installed: Windows waits for the restart), verifies as far as it
+    can and finishes CompletedWithFollowUp with updateState RestartRequired. The request file stays,
+    so the orchestrator may still restart in this boot.
+#&gt;
+function Complete-WduWithoutRestart {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Why)
+    $script:WduActiveRun = $true
+    Write-WduLog "The requested restart did not happen: $Why. Finishing the final verification without it; the engine does not restart the computer." 'WARN'
+    Add-WdbActivity $Config.dataRoot 'windowsUpdate' "Windows Update stops waiting for its restart ($Why) and finishes; a restart is still required." 'warning'
+    if ([string] $Config.lifecycle -eq 'untilFinalization' -and -not (Test-WduFinalizing $State) -and $State['finalization'] -isnot [System.Collections.IDictionary]) {
+        Start-WduFinalization $Config $State $null 'engine' "restart not available: $Why"
+    }
+    $plan = @{ Install = @(); Later = @(); Skipped = @(); GaveUp = @(); Interaction = @(); AfterRestart = @(); Deferred = @() }
+    $script:LastWduException = $null
+    $rec = Start-WduSearchRecord $State $Config 'final'
+    try {
+        Set-WduStatus 'Scanning' "Final search without the requested restart ($Why)." $State
+        $updates = Invoke-WduOperation 'search: IUpdateSearcher.Search' { Get-WduAvailableUpdates $Config }
+        foreach ($x in @($updates)) { if ($x -is [hashtable] -and -not $x.ContainsKey('Class')) { Set-WduUpdateClass $x } }
+        if ($Config.drivers -ne 'exclude' -and @($updates | Where-Object { $_ -is [hashtable] -and $_['IsDriver'] }).Count) { Add-WduDriverMatches @($updates) (Get-WduPnpDevices) }
+        $plan = Get-WduPlan $updates $Config $State
+        Complete-WduSearchRecord $State $rec $updates $plan
+        $State.pass = 'D'
+        Set-WduStatus 'Verifying' "$(Get-WduPassName 'D'): checking installed updates and devices (a restart is still required)." $State
+        $plan.Verification = Get-WduVerification $State $updates $Config
+    } catch {
+        Complete-WduSearchRecord $State $rec @() $null "$($_.Exception.Message)"
+        Write-WduLog "The final search without the restart failed: $($_.Exception.Message)" 'WARN'
+    }
+    $remaining = @(@(@($plan.Install) + @($plan.Later) + @($plan.AfterRestart)) | Where-Object { $_ } | ForEach-Object { if ($_ -is [hashtable] -and $_.ContainsKey('Title')) { Get-WduLabel $_ } else { [string] $_['title'] } })
+    $plan.RestartRequired = [ordered]@{ reason = $Why; request = $State['pendingRestart']; remainingAfterRestart = @($remaining) }
+    $plan.TechnicianAction = 'Restart the computer once so Windows can finish installing; then check Retry Windows Update -Mode Status (and -Mode RetryUpdates if updates remain).'
+    return Complete-Wdu $Config $Paths $State 'CompletedWithFollowUp' "A restart is still required: $Why. The final verification ran without it$(if ($remaining.Count) { "; $($remaining.Count) update(s) wait for the restart" }). Restart the computer to finish." $plan
+}
+
+&lt;#
     Engine 2.4.0: gives back the attempts counted for updates of queue entries $From.. that no
     installation call was made for (servicing busy, install lock busy). An attempt record that was
     created only for this round, never tried, is removed again.
@@ -27803,7 +28229,7 @@ function Invoke-WduMain {
         if ($script:WduActiveRun -and $script:WduRunStart -and [string] $Config.lifecycle -eq 'untilFinalization' -and [string] $outcome -notlike 'Finished:*') {
             try {
                 $st = Read-WduState $paths
-                $st.activeSeconds = [double] $st['activeSeconds'] + ((Get-WduNow) - $script:WduRunStart).TotalSeconds
+                $st.activeSeconds = [double] $st['activeSeconds'] + [Math]::Max(0, ((Get-WduNow) - $script:WduRunStart).TotalSeconds - [double] $script:WduLockWaitSeconds)
                 Save-WduState $st $paths
             } catch { }
         }
@@ -30599,7 +31025,7 @@ function Test-WdaRestartedSinceInstall {
     # installBoot: the boot the installer that asked for a restart ran in (engine 1.6.0). A state
     # from an earlier engine has none: then only "Windows reports no pending restart" counts.
     $ib = [string] $Entry['installBoot']
-    if ($ib -and $ib -ne 'unknown') { $now = Get-WdbBootTime; return ($now -ne 'unknown' -and $now -ne $ib) }
+    if ($ib -and $ib -ne 'unknown') { $now = Get-WdbBootTime; return ($now -ne 'unknown' -and -not (Test-WdaSameBoot $now $ib)) }
     return -not (Test-WdaRebootPending)
 }
 
@@ -32033,7 +32459,7 @@ function Resume-WdaEntries {
             Set-WdaPackage $e 'Pending' 'The previous attempt was interrupted; checking again.'
             if ($Paths) { Add-WdaAttempt $Paths $e @{ trigger = 'automatic'; attempt = [int] $e.totalAttempts; endUtc = (Get-WdaNow).ToString('o'); result = 'Interrupted'; class = 'Interrupted'; countsTowardLimit = $true; nextAction = 'reconcile with winget list'; message = 'The engine stopped during this attempt (crash, power loss or restart).' } }
             Write-WdaLog "  $($e.name): previous attempt was interrupted."  'WARN'
-        } elseif ($e.status -eq 'RequiresRestart' -and $e.restart -and $e.restartBoot -ne $boot) {
+        } elseif ($e.status -eq 'RequiresRestart' -and $e.restart -and -not (Test-WdaSameBoot ([string] $e.restartBoot) $boot)) {
             $e.interrupted = $true
             Set-WdaPackage $e 'Pending' 'Checking again after the restart.'
         }
@@ -32307,6 +32733,77 @@ function Get-WdaRestoration {
     }
 }
 
+# --- Engine 1.11.0: install-lock fairness ---------------------------------------------------------
+# An engine that waits for the install lock writes &lt;dataRoot&gt;\\state\\install-lock.waiting\\&lt;owner&gt;.json
+# { owner, sinceUtc, bootTimeUtc }. Between two packages this engine lets a waiting engine of another
+# owner (this boot, waiting for less than 30 min) take the lock first: it pauses, checking every 2 s,
+# for at most 5 min. While it waits for the lock itself, it writes its own waiting file.
+$script:FairnessMaxSeconds = 300
+$script:FairnessPollSeconds = 2
+$script:FairnessStaleMinutes = 30
+
+function Get-WdaLockWaitingDir { param([hashtable] $Config) Join-Path (Join-Path $Config.dataRoot 'state') 'install-lock.waiting' }
+function Get-WdaLockOwner { param([hashtable] $Config) (Get-WdaRestartRequestPath $Config).Owner }
+
+&lt;# Owners (other than this engine) waiting for the install lock now: this boot, for less than 30 minutes. #&gt;
+function Get-WdaLockWaiters {
+    param([hashtable] $Config)
+    $dir = Get-WdaLockWaitingDir $Config
+    $out = @()
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return , $out }
+    $me = Get-WdaLockOwner $Config
+    $boot = Get-WdbBootTime
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+        $m = $null
+        try { $m = Read-WdaJson $f.FullName } catch { }
+        if ($m -isnot [System.Collections.IDictionary]) { continue }
+        $owner = $(if ($m['owner']) { [string] $m['owner'] } else { $f.BaseName })
+        if ($owner -eq $me -or $f.BaseName -eq $me) { continue }
+        if (-not (Test-WdaSameBoot ([string] $m['bootTimeUtc']) $boot)) { continue }
+        $since = $null
+        try { $since = ConvertTo-WdaDate ([string] $m['sinceUtc']) } catch { }
+        if (-not $since -or ((Get-WdaNow) - $since).TotalMinutes -ge $script:FairnessStaleMinutes) { continue }
+        $out += $owner
+    }
+    return , $out
+}
+
+function Set-WdaLockWaiting {
+    param([hashtable] $Config, [bool] $On)
+    $dir = Get-WdaLockWaitingDir $Config
+    $file = Join-Path $dir ((Get-WdaLockOwner $Config) + '.json')
+    try {
+        if ($On) {
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            Write-WdaJson $file ([ordered]@{ owner = (Get-WdaLockOwner $Config); sinceUtc = (Get-WdaNow).ToString('o'); bootTimeUtc = (Get-WdbBootTime) })
+        } elseif (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+    } catch { Write-WdaLog "Install-lock waiting file: $($_.Exception.Message)" 'WARN' }
+}
+
+&lt;#
+    Takes the install lock for the next package: first lets a waiting engine of another owner go
+    (bounded), then tries the lock at once; if it is held, announces its own wait and waits up to
+    lockWaitMinutes. Returns the lock, or $null.
+#&gt;
+function Enter-WdaInstallLockFair {
+    param([hashtable] $Config)
+    $from = Get-WdaNow
+    $waiters = Get-WdaLockWaiters $Config
+    if (@($waiters).Count) {
+        Write-WdaLog "  $(@($waiters) -join ', ') is waiting for the install lock; letting it go first (at most $($script:FairnessMaxSeconds / 60) min)."
+        while (@($waiters).Count -and ((Get-WdaNow) - $from).TotalSeconds -lt $script:FairnessMaxSeconds) {
+            Wait-Wda $script:FairnessPollSeconds
+            Invoke-WdaBackgroundWork
+            $waiters = Get-WdaLockWaiters $Config
+        }
+    }
+    $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' 0
+    if ($lock) { return $lock }
+    Set-WdaLockWaiting $Config $true
+    try { return (Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)) }
+    finally { Set-WdaLockWaiting $Config $false }
+}
+
 &lt;# Engine 1.11.0: true when the orchestrator owns restarts (restartOwner = orchestrator); the engine then only requests them. #&gt;
 function Test-WdaOrchestratorRestarts { param([hashtable] $Config) ([string] $Config['restartOwner'] -eq 'orchestrator') }
 
@@ -32329,6 +32826,22 @@ function Write-WdaRestartRequest {
     } catch { Write-WdaLog "The restart request could not be written: $($_.Exception.Message)" 'WARN'; return $false }
 }
 
+&lt;#
+    Engine 1.11.0: two boot times (Get-WdbBootTime, ISO 8601 UTC) name the same boot when they differ
+    by at most 240 s (Windows can report the last boot time a few seconds apart). Values that are not
+    dates (or 'unknown') are compared as text.
+#&gt;
+function Test-WdaSameBoot {
+    param([string] $A, [string] $B)
+    if (-not $A -or -not $B -or $A -eq 'unknown' -or $B -eq 'unknown') { return ($A -and $A -eq $B -and $A -ne 'unknown') }
+    $x = [DateTime]::MinValue; $y = [DateTime]::MinValue
+    $st = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    if ([DateTime]::TryParse($A, [Globalization.CultureInfo]::InvariantCulture, $st, [ref] $x) -and [DateTime]::TryParse($B, [Globalization.CultureInfo]::InvariantCulture, $st, [ref] $y)) {
+        return ([Math]::Abs(($x - $y).TotalSeconds) -le 240)
+    }
+    return ($A -eq $B)
+}
+
 &lt;# True while this engine's own restart request of the current boot is outstanding (the computer has not restarted yet). #&gt;
 function Test-WdaRestartRequested {
     param([hashtable] $Config)
@@ -32336,24 +32849,73 @@ function Test-WdaRestartRequested {
     if (-not (Test-Path -LiteralPath $r.File -PathType Leaf)) { return $false }
     $m = $null
     try { $m = Read-WdaJson $r.File } catch { }
-    return ($m -is [System.Collections.IDictionary] -and [string] $m['bootTimeUtc'] -eq (Get-WdbBootTime))
+    return ($m -is [System.Collections.IDictionary] -and (Test-WdaSameBoot ([string] $m['bootTimeUtc']) (Get-WdbBootTime)))
+}
+
+&lt;#
+    Engine 1.11.0: the orchestrator's refusal of further restarts in this boot (restart limit reached):
+    &lt;dataRoot&gt;\\state\\restart-declined.json { declinedUtc, bootTimeUtc, reason }, written in the main
+    deployment's state folder (the parent of the restart-requests folder), so the security run reads
+    the same file. Returns the reason ('' when there is no refusal for the current boot).
+#&gt;
+function Get-WdaRestartDeclined {
+    param([hashtable] $Config)
+    $dir = Split-Path -Parent (Get-WdaRestartRequestPath $Config).Dir
+    $file = Join-Path $dir 'restart-declined.json'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return '' }
+    $m = $null
+    try { $m = Read-WdaJson $file } catch { }
+    if ($m -isnot [System.Collections.IDictionary] -or -not (Test-WdaSameBoot ([string] $m['bootTimeUtc']) (Get-WdbBootTime))) { return '' }
+    $why = [string] $m['reason']
+    return $(if ($why) { Protect-WdaText $why 300 } else { 'the deployment restart limit was reached' })
+}
+
+&lt;#
+    Engine 1.11.0: the orchestrator declined further restarts. This engine's own request is withdrawn,
+    the packages that waited for the restart become RequiresRestart follow-ups (nothing is restarted,
+    nothing is assumed installed), and the run continues with the other packages. Returns $true when
+    the refusal applies.
+#&gt;
+function Resolve-WdaRestartDeclined {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State)
+    if (-not (Test-WdaOrchestratorRestarts $Config)) { return $false }
+    $why = Get-WdaRestartDeclined $Config
+    if (-not $why) { return $false }
+    $r = Get-WdaRestartRequestPath $Config
+    if (Test-Path -LiteralPath $r.File) { Remove-Item -LiteralPath $r.File -Force -ErrorAction SilentlyContinue }
+    foreach ($e in @($State.packages.Values)) {
+        if ($e -isnot [hashtable] -or [string] $e['status'] -ne 'RequiresRestart' -or -not $e['restart']) { continue }
+        $installed = ([string] $e['restart'] -eq 'verify')
+        $e.restart = ''
+        $e.failureClass = 'RebootRequired'
+        Set-WdaPackage $e 'RequiresRestart' $(if ($installed) { "Installed; it finishes after a restart, which the deployment declined ($why). Restart the computer to finish it." } else { "Not installed: it needs a restart first, which the deployment declined ($why). Restart the computer, then retry it with the recovery tool." })
+    }
+    if (-not $State['restartDeclined']) {
+        $State.restartDeclined = @{ atUtc = (Get-WdaNow).ToString('o'); reason = $why }
+        Write-WdaLog "The deployment declined further restarts ($why); continuing without one. Packages that needed it are restart follow-ups." 'WARN'
+    }
+    Save-WdaState $State $Paths
+    return $true
 }
 
 function Request-WdaReboot {
     param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Reason)
     # Engine 1.11.0 (contracts 4): the orchestrator owns restarts. The engine records the restart as
-    # before (counted, packages marked with this boot), writes its request and stops at this safe
-    # point; it never restarts the computer itself. The orchestrator restarts under the install lock.
+    # before (counted, packages marked with this boot), saves that, then writes its request and stops
+    # at this safe point; it never restarts the computer itself. The orchestrator restarts under the install lock.
     if (Test-WdaOrchestratorRestarts $Config) {
-        if (-not (Write-WdaRestartRequest $Config $Reason)) {
-            Set-WdaStatus 'RebootDeferred' $Reason $State
-            return 'RebootDeferred'
-        }
         $State.reboots = [int] $State.reboots + 1
         $boot = Get-WdbBootTime
         foreach ($e in @($State.packages.Values)) { if ($e.status -eq 'RequiresRestart') { $e.restartBoot = $boot } }
         Set-WdaRuntimeRestart $State
+        # The state is saved before the request exists, so a restart right after the request never loses it.
         Save-WdaState $State $Paths
+        if (-not (Write-WdaRestartRequest $Config $Reason)) {
+            $State.reboots = [int] $State.reboots - 1
+            Save-WdaState $State $Paths
+            Set-WdaStatus 'RebootDeferred' $Reason $State
+            return 'RebootDeferred'
+        }
         Write-WdaLog "Restart $($State.reboots)/$($Config.maxReboots) requested from the orchestrator: $Reason. Stopping until after it."
         Set-WdaStatus 'WaitingForRestart' $Reason $State
         Write-WdaEvent 2001 "Restart requested to continue application setup ($Reason); the deployment orchestrator restarts the computer."
@@ -32385,7 +32947,8 @@ function Request-WdaReboot {
 
 function Test-WdaCanRestart {
     param([hashtable] $Config, [hashtable] $State)
-    ($Config.restartPolicy -eq 'whenRequired') -and ([int] $State.reboots -lt [int] $Config.maxReboots)
+    # Engine 1.11.0: no restart once the orchestrator has declined further restarts in this boot.
+    ($Config.restartPolicy -eq 'whenRequired') -and ([int] $State.reboots -lt [int] $Config.maxReboots) -and -not ((Test-WdaOrchestratorRestarts $Config) -and (Get-WdaRestartDeclined $Config))
 }
 
 function Get-WdaFinalStatus {
@@ -32817,7 +33380,8 @@ function Invoke-WdaQueueCore {
             Start-WdaRuntime $Config $State 'waiting'
             Set-WdaCurrentPackage $p 'waitingForLock'
             $lockFrom = Get-WdaNow
-            $lock = Enter-WdbInstallLock $Config.dataRoot 'Applications' ([int] $Config.lockWaitMinutes * 60)
+            # Engine 1.11.0: another engine waiting for the lock goes first (bounded), then the lock is taken.
+            $lock = Enter-WdaInstallLockFair $Config
             $lockWait = ((Get-WdaNow) - $lockFrom).TotalSeconds
             Add-WdaTime $e 'lockWaitSeconds' $lockWait
             if ($lockWait -ge 5) { Add-WdaEvent $e ("Waited {0:N0} s for the installation lock (another installation was running)" -f $lockWait) }
@@ -33352,6 +33916,8 @@ function Invoke-WdaRun {
         return Complete-Wda $Config $Paths $State 'Failed' 'The application stage must run as the signed-in user: WinGet is not supported in the SYSTEM account.' $queue
     }
     if (-not $ctx.IsElevated) { Write-WdaLog 'Not elevated: machine-wide installers may fail. The scheduled task should run with highest privileges.' 'WARN' }
+    # Engine 1.11.0: the orchestrator declined further restarts in this boot: stop waiting for one.
+    [void] (Resolve-WdaRestartDeclined $Config $Paths $State)
     # Engine 1.11.0: a restart this engine requested from the orchestrator in this boot is still outstanding.
     if ((Test-WdaOrchestratorRestarts $Config) -and (Test-WdaRestartRequested $Config)) {
         Write-WdaLog 'The restart requested from the orchestrator has not happened yet; nothing is installed until after it.'
@@ -34716,6 +35282,8 @@ function Get-WddPaths {
         # the finalization signal for the Windows Update lifecycle and its ready marker.
         RestartRequests = Join-Path $state 'restart-requests'
         FinalizeSignal  = Join-Path $state 'finalize-requested.json'
+        # Written when the restart limit is reached: engines waiting for a restart continue and report it.
+        RestartDeclined = Join-Path $state 'restart-declined.json'
         UpdatesReady    = Join-Path $state 'windows-update.ready.json'
         Reports       = $reports
         ReportJson    = Join-Path $reports 'deployment-report.json'
@@ -35256,7 +35824,10 @@ function Get-WddRestartRequests {
             $r = Read-WddJson $f.FullName
             if ($r -isnot [hashtable]) { continue }
             $rb = ConvertTo-WddDate $r['bootTimeUtc']
-            $valid = [bool] ($boot -and $rb -and [Math]::Abs(($rb - $boot).TotalSeconds) -le 2)
+            # 240 s: Windows may correct its clock after the boot (LastBootUpTime moves), while two boots of a
+            # deployment are always further apart (the coordinator announces a restart at least one monitor
+            # interval before doing it).
+            $valid = [bool] ($boot -and $rb -and [Math]::Abs(($rb - $boot).TotalSeconds) -le 240)
             $list += [ordered]@{ owner = $(if ($r['owner']) { [string] $r['owner'] } else { $f.BaseName }); reason = [string] $r['reason']; requestedUtc = [string] $r['requestedUtc']; valid = $valid; file = $f.FullName }
         }
     }
@@ -37310,16 +37881,17 @@ function Get-WddRestartNeed {
         if ($dev.Count) { $reasons += "$($dev.Count) device(s) need a restart to finish installing their driver ($((@($dev | ForEach-Object { [string] $_['name'] }) | Select-Object -First 3) -join ', '))" }
     } catch { }
     # Schema 16: restart requests of the engines (valid in this boot only).
+    $requested = $false
     if ($Paths) {
         $all = Get-WddRestartRequests $Paths
-        foreach ($r in @(@($all) | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['valid'] })) { $reasons += "$($r.owner) requested a restart$(if ($r.reason) { ": $($r.reason)" })" }
+        foreach ($r in @(@($all) | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['valid'] })) { $reasons += "$($r.owner) requested a restart$(if ($r.reason) { ": $($r.reason)" })"; $requested = $true }
     }
     foreach ($s in @($Snapshot.stages)) {
         if ($s.state -ne 'Final' -or $s.result -isnot [hashtable] -or -not $s.result.ContainsKey('packages')) { continue }
         $apps = @(@($s.result['packages']) | Where-Object { $_ -is [hashtable] -and [string] $_['status'] -eq 'RequiresRestart' })
         if ($apps.Count) { $reasons += "$($apps.Count) application(s) need a restart to finish ($((@($apps | ForEach-Object { [string] $_['name'] }) | Select-Object -First 3) -join ', '))" }
     }
-    return @{ Required = ($reasons.Count -gt 0); Reasons = $reasons }
+    return @{ Required = ($reasons.Count -gt 0); Reasons = $reasons; Requested = $requested }
 }
 
 &lt;#
@@ -37355,11 +37927,23 @@ function Step-WddRestartCoordinator {
         return $rc.status
     }
     $rc.reasons = @($need.Reasons)
-    if ([int] $rc['restarts'] -ge $max) {
+    # Schema 16: restarts an engine requested (each engine enforces its own maxReboots before asking)
+    # have their own bound, requestedRestarts; coordinatedRestarts limits the restarts the monitor
+    # decides on its own (Windows still pending after the stages).
+    $reqMax = Get-WddOrchestratorLimit $Manifest 'requestedRestarts' 15
+    $overLimit = $(if ($need.Requested) { [int] $rc['requestRestarts'] -ge $reqMax } else { [int] $rc['ownRestarts'] -ge $max -or ([int] $rc['restarts'] -ge $max -and -not $rc.ContainsKey('ownRestarts')) })
+    if ($overLimit) {
+        if ($need.Requested) { $max = $reqMax }
         if ($rc['status'] -ne 'LimitReached') {
             $rc.message = "Windows still needs a restart ($(@($need.Reasons) -join '; ')) after $max automatic restart(s); no further automatic restart (restart-loop protection). Restart the computer once by hand, then check the report."
             Add-WddActivity $Paths $rc.message 'error'
             Write-WddEvent 3010 $rc.message 'Error'
+        }
+        # Schema 16: engines waiting for their requested restart stop waiting (they report it as a follow-up).
+        if ($need.Requested -and $Paths['RestartDeclined']) {
+            $b = $(try { (Get-WddBootTime).ToString('o') } catch { '' })
+            $d = Read-WddJson $Paths.RestartDeclined
+            if ($d -isnot [hashtable] -or [string] $d['bootTimeUtc'] -ne $b) { try { Write-WddJson $Paths.RestartDeclined ([ordered]@{ declinedUtc = (Get-WddNow).ToString('o'); bootTimeUtc = $b; reason = "restart limit reached ($max)"; reasons = @($need.Reasons) }) } catch { } }
         }
         $rc.status = 'LimitReached'
         return $rc.status
@@ -37400,6 +37984,7 @@ function Step-WddRestartCoordinator {
     try {
         $reason = "Windows needs a restart ($(@($need.Reasons) -join '; '))"
         $rc.restarts = [int] $rc['restarts'] + 1
+        if ($need.Requested) { $rc.requestRestarts = [int] $rc['requestRestarts'] + 1; if (-not $rc.ContainsKey('ownRestarts')) { $rc.ownRestarts = 0 } } else { $rc.ownRestarts = [int] $rc['ownRestarts'] + 1 }
         $rc.status = 'Restarting'; $rc.blockers = @(); $rc.blockedBy = ''; $rc.lastRestartBoot = $boot; $rc.lastRestartUtc = $now.ToString('o'); $rc.pendingSinceUtc = $null
         $rc.history = @(@(@($rc['history']) | Where-Object { $_ }) + @([ordered]@{ atUtc = $now.ToString('o'); reasons = @($need.Reasons); restart = [int] $rc.restarts }) | Select-Object -Last 20)
         $rc.message = "$reason. Restarting the computer (automatic restart $($rc.restarts) of at most $max); the deployment continues after the restart."
@@ -37705,7 +38290,8 @@ function Invoke-WddMonitor {
         $deadlineReached = [bool] ($deadline -and (Get-WddNow) -ge $deadline)
         # Schema 16: tell the Windows Update lifecycle when the deployment enters finalization (also
         # 3 hours before the deadline, so the final search still fits).
-        if (-not $deadlineReached) {
+        # At the deadline itself too: a Windows Update stage never told to finish would keep its task.
+        &amp; {
             $near = [bool] ($deadline -and (Get-WddNow) -ge $deadline.AddHours(-3))
             try { $fin = Step-WddFinalizationSignal $manifest $Paths $state $snapshot -DeadlineNear:$near; if ($fin) { $snapshot.finalization = $fin } } catch { Write-WddLog "Finalization signal: $($_.Exception.Message)" 'WARN' }
         }
@@ -38867,6 +39453,13 @@ function Get-WddSecurityResult {
         $res.activeProtection = @($res.securityCenter.antivirus | Where-Object { $_.enabled } | ForEach-Object { $_.name })
     }
     $active = $(if (@($res.activeProtection).Count) { "Windows Security reports protection on: $(@($res.activeProtection) -join ', ')." } elseif ($res.securityCenter.read) { 'Windows Security reports no antivirus with protection on.' } else { "Windows Security could not be read ($($res.securityCenter.error))." })
+    $manualAv = @(@($Manifest['securityManual']) | Where-Object { $_ } | ForEach-Object { [string] $_ })
+    if (-not $stage -and $manualAv.Count) {
+        $res.state = 'manualFollowUp'
+        $res.manual = @($manualAv)
+        $res.message = "$($manualAv -join ', ') was selected as a manual follow-up (it cannot be installed unattended): install it by hand after the deployment. Microsoft Defender Antivirus protects the computer until then. $active"
+        return $res
+    }
     if (-not $stage) {
         $res.state = 'notSelected'
         $res.message = "No third-party security software was selected; Microsoft Defender Antivirus (part of Windows) is the protection. $active"
@@ -39015,7 +39608,8 @@ function Write-WddPrimaryReport {
     $dir = Join-Path $Paths.Root 'reports'
     $json = Join-Path $dir 'deployment-report-primary.json'; $text = Join-Path $dir 'deployment-report-primary.txt'
     $out = [ordered]@{ status = ''; json = $json; text = $text; exported = ''; message = '' }
-    if ((Test-Path -LiteralPath $json) -or (Test-Path -LiteralPath $text)) { $out.status = 'AlreadyWritten'; $out.message = 'The primary report exists and is never overwritten.'; return $out }
+    # Both files written: never again. One missing (a failure between the two): only that one is created.
+    if ((Test-Path -LiteralPath $json) -and (Test-Path -LiteralPath $text)) { $out.status = 'AlreadyWritten'; $out.message = 'The primary report exists and is never overwritten.'; return $out }
     try {
         if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
         $hooks = Invoke-WddPreSecurityHooks $Manifest $Paths $State
@@ -39040,6 +39634,7 @@ function Write-WddPrimaryReport {
         # Write-once: CreateNew fails if another run wrote the file meanwhile.
         # JSON without a byte order mark (as Write-WddJson), the text with one (as Write-WddReport).
         foreach ($pair in @(@($json, ($report | ConvertTo-Json -Depth 12), $false), @($text, (Format-WddReport $report), $true))) {
+            if (Test-Path -LiteralPath $pair[0]) { continue }
             $enc = New-Object System.Text.UTF8Encoding([bool] $pair[2])
             $pre = $enc.GetPreamble(); $b = $enc.GetBytes([string] $pair[1])
             $fs = [IO.File]::Open($pair[0], [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
@@ -47229,9 +47824,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "version": "1.11.0",
   "releaseTag": "app-engine-1.11.0",
   "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-  "sourceCommit": "7596bc486b19492a863fc8804aa05e84f3d70c22",
+  "sourceCommit": "3425e5c4559230ff3eca030872cf87a70aa0bad7",
   "configSchemaVersion": 1,
-  "createdUtc": "2026-12-04T04:51:01Z",
+  "createdUtc": "2026-12-04T05:10:04Z",
   "signer": {
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
@@ -47241,9 +47836,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "name": "ApplicationEngine.ps1",
       "packagePath": "scripts/applications/ApplicationEngine.ps1",
-      "size": 334838,
-      "sha256": "AA6C5067AF9C0196A946D638FE9B32D00A712F540757FAE5A816B9FF12AE6935",
-      "textSha256": "E039ED060B8E81A6910682746793FF08D8F3F469A990503C43F0525A23BBC89A",
+      "size": 343060,
+      "sha256": "3B2BC4A9C654102F5176601DCB35510A77858F9F153458DC45BFF7B166C986C5",
+      "textSha256": "C5723C6BB81C322173899FABA68DC4C8E26645F6D6CB48E57AC905219974C648",
       "required": true
     },
     {
@@ -47277,8 +47872,8 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 -----BEGIN SSH SIGNATURE-----
 U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg64S6CDs0oGXLfVtw5PyPreI9bL
 YW/Z4D8sKOW2tFUbgAAAASd2RiLWVuZ2luZS1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABT
-AAAAC3NzaC1lZDI1NTE5AAAAQCBnN2ZIxt6p7urgvsJyrUp8FsZ+AoE+8tWGGMfp+DNDPr
-Aulyqjszwhc5eUFq1Af2l7rNsUnKhSsNVWJQEw/w8=
+AAAAC3NzaC1lZDI1NTE5AAAAQGOywJaqKESN/ynVVBlaT51Dwpzadt7BfgRCvNvOp+LYJf
+SeNNBlJ6Lga4NBaniQb1jQ8guNTZQEFQ8B+mhf1AM=
 -----END SSH SIGNATURE-----
 		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\allowed_signers">
@@ -47388,7 +47983,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "E24C5EE5DAC49BEB",
+  "packageId": "0A6AC23CAFC5F5B6",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -47402,14 +47997,14 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     "version": "1.11.0",
     "releaseTag": "app-engine-1.11.0",
     "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-    "sourceCommit": "7596bc486b19492a863fc8804aa05e84f3d70c22",
-    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/7596bc486b19492a863fc8804aa05e84f3d70c22/src/engine/applications/scripts",
+    "sourceCommit": "3425e5c4559230ff3eca030872cf87a70aa0bad7",
+    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/3425e5c4559230ff3eca030872cf87a70aa0bad7/src/engine/applications/scripts",
     "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.11.0",
     "configSchemaVersion": 1,
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
     "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs",
-    "manifestSha256": "3CD329E5F1B67847A8857D125B4FA2A44B4A4F1A2E006F820631896460DE0574",
+    "manifestSha256": "84150CD38A46161B4B95612BB0A75D3B95D5DC471384D6A58ECF5509F938E0EC",
     "files": {
       "manifest": "release/wdb-engine-release.json",
       "signature": "release/wdb-engine-release.json.sig",
@@ -47935,6 +48530,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
       "monitorIntervalMinutes": 5,
       "graceHours": 24,
       "coordinatedRestarts": 3,
+      "requestedRestarts": 15,
       "restartWarningSeconds": 120,
       "restartWaitMinutes": 120,
       "updateRechecks": 1,
@@ -47992,9 +48588,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/common/DeploymentCommon.ps1",
       "role": "orchestrator",
-      "size": 103366,
-      "sha256": "5303AE6E8E6D1EF5830EFF1A459C41DBF60930ADD40BB2679D4071EAF16A1724",
-      "textSha256": "3CDC6902796F27C8F3BAC0EEF4F308403C7C65EFAC9D8D39789900553BC89E01",
+      "size": 103807,
+      "sha256": "7A337E6DB4FBE8FBFCA8FAB0DA84A3E49D0B5F0F2DA1E81B0EE8DE17DA27021F",
+      "textSha256": "2283B56A228BF4998441587860A13E5F4FA4AF4B9BAEA076AAB7461F6E405D0B",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentCommon.ps1"
     },
     {
@@ -48024,9 +48620,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/orchestrator/DeploymentOrchestrator.ps1",
       "role": "orchestrator",
-      "size": 49189,
-      "sha256": "E09B2D4FB102537BB5E68CC4CFCF455B497FE6379E4D2AC843E2F0BF1E85F4EA",
-      "textSha256": "AF9592DB4FEC0A4701929BEAE78DC38B7B0D502473C978EBEE6015D24623D8C5",
+      "size": 50724,
+      "sha256": "02C904CF3DF26D10976AB2E287AABACA89D6160C52A7D522318DB42529886E70",
+      "textSha256": "7D14660278CE0DC72C5AEDB985EBE9BB5FE741C7BD5E5D9A52C103E334D71D17",
       "embedded": "Deployment\\\\scripts\\\\orchestrator\\\\DeploymentOrchestrator.ps1"
     },
     {
@@ -48048,9 +48644,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 138547,
-      "sha256": "2C673F6028E03FD0EC319BE57FA78D0349F622917E8B54AE8E5A618CC2B0364C",
-      "textSha256": "D5CC3C8062F011C8026A97DDAF906AC1F9878E603ADC529CFD5D6F9EA9677AD4",
+      "size": 139206,
+      "sha256": "2A64C60E3CC2BA917D1FDD500CB9EB0FCC7A642CEDA973E34DDE8C8C9E996D67",
+      "textSha256": "3945DFDF39E204BDDC2389B284998DC979BA7E94B0D29BDA8B5F44F047F1F807",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -48104,9 +48700,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/windows-update/WindowsUpdateEngine.ps1",
       "role": "engine",
-      "size": 188032,
-      "sha256": "E39CDAB628F4844C2971C70F7620553D058985AA9591B8AB9ED7BF6DD5B0C8CF",
-      "textSha256": "5829F58CB2ACE139C4093DE4BE063109B96BA22B3BB83C514847E2E612524AC1",
+      "size": 197246,
+      "sha256": "22443A5A5B46887F6CCB0AFC58F1C541B5FF17BD1437AFE0D413E4E4BDCFCD2B",
+      "textSha256": "A98249589C3828D25192291E7080EB1108A17398BD9076539891A128AC63AE46",
       "embedded": "WindowsUpdate\\\\WindowsUpdateEngine.ps1"
     },
     {
@@ -48160,9 +48756,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 334838,
-      "sha256": "AA6C5067AF9C0196A946D638FE9B32D00A712F540757FAE5A816B9FF12AE6935",
-      "textSha256": "E039ED060B8E81A6910682746793FF08D8F3F469A990503C43F0525A23BBC89A",
+      "size": 343060,
+      "sha256": "3B2BC4A9C654102F5176601DCB35510A77858F9F153458DC45BFF7B166C986C5",
+      "textSha256": "C5723C6BB81C322173899FABA68DC4C8E26645F6D6CB48E57AC905219974C648",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -48201,16 +48797,16 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
       "path": "release/wdb-engine-release.json",
       "role": "release",
       "size": 1916,
-      "sha256": "3CD329E5F1B67847A8857D125B4FA2A44B4A4F1A2E006F820631896460DE0574",
-      "textSha256": "3CD329E5F1B67847A8857D125B4FA2A44B4A4F1A2E006F820631896460DE0574",
+      "sha256": "84150CD38A46161B4B95612BB0A75D3B95D5DC471384D6A58ECF5509F938E0EC",
+      "textSha256": "84150CD38A46161B4B95612BB0A75D3B95D5DC471384D6A58ECF5509F938E0EC",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json"
     },
     {
       "path": "release/wdb-engine-release.json.sig",
       "role": "release",
       "size": 313,
-      "sha256": "5B917CD3A7430E38C6C46E5CC7FB3FE53C91732871E0C8E032F4D8BD5F7C385E",
-      "textSha256": "5B917CD3A7430E38C6C46E5CC7FB3FE53C91732871E0C8E032F4D8BD5F7C385E",
+      "sha256": "1B759721DBD8ACACCA39ED39AF6C16803E25A8C5A242569ED45B189457224AF8",
+      "textSha256": "1B759721DBD8ACACCA39ED39AF6C16803E25A8C5A242569ED45B189457224AF8",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json.sig"
     },
     {

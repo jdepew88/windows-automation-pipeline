@@ -264,10 +264,10 @@ describe('deployment assets and contracts', () => {
       ['applications', 2, true, true],
       ['drivers', 3, true, true],
     ]);
-    expect(o.stages[1]!.waitsFor).toEqual(['windowsUpdate', 'drivers']);
+    expect(o.stages[1]!.waitsFor).toEqual(['windowsUpdate:ready', 'drivers']); // schema 16 concurrent: the Windows Update ready marker
     // Without the driver stage the Phase 4 coordination is unchanged.
     const off = withApps();
-    expect(orchestrationContract(off).stages[1]!.waitsFor).toEqual(['windowsUpdate']);
+    expect(orchestrationContract(off).stages[1]!.waitsFor).toEqual(['windowsUpdate:ready']);
     expect(orchestrationContract(off).stages[2]).toMatchObject({ enabled: false, implemented: true });
     expect(o.coordination.installLock).toBe('C:\\ProgramData\\WindowsDeploymentBuilder\\state\\install.lock');
     expect(o.stages[2]).toMatchObject({ inventory: [...DRIVER_STAGE.inventoryFiles], marker: DRIVER_STAGE.marker, waitsFor: ['windowsUpdate'] });
