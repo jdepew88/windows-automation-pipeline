@@ -609,6 +609,89 @@ Test-Scenario 'modes and options act independently: CleanOnly keeps the structur
     Assert-Equal (Find-Act $uo 'Discord Inc\Discord.lnk' 'user').kind 'app' 'without the machine scope there is no cross-scope duplicate'
 }
 
+Test-Scenario 'Categorize with a website-shaped configuration (catalog keys, "! " prefix, extra fields): idempotent, fallback shortcuts stay in their category' {
+    $fx = New-Fx
+    try {
+        $opts = ((@((Get-WsmOptionDefaults).Keys) | ForEach-Object { "`"$_`": true" }) -join ', ')
+        $cfg = Write-TestConfig $fx (@'
+{ "schemaVersion": 1, "organizerVersion": "1.0.0", "mode": "Categorize", "options": { OPTIONS },
+  "grouping": "category", "sortPrefix": "! ",
+  "categories": { "applications": "Applications", "communication": "Communication", "development": "Development", "games": "Games",
+                  "graphics": "Graphics & Design", "hardware": "Hardware", "media": "Media", "networking": "Networking", "office": "Office",
+                  "security": "Security", "storage": "Storage & Backup", "utilities": "Utilities" },
+  "rootApps": ["chrome", "7zip", "sumatrapdf"],
+  "backupRoot": "C:\\ProgramData\\WindowsDeploymentBuilder\\StartMenu\\Backups",
+  "reportRoot": "C:\\ProgramData\\WindowsDeploymentBuilder\\reports\\start-menu",
+  "catalog": [
+    { "id": "chrome", "displayName": "Google Chrome", "publisher": "Google LLC", "packageIdentifier": "Google.Chrome", "category": "applications", "detectNames": [] },
+    { "id": "edge", "displayName": "Microsoft Edge", "publisher": "Microsoft Corporation", "packageIdentifier": "Microsoft.Edge", "category": "applications", "detectNames": [] },
+    { "id": "7zip", "displayName": "7-Zip", "publisher": "Igor Pavlov", "packageIdentifier": "7zip.7zip", "category": "utilities", "detectNames": [] },
+    { "id": "ollama", "displayName": "Ollama", "publisher": "Ollama", "packageIdentifier": "Ollama.Ollama", "category": "applications", "detectNames": [] },
+    { "id": "krita", "displayName": "Krita", "publisher": "Krita Foundation", "packageIdentifier": "KDE.Krita", "category": "graphics", "detectNames": [] },
+    { "id": "imgburn", "displayName": "ImgBurn", "publisher": "LIGHTNING UK!", "packageIdentifier": "LIGHTNINGUK.ImgBurn", "category": "storage", "detectNames": [] },
+    { "id": "pia", "displayName": "Private Internet Access", "publisher": "Private Internet Access", "packageIdentifier": "PrivateInternetAccess.PrivateInternetAccess", "category": "security", "detectNames": [] }
+  ] }
+'@).Replace('OPTIONS', $opts)
+        $ap = Invoke-Org $fx @{ ConfigPath = $cfg; Apply = $true }
+        Assert-Equal $ap.report.counts.errors 0 "no errors ($($ap.message))"
+        foreach ($p in '! Applications\Some MSI App.lnk', '! Applications\Ollama.lnk') { Assert-True ([IO.File]::Exists((Join-Path $fx.userPrograms $p))) "user $p" }
+        foreach ($p in '! Graphics & Design\Krita.lnk', '! Storage & Backup\ImgBurn.lnk', '! Security\Private Internet Access.lnk', '7-Zip.lnk', 'Chrome.lnk') { Assert-True ([IO.File]::Exists((Join-Path $fx.machinePrograms $p))) "machine $p" }
+        $mid = Get-FxState $fx
+        $again = Invoke-Org $fx @{ ConfigPath = $cfg; Apply = $true; ReportPath = (Join-Path $fx.base 'R2') }
+        Assert-Equal @(Get-Changes $again.report).Count 0 "second apply: no actions ($(@(Get-Changes $again.report | ForEach-Object { "$($_.relativePath) -> $($_.destination) [$($_.reason)]" }) -join '; '))"
+        Assert-True ($null -eq $again.report.backup) 'second apply: no backup'
+        Assert-SameState $mid (Get-FxState $fx) 'second apply changed something'
+        $msi = Find-Act $again.report '! Applications\Some MSI App.lnk' 'user'
+        Assert-Equal "$($msi.categorySource) $($msi.action)" 'fallback keep' 'fallback guess stays in its configured category folder'
+        Assert-True (-not $msi.appId -and -not (Find-Act $again.report '! Applications\Some MSI App.lnk' 'user').collection) 'no identity borrowed from category-folder siblings'
+        $rs = Invoke-Org $fx @{ Restore = $true; All = $true; ReportPath = (Join-Path $fx.base 'R3') }
+        Assert-Equal $rs.exitCode 0 "restore -All ($($rs.message))"
+    } finally { Remove-StartMenuFixture $fx.base }
+}
+
+Test-Scenario 'restore chain: no-change Apply makes no backup; Restore -All undoes every Apply newest first; a shortcut added in between is kept' {
+    $fx = New-Fx
+    try {
+        $before = Get-FxState $fx
+        $bk = Join-Path $fx.base 'Backups'
+        $r1 = (Invoke-Org $fx @{ Mode = 'Flatten'; Apply = $true; ReportPath = (Join-Path $fx.base 'R1') }).report
+        Assert-True ($r1.restore.originalLayoutCommand -match '-Restore -All') 'original-layout command reported'
+        # The user installs something after the first run.
+        $t = Join-Path $fx.targets 'Program Files\New Tool\newtool.exe'
+        [void] [IO.Directory]::CreateDirectory((Split-Path $t)); [IO.File]::WriteAllText($t, 'x')
+        New-SmfShortcut (Join-Path $fx.userPrograms 'New Tool\New Tool.lnk') $t
+        $added = Get-StartMenuTreeState $fx.user
+        $r2 = (Invoke-Org $fx @{ Mode = 'Flatten'; Apply = $true; ReportPath = (Join-Path $fx.base 'R2') }).report
+        Assert-Equal (Get-RelDest (Find-Act $r2 'New Tool\New Tool.lnk' 'user') $fx) 'Programs\New Tool.lnk' 'second run flattens the new tool'
+        Assert-True ($r2.backup -and $r2.backup.id -ne $r1.backup.id) 'second run with changes: a second backup'
+        $r3 = (Invoke-Org $fx @{ Mode = 'Flatten'; Apply = $true; ReportPath = (Join-Path $fx.base 'R3') }).report
+        Assert-True ($null -eq $r3.backup) 'an Apply that changes nothing creates no backup'
+        Assert-Equal @(Get-ChildItem -LiteralPath $bk -Directory).Count 2 'two backups'
+        $rs = Invoke-Org $fx @{ Restore = $true; All = $true; ReportPath = (Join-Path $fx.base 'R4') }
+        Assert-Equal $rs.exitCode 0 "restore -All ($($rs.message))"
+        Assert-Equal (@($rs.report.backups | ForEach-Object { $_.id }) -join ',') "$($r2.backup.id),$($r1.backup.id)" 'newest first'
+        $after = Get-FxState $fx
+        foreach ($k in 'machine', 'outside') { Assert-Equal (Compare-StartMenuTreeState $before[$k] $after[$k]).Count 0 "$k back to the original" }
+        $expected = @{} + $before.user
+        foreach ($k in '\Programs\New Tool', '\Programs\New Tool\New Tool.lnk') { $expected[$k] = $added[$k] }
+        $d = Compare-StartMenuTreeState $expected $after.user
+        Assert-True ($d.Count -eq 0) "user: original plus the new shortcut where it was added ($(@($d | Select-Object -First 5) -join '; '))"
+        foreach ($m in @(Get-ChildItem -LiteralPath $bk -Recurse -Filter 'backup-manifest.json')) { Assert-Equal (ConvertFrom-Json ([IO.File]::ReadAllText($m.FullName))).status 'restored' "$($m.Directory.Name) marked restored" }
+        $rs2 = Invoke-Org $fx @{ Restore = $true; ReportPath = (Join-Path $fx.base 'R5') }
+        Assert-Equal "$($rs2.exitCode) $($rs2.report.restored)" '0 0' 'nothing left to restore'
+        Assert-True ($rs2.report.note -match 'Nothing to restore') 'note'
+        Assert-SameState $after (Get-FxState $fx) 'a restore with nothing to do changed something'
+        # Undo stack: Apply twice (second run changes the new tool again), then -Restore undoes only the last run.
+        $a1 = (Invoke-Org $fx @{ Mode = 'Flatten'; Apply = $true; ReportPath = (Join-Path $fx.base 'R6') }).report
+        $s1 = Get-FxState $fx
+        $a2 = (Invoke-Org $fx @{ Mode = 'Categorize'; Apply = $true; ReportPath = (Join-Path $fx.base 'R7') }).report
+        Assert-True ($a2.backup) 'categorize after flatten changes something'
+        $u = Invoke-Org $fx @{ Restore = $true; ReportPath = (Join-Path $fx.base 'R8') }
+        Assert-Equal $u.report.backupId $a2.backup.id 'single -Restore = the last change'
+        Assert-SameState $s1 (Get-FxState $fx) 'undo of the last run'
+    } finally { Remove-StartMenuFixture $fx.base }
+}
+
 Test-Scenario 'large Start menu (~500 generated shortcuts): one inventory, one plan; apply and restore timed' {
     $b = Join-Path $script:Work 'large'
     try {

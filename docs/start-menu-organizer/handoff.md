@@ -14,12 +14,23 @@ Branch `feature/smo-engine` (from `a199ffc`, contracts). Not pushed, not merged.
 ## 1. Interface (as in contracts section 2)
 
 ```
-Organize-StartMenu.ps1 [-Mode CleanOnly|Flatten|Categorize] [-Preview] [-Apply] [-Restore [-BackupId <id>]]
+Organize-StartMenu.ps1 [-Mode CleanOnly|Flatten|Categorize] [-Preview] [-Apply] [-Restore [-All | -BackupId <id>]]
     [-TargetUser <name|SID>] [-MachineOnly|-UserOnly] [-RulesPath <file>] [-ConfigPath <file>]
     [-ReportPath <folder>] [-BackupRoot <folder>] [-InputRoot <folder>] [-WhatIf]
 ```
 
 - Preview is the default. `-Apply -WhatIf` runs as a preview (warning in the report).
+- Restore is an undo stack: each Apply that changes something makes one backup (none when nothing
+  changes); `-Restore` undoes the newest backup not yet restored ("the layout before the last change");
+  `-Restore -All` undoes all of them newest first ("the original layout"); `-BackupId` restores one backup.
+  Restored manifests get `status: restored`. Shortcuts added in between are kept. The report's
+  `restore.originalLayoutCommand` holds the `-All` command; the restore report lists `backups[]` and `note`.
+- Categorize re-runs: managed category/publisher folders never give a shortcut a folder identity, and a
+  shortcut whose category is only the fallback (`categorySource: fallback`, neither catalog nor rule) stays in
+  the configured category folder it already sits in. Each action reports `categorySource`
+  (`catalog | rule | folderRule | publisher | hint | fallback`).
+- The configuration's `backupRoot`/`reportRoot` fields are ignored by the script: the command line
+  (`-BackupRoot`, `-ReportPath`) or the defaults apply.
 - Defaults: `-RulesPath` = `..\rules\start-menu-rules.json`, then `start-menu-rules.json` next to the
   script (the package can ship both files in one folder). `-BackupRoot` =
   `%ProgramData%\WindowsDeploymentBuilder\StartMenu\Backups`, `-ReportPath` =
