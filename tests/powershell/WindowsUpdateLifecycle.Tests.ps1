@@ -403,6 +403,88 @@ $tests['resolveMissing: a working inbox storage controller (Standard SATA AHCI) 
     Assert-Equal (Get-WduDeviceNeed $vga).need 'generic' 'generic display still resolved'
 }
 
+# ------------------------------------------------------------------------------------------------
+# Integration review fixes: bounded restart waits, declined restarts, boot tolerance, lock fairness
+# ------------------------------------------------------------------------------------------------
+
+$tests['boot times are compared as dates with 240 s tolerance (clock corrections after boot), not as strings'] = {
+    Assert-True (Test-WduSameBoot '2026-12-04T01:57:00Z' '2026-12-04T01:59:30Z') '150 s apart: the same boot'
+    Assert-True (Test-WduSameBoot '2026-12-04T01:57:00Z' '2026-12-04T01:57:00.0000000Z') 'the orchestrator''s o format matches'
+    Assert-True (-not (Test-WduSameBoot '2026-12-04T01:57:00Z' '2026-12-04T02:02:01Z')) '301 s apart: another boot'
+    Assert-True ((Test-WduSameBoot 'boot-1' 'boot-1') -and -not (Test-WduSameBoot 'boot-1' 'boot-2') -and -not (Test-WduSameBoot '' 'boot-1')) 'non-dates compared as text'
+}
+
+$tests['restart request not honoured within 120 min: the engine stops waiting, verifies without the restart and reports RestartRequired (never restarts itself)'] = {
+    Reset-Sim @((New-SimUpdate KB9940001 'ok-reboot'), (New-SimUpdate KB9940002 'ok' -AppearsAfterReboot 1))
+    $c = New-UntilConfig
+    Assert-Equal (Invoke-WduMain $c) 'WaitingForRestart' 'restart requested'
+    $script:Sim.Now = $script:Sim.Now.AddMinutes(119)
+    Assert-Equal (Invoke-WduMain $c) 'WaitingForRestart' 'still waiting before the limit'
+    $script:Sim.Now = $script:Sim.Now.AddMinutes(2)
+    Assert-Equal (Invoke-WduMain $c) 'Finished:CompletedWithFollowUp' 'finished without the restart'
+    Assert-True (-not $script:Sim.RebootRequested) 'no self-restart'
+    $r = Get-Result $c
+    Assert-Equal "$($r.updateState) $($r.lifecycle) $($r.finalVerification)" 'RestartRequired CompletedWithWarnings Completed' 'result'
+    Assert-True ($r.restartRequired.reason -like '*did not happen within 120 min*') "reason: $($r.restartRequired.reason)"
+    Assert-Equal $r.searches[-1].reason 'final' 'a final search ran'
+    Assert-True ((Test-Marker $c) -and $script:Sim.TaskRemoved) 'final: marker written, task removed'
+    Assert-True (Test-Path -LiteralPath (Join-Path $c.dataRoot 'state\restart-requests\windowsUpdate.json')) 'the request stays for the orchestrator'
+}
+
+$tests['restart-declined.json of this boot ends the wait at once; one from an earlier boot is ignored'] = {
+    Reset-Sim @((New-SimUpdate KB9950001 'ok-reboot'))
+    $c = New-UntilConfig
+    Assert-Equal (Invoke-WduMain $c) 'WaitingForRestart' 'restart requested'
+    $d = Join-Path $c.dataRoot 'state\restart-declined.json'
+    Set-Content -LiteralPath $d -Value '{ "declinedUtc": "2026-10-19T12:10:00Z", "bootTimeUtc": "boot-7", "reason": "an earlier boot" }'
+    $script:Sim.Now = $script:Sim.Now.AddMinutes(10)
+    Assert-Equal (Invoke-WduMain $c) 'WaitingForRestart' 'declined in another boot: still waiting'
+    Set-Content -LiteralPath $d -Value '{ "declinedUtc": "2026-10-19T12:20:00Z", "bootTimeUtc": "boot-0", "reason": "restart limit reached" }'
+    Assert-Equal (Invoke-WduMain $c) 'Finished:CompletedWithFollowUp' 'declined in this boot: finished'
+    $r = Get-Result $c
+    Assert-Equal $r.updateState 'RestartRequired' 'RestartRequired reported'
+    Assert-True ($r.restartRequired.reason -like '*declined further restarts (restart limit reached)*') "reason: $($r.restartRequired.reason)"
+    Assert-True (-not $script:Sim.RebootRequested) 'no self-restart'
+}
+
+$tests['finalize signal while waiting for a restart: finalization is recorded at once and the wait is bounded at 30 min'] = {
+    Reset-Sim @()
+    $c = New-UntilConfig
+    Assert-Equal (Invoke-WduMain $c) 'Monitoring' 'monitoring'
+    $script:Sim.Updates = @((New-SimUpdate KB9960001 'ok-reboot'))
+    $script:Sim.Now = $script:Sim.Now.AddHours(3)
+    Assert-Equal (Invoke-WduMain $c) 'WaitingForRestart' 'scheduled search installs, restart requested'
+    Set-Finalize $c
+    $script:Sim.Now = $script:Sim.Now.AddMinutes(10)
+    Assert-Equal (Invoke-WduMain $c) 'WaitingForRestart' 'waits for the restart a little longer'
+    Assert-Equal "$((Get-State $c).finalization.status) $((Get-Status $c).finalVerification)" 'Running Running' 'finalization recorded while waiting'
+    $script:Sim.Now = $script:Sim.Now.AddMinutes(25)
+    Assert-Equal (Invoke-WduMain $c) 'Finished:CompletedWithFollowUp' 'finalized without the restart'
+    $r = Get-Result $c
+    Assert-Equal "$($r.updateState) $($r.finalization.status)" 'RestartRequired Completed' 'result'
+}
+
+$tests['install lock: the wait is announced in state\install-lock.waiting\windowsUpdate.json, removed afterwards, and not counted as active time'] = {
+    Reset-Sim @()
+    $c = New-UntilConfig
+    Assert-Equal (Invoke-WduMain $c) 'Monitoring' 'monitoring'
+    $before = [double] (Get-State $c).activeSeconds
+    $script:Sim.Updates = @((New-SimUpdate KB9970001 'ok'))
+    $script:Sim.Now = $script:Sim.Now.AddHours(3)
+    $script:SeenWaiting = @()
+    $waitFile = Join-Path $c.dataRoot 'state\install-lock.waiting\windowsUpdate.json'
+    function Wait-WdbLockPoll { $script:Sim.LockPolls++; $script:Sim.Now = $script:Sim.Now.AddSeconds(5); if (Test-Path -LiteralPath $waitFile) { $script:SeenWaiting += (Get-Content -LiteralPath $waitFile -Raw | ConvertFrom-Json) } }
+    $held = Enter-WdbInstallLock $c.dataRoot 'Applications' 0
+    try { Assert-Equal (Invoke-WduMain $c) 'WaitingForLock' 'waited for the lock' } finally { Exit-WdbInstallLock $held }
+    Assert-True (@($script:SeenWaiting).Count -ge 12) 'the waiting file existed while polling'
+    Assert-Equal "$($script:SeenWaiting[0].owner) $($script:SeenWaiting[0].bootTimeUtc)" 'windowsUpdate boot-0' 'waiting file content'
+    Assert-True (-not (Test-Path -LiteralPath $waitFile)) 'removed when the wait ended'
+    $added = [double] (Get-State $c).activeSeconds - $before
+    Assert-True ($added -lt 30) "a 60 s lock wait is not active time (added $added s)"
+    Assert-Equal (Invoke-WduMain $c) 'Monitoring' 'installed once the lock is free'
+    Assert-True (-not (Test-Path -LiteralPath $waitFile)) 'no waiting file when the lock was free at once'
+}
+
 foreach ($name in $tests.Keys) {
     try { & $tests[$name]; $script:Passed++; Write-Output "  ok    $name" }
     catch { $script:Failures++; Write-Output "  FAIL  $name`n        $($_.Exception.Message)`n        $($_.InvocationInfo.PositionMessage -replace "`n", "`n        ")" }
