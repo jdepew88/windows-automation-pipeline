@@ -1,3 +1,5 @@
+> **Superseded:** the current checklist is [docs/deployment-6/checklist.md](../deployment-6/checklist.md) (schema 18, startup cleanup, Wi-Fi confirmation).
+
 # Physical deployment 6: checklist
 
 - **Computer:** the owner's spare desktop (Intel Core i7-7700K, NVIDIA GeForce GTX 1080, Gigabyte
