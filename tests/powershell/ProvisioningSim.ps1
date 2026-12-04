@@ -79,8 +79,8 @@ function Invoke-WddOrganizerProcess {
     $dir = $Arguments[$i + 1]
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $actions = @(
-        [ordered]@{ path = 'Programs\7-Zip\Uninstall.lnk'; scope = 'machine'; kind = 'uninstaller'; action = 'remove'; result = 'done' },
-        [ordered]@{ path = 'Programs\7-Zip\7-Zip File Manager.lnk'; scope = 'machine'; kind = 'application'; action = 'move'; destination = 'Programs\7-Zip.lnk'; result = 'done' }
+        [ordered]@{ path = 'Programs\7-Zip\Uninstall.lnk'; scope = 'machine'; kind = 'uninstaller'; action = 'remove'; result = 'removed' },
+        [ordered]@{ path = 'Programs\7-Zip\7-Zip File Manager.lnk'; scope = 'machine'; kind = 'application'; action = 'move'; destination = 'Programs\7-Zip.lnk'; result = 'moved' }
     )
     $counts = [ordered]@{ inspected = 42; uninstallers = 5; documentation = 7; websites = 3; promotional = 1; duplicates = 2; flattened = 9; emptyFolders = 9; renamed = 4; categorized = 0; collectionsPreserved = 3; protected = 6; unresolved = 1; systemProfileTargets = 0; errors = 0 }
     Write-WddJson (Join-Path $dir 'start-menu-organizer.json') ([ordered]@{ version = '1.0.0'; mode = 'Flatten'; preview = $false; counts = $counts; actions = $actions

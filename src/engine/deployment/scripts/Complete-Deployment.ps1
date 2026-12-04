@@ -679,10 +679,15 @@ function Invoke-WddSecurityVerification {
     removes Start menu shortcut files.
 #>
 function Invoke-WddOrganizerProcess {
-    param([string] $Script, [string[]] $Arguments)
+    param([string] $Script, [string[]] $Arguments, [int] $TimeoutMinutes = 20)
     if ($env:WDB_NO_SYSTEM_CHANGES -eq '1') { throw 'WDB_NO_SYSTEM_CHANGES is set: the Start Menu Organizer is not run.' }
     $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $p = Start-Process -FilePath $exe -ArgumentList (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $Script)) + @($Arguments | ForEach-Object { if ($_ -match '\s') { '"{0}"' -f $_ } else { $_ } })) -WindowStyle Hidden -Wait -PassThru
+    $p = Start-Process -FilePath $exe -ArgumentList (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $Script)) + @($Arguments | ForEach-Object { if ($_ -match '\s') { '"{0}"' -f $_ } else { $_ } })) -WindowStyle Hidden -PassThru
+    # Never block the deployment: a hung organizer is stopped (its backup stays; the report says so).
+    if (-not $p.WaitForExit($TimeoutMinutes * 60 * 1000)) {
+        try { $p.Kill() } catch { }
+        return 30
+    }
     return [int] $p.ExitCode
 }
 
@@ -718,7 +723,7 @@ function Invoke-WddStartMenuOrganizerHook {
         $rec.counts = $c
         if ($r['backup'] -is [System.Collections.IDictionary]) { $rec.backup = [string] $r['backup']['path']; $rec.backupId = [string] $r['backup']['id'] }
         if ($r['restore'] -is [System.Collections.IDictionary]) { $rec.restore = [string] $r['restore']['command'] }
-        $applied = @(@($r['actions']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['action'] -in 'remove', 'move', 'rename' -and [string] $_['result'] -in 'done', 'applied', 'ok' }).Count
+        $applied = @(@($r['actions']) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['action'] -in 'remove', 'move', 'rename' -and [string] $_['result'] -in 'removed', 'moved', 'renamed' }).Count
         $rec.changed = $applied -gt 0
         if ($c -is [System.Collections.IDictionary]) {
             $rec.summary = "{0} shortcut(s) inspected: {1} uninstaller, {2} documentation, {3} website and {4} promotional shortcut(s) removed, {5} duplicate(s) consolidated, {6} folder(s) flattened, {7} empty folder(s) removed, {8} renamed, {9} categorized; {10} protected, {11} unresolved." -f $c['inspected'], $c['uninstallers'], $c['documentation'], $c['websites'], $c['promotional'], $c['duplicates'], $c['flattened'], $c['emptyFolders'], $c['renamed'], $c['categorized'], $c['protected'], $c['unresolved']
@@ -726,6 +731,7 @@ function Invoke-WddStartMenuOrganizerHook {
     }
     switch ($code) {
         0 { $rec.status = 'completed'; $rec.message = "Start menu organized ($($rec.mode)). $($rec.summary) Backup: $($rec.backup). Restore with the WDB Start Menu Organizer tool." }
+        30 { $rec.status = 'failed'; $rec.message = "The Start Menu Organizer did not finish within its time limit and was stopped. Changes it made are in its backup ($backupRoot) and can be restored with the WDB Start Menu Organizer tool; see $($rec.report)." }
         10 { $rec.status = 'completedWithWarnings'; $rec.message = "Start menu organized ($($rec.mode)) with warnings (see the organizer report). $($rec.summary) Backup: $($rec.backup)." }
         default { $rec.status = 'failed'; $rec.message = "The Start Menu Organizer did not change the Start menu (exit code $code; see $($rec.report)). Nothing destructive happens without a verified backup." }
     }

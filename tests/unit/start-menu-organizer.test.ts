@@ -58,6 +58,9 @@ describe('schema 17 profile', () => {
     expect(errorsOf(named((q) => (q.startMenuOrganizer.categoryNames = { office: 'Media' })))).toContainEqual(expect.objectContaining({ path: 'startMenuOrganizer.categoryNames' }));
     expect(errorsOf(named((q) => (q.startMenuOrganizer.categoryNames = { office: 'Office.' })))).toContainEqual(expect.objectContaining({ path: 'startMenuOrganizer.categoryNames' }));
     expect(generate(named((q) => { q.startMenuOrganizer.sortPrefix = '! '; q.startMenuOrganizer.categoryNames = { office: 'Documents & Office' }; })).ok).toBe(true);
+    // The organizer's own rules (independent review): reserved and protected names, dots and leading spaces in the prefix.
+    for (const name of ['Startup', 'CON', 'Windows Tools', 'Accessibility']) expect(errorsOf(named((q) => (q.startMenuOrganizer.categoryNames = { office: name }))), name).toContainEqual(expect.objectContaining({ path: 'startMenuOrganizer.categoryNames' }));
+    for (const prefix of ['.', ' !', '1.']) expect(errorsOf(named((q) => (q.startMenuOrganizer.sortPrefix = prefix))), prefix).toContainEqual(expect.objectContaining({ path: 'startMenuOrganizer.sortPrefix' }));
   });
 });
 

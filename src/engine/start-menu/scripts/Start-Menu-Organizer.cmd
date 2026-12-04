@@ -10,13 +10,24 @@ set "WDB_DATA=%ProgramData%\WindowsDeploymentBuilder"
 set "WDB_REPORTS=%WDB_DATA%\reports\start-menu"
 set "WDB_BACKUPS=%WDB_DATA%\StartMenu\Backups"
 
-rem The target user is the one who opened the tool, remembered before elevation.
+rem The target user is the one who opened the tool, remembered before elevation (argument 1 after it;
+rem argument 2 marks the elevated instance, so a failed elevation never loops).
 if "%~1"=="" (set "WDB_TARGET=%USERDOMAIN%\%USERNAME%") else (set "WDB_TARGET=%~1")
 
-net session >nul 2>&1
+rem Administrator check that works without the Server service (fltmc needs administrator rights).
+fltmc >nul 2>&1
 if errorlevel 1 (
+  if /i "%~2"=="elevated" (
+    echo This tool needs administrator rights and could not get them. Nothing was changed.
+    pause
+    exit /b 1
+  )
   echo Administrator rights are needed for the Start menu of all users. Windows asks for them now.
-  "%WDB_PS%" -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '\"%WDB_TARGET%\"' -Verb RunAs"
+  rem Single quotes inside the PowerShell string are doubled, so a name such as O'Brien stays intact.
+  set "WDB_TARGET_PS=%WDB_TARGET:'=''%"
+  setlocal EnableDelayedExpansion
+  "%WDB_PS%" -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList ('\"' + '!WDB_TARGET_PS!' + '\"'), 'elevated' -Verb RunAs"
+  endlocal
   exit /b
 )
 

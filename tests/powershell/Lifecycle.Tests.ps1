@@ -230,8 +230,12 @@ Test-Scenario 'schema 17 Start Menu Organizer: a refusal (exit 20) or a process 
     $script:SimOrganizerThrows = $true
     $h2 = Invoke-WddStartMenuOrganizerHook $script:Manifest $script:Paths $st
     Assert-True ($h2.status -eq 'failed' -and $h2.message -match 'could not be started.*Nothing was changed') 'cannot start'
-    $script:SimUserSid = ''
     $script:SimOrganizerThrows = $false
+    $script:SimOrganizerExit = 30
+    $h4 = Invoke-WddStartMenuOrganizerHook $script:Manifest $script:Paths $st
+    Assert-True ($h4.status -eq 'failed' -and $h4.message -match 'did not finish within its time limit') 'a hung organizer is stopped and reported'
+    $script:SimOrganizerExit = 0
+    $script:SimUserSid = ''
     $h3 = Invoke-WddStartMenuOrganizerHook $script:Manifest $script:Paths $st
     Assert-True ($h3.status -eq 'skipped' -and $h3.message -match 'never works on SYSTEM') 'no deployment user: skipped'
 }

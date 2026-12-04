@@ -124,14 +124,29 @@ export const settings: SettingDef[] = [
 
 // Windows does not allow these in a file or folder name.
 const INVALID = { test: (s: string) => /[<>:"/\\|?*]/.test(s) || [...s].some((c) => c.charCodeAt(0) < 32) };
+/** Folder names the organizer protects or Windows reserves (the organizer's Test-WsmValidName and rules.protected.folders). */
+const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
+const PROTECTED_FOLDERS = ['accessibility', 'accessories', 'administrative tools', 'windows tools', 'windows administrative tools', 'system tools', 'startup', 'windows powershell', 'maintenance', 'windows accessories', 'windows ease of access', 'windows system', 'windows deployment builder'];
+/** The same rules as the organizer, for the full folder name (prefix + name). */
+function folderNameProblem(full: string): string | null {
+  if (!full || full.trim() !== full || full.endsWith('.')) return 'must not start or end with a space or end with a dot';
+  if (INVALID.test(full)) return 'contains a character Windows does not allow (< > : " / \\ | ? *)';
+  if (RESERVED.test(full)) return 'is a name Windows reserves';
+  if (PROTECTED_FOLDERS.includes(full.toLowerCase())) return 'is a Windows or WDB folder the organizer protects';
+  if (full.length > 120) return 'is too long';
+  return null;
+}
 
 export function validate(p: Profile, issues: Issue[]): void {
   const o = p.startMenuOrganizer;
   if (!o.enabled) return;
-  if (INVALID.test(o.sortPrefix)) issues.push({ severity: 'error', path: 'startMenuOrganizer.sortPrefix', message: 'A folder name cannot contain < > : " / \\ | ? * (an asterisk is not allowed in Windows file names). "!" works.' });
+  if (INVALID.test(o.sortPrefix) || o.sortPrefix.includes('.') || (o.sortPrefix !== '' && o.sortPrefix.trimStart() !== o.sortPrefix)) issues.push({ severity: 'error', path: 'startMenuOrganizer.sortPrefix', message: 'Use characters such as "!" or "_" (an asterisk is not allowed in Windows file names; no dot, no leading space). "! " works.' });
   for (const [k, v] of Object.entries(o.categoryNames)) {
     if (!(START_MENU_CATEGORY_KEYS as readonly string[]).includes(k)) issues.push({ severity: 'error', path: 'startMenuOrganizer.categoryNames', message: `Unknown category "${k}".` });
-    else if (INVALID.test(v) || /[. ]$/.test(v)) issues.push({ severity: 'error', path: 'startMenuOrganizer.categoryNames', message: `"${v}" is not a valid folder name (no < > : " / \\ | ? *, no trailing dot or space).` });
+    else {
+      const problem = folderNameProblem(o.sortPrefix + v);
+      if (problem) issues.push({ severity: 'error', path: 'startMenuOrganizer.categoryNames', message: `"${o.sortPrefix}${v}" ${problem}.` });
+    }
   }
   const names = START_MENU_CATEGORY_KEYS.map((k) => (o.categoryNames[k]?.trim() || START_MENU_CATEGORY_DEFAULTS[k]).toLowerCase());
   if (new Set(names).size !== names.length) issues.push({ severity: 'error', path: 'startMenuOrganizer.categoryNames', message: 'Two categories have the same folder name.' });
