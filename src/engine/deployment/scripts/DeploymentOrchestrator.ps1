@@ -459,7 +459,17 @@ function Step-WddSecurityRelease {
     search under the deployment's own policy. Updates Windows offers only now (often after a
     restart) get one more run of the Windows Update stage (updateRechecks, 1 by default); after
     that, what is still offered is reported, never hidden behind "no updates remain".
-    Returns Relaunched, NothingOffered, Remaining, CheckFailed or Skipped.
+    Deployment 6 refinement (Windows Update engine 2.5.0): the re-check stays one read-only search and
+    never starts a full update cycle without a reason:
+      - Only Microsoft Defender security intelligence (definition) updates offered: they are published
+        several times a day and Windows installs them by itself; nothing is relaunched
+        (DefinitionUpdatesOnly, informational, not a follow-up). Deployment 6 relaunched the whole
+        stage (19.3 minutes) for one such update after the security software.
+      - untilFinalization stage whose final verification already completed (result.json
+        lifecycleMode untilFinalization, finalVerification Completed): report only, never relaunched
+        (Remaining lists the other updates; definition updates are left out).
+      - Otherwise (older singleRun results) as before: one more run for updates other than definitions.
+    Returns Relaunched, NothingOffered, DefinitionUpdatesOnly, Remaining, CheckFailed or Skipped.
 #>
 function Step-WddUpdateRecheck {
     param([hashtable] $Manifest, [hashtable] $Paths, [hashtable] $State, $Snapshot)
@@ -480,7 +490,26 @@ function Step-WddUpdateRecheck {
     }
     $rk.checkedFor = $sig; $rk.checkedUtc = (Get-WddNow).ToString('o'); $rk.remaining = @($list)
     if (-not $list.Count) { $rk.status = 'NothingOffered'; $rk.message = 'Windows Update was searched again after the stages finished: nothing the deployment installs is offered.'; Add-WddActivity $Paths $rk.message; return $rk.status }
+    # Deployment 6 refinement: definition updates never start another cycle; a completed final verification is reported, not repeated.
+    $isDefinition = { param($u) [bool] $u['definition'] -or ([string] $u['title']) -match '(?i)Security Intelligence Update|Definition Update' }
+    $definitions = @($list | Where-Object { & $isDefinition $_ })
+    $rk.definitionUpdates = @($definitions | ForEach-Object { "$((@($_['kbs']) -join ',')) $($_['title'])".Trim() })
+    $list = @($list | Where-Object { -not (& $isDefinition $_) })
+    $rk.remaining = @($list)
+    if (-not $list.Count) {
+        $rk.status = 'DefinitionUpdatesOnly'
+        $rk.message = "Windows Update was searched again after the stages finished: only Microsoft Defender security intelligence (definition) updates are offered ($(@($rk.definitionUpdates) -join '; ')). They are published several times a day and Windows installs them by itself, so the Windows Update stage is not run again."
+        Add-WddActivity $Paths $rk.message
+        return $rk.status
+    }
     $names = (@($list | ForEach-Object { "$((@($_['kbs']) -join ',')) $($_['title'])".Trim() }) | Select-Object -First 5) -join '; '
+    $res = $wu[0].result
+    if ($res -is [System.Collections.IDictionary] -and [string] $res['lifecycleMode'] -eq 'untilFinalization' -and [string] $res['finalVerification'] -eq 'Completed') {
+        $rk.status = 'Remaining'
+        $rk.message = "Windows Update offers $($list.Count) update(s) the deployment would install ($names) after the Windows Update stage completed its final verification ($($res['finishedUtc'])); the stage is not run again (report only). Install them from Settings > Windows Update."
+        Add-WddActivity $Paths $rk.message 'warning'
+        return $rk.status
+    }
     $max = Get-WddOrchestratorLimit $Manifest 'updateRechecks' 1
     $stage = Get-WddStage $Manifest 'windowsUpdate'
     if ([int] $rk['relaunches'] -lt $max -and $stage) {

@@ -185,7 +185,8 @@ function Get-WddOfferedUpdates {
         if ([bool] $u.BrowseOnly -and [string] $c['optionalUpdates'] -ne 'install') { continue }
         $kbs = @(foreach ($k in $u.KBArticleIDs) { "KB$k" })
         if (@($kbs | Where-Object { $excluded -contains $_.ToUpperInvariant() }).Count) { continue }
-        @{ id = [string] $u.Identity.UpdateID; title = $title; kbs = $kbs; optional = [bool] $u.BrowseOnly; driver = ([int] $u.Type -eq 2) }
+        # Deployment 6 refinement: definition updates (category Definition Updates) never relaunch the stage (Step-WddUpdateRecheck).
+        @{ id = [string] $u.Identity.UpdateID; title = $title; kbs = $kbs; optional = [bool] $u.BrowseOnly; driver = ([int] $u.Type -eq 2); definition = ($cats -contains 'e0789628-ce08-4437-be74-2495b842f43b') }
     }
 }
 
