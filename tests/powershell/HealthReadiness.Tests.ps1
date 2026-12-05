@@ -216,14 +216,67 @@ Test-Scenario 'security states: pending before an outcome; protectionActive only
     $script:SimAv = @(@{ name = 'Windows Defender'; productState = 397568 }, @{ name = 'Malwarebytes'; productState = 274432 })
     Assert-Equal (Get-SecurityNow).state 'installedPendingSetup' 'expired licence is not protection'
     $script:SimAv = @(@{ name = 'Windows Defender'; productState = 397568 })
+    $script:SimDefenderThrows = $true
     $r = Get-SecurityNow
-    Assert-True ($r.state -eq 'installedNotRegistered' -and $r.message -match 'protection on: Windows Defender') "not registered: $($r.message)"
+    Assert-True ($r.state -eq 'installedNotRegistered' -and $r.message -match 'protection on: Windows Defender') "not registered, Defender not verifiable: $($r.message)"
+    Assert-True ($r.defender.state -eq 'unknown' -and $r.message -match 'status not readable') "Defender status unknown: $($r.defender.message)"
+    $script:SimDefenderThrows = $false
     $script:SimAvThrows = $true
     Assert-Equal (Get-SecurityNow).state 'unverifiable' 'Windows Security unreadable: never "active"'
     $script:SimAvThrows = $false
     Set-SecurityDone 'Failed'
     $r = Get-SecurityNow
     Assert-True ($r.state -eq 'failed' -and @($r.products)[0].message -match 'Not installed \(Failed\)') "failed: $(@($r.products)[0].message)"
+}
+
+Test-Scenario 'after deployment 6: Malwarebytes is a supplement next to Microsoft Defender, which is verified with its own status (active, passive, off); registered in its place, the documented manual step is reported' {
+    Invoke-ToSecurity
+    Set-SecurityDone
+    # Free (or registration off): not registered, Defender active (Get-MpComputerStatus: Normal, real-time on).
+    $script:SimAv = @(@{ name = 'Windows Defender'; productState = 397568 })
+    $script:SimDefender = $null
+    $r = Get-SecurityNow
+    $p = @($r.products)[0]
+    Assert-Equal "$($r.state) $($p.state) $($p.role) $($p.edition) $($r.defender.state) $($r.defender.amRunningMode)" 'installedSupplementary installedSupplementary supplementary freeOrNotRegistered active Normal' 'supplement next to an active Defender'
+    Assert-Equal @($r.manualSteps).Count 0 'nothing to do while Defender is active'
+    Assert-True ($p.message -match 'Always register Malwarebytes in the Windows Security Center' -and $p.message -match 'Premium trial') "the possible later registration and the setting are explained: $($p.message)"
+    Assert-True ($r.message -match 'Microsoft Defender Antivirus: active \(running mode Normal, real-time protection on\)') $r.message
+    # Premium trial registered in Windows Security: Malwarebytes on (397312 = 0x061000), Defender off in Windows Security and passive by its own status.
+    $script:SimAv = @(@{ name = 'Malwarebytes'; productState = 397312 }, @{ name = 'Windows Defender'; productState = 393472 })
+    $script:SimDefender = [ordered]@{ amServiceEnabled = $true; antivirusEnabled = $false; realTimeProtectionEnabled = $false; amRunningMode = 'Passive Mode' }
+    $r = Get-SecurityNow
+    $p = @($r.products)[0]
+    Assert-Equal "$($r.state) $($p.edition) $($r.defender.state) $(@($r.manualSteps).Count)" 'protectionActive premiumOrTrial passive 1' 'Malwarebytes protects, Defender passive, one manual step'
+    Assert-True (@($r.manualSteps)[0].step -match 'Settings > Security' -and @($r.manualSteps)[0].step -match 'Always register Malwarebytes in the Windows Security Center') 'the documented setting'
+    foreach ($mode in @(@('Not running', 'off'), @('SxS Passive Mode', 'periodicScanning'), @('EDR Block Mode', 'passive'))) {
+        $script:SimDefender = [ordered]@{ amServiceEnabled = $true; antivirusEnabled = $false; realTimeProtectionEnabled = $false; amRunningMode = $mode[0] }
+        Assert-Equal (Get-SecurityNow).defender.state $mode[1] "running mode $($mode[0])"
+    }
+    $script:SimDefender = [ordered]@{ amServiceEnabled = $true; antivirusEnabled = $true; realTimeProtectionEnabled = $false; amRunningMode = 'Normal' }
+    Assert-Equal (Get-SecurityNow).defender.state 'realTimeOff' 'Normal mode with real-time protection off is not "active"'
+    # Not registered while Defender is off: nobody is confirmed protecting, never a supplement.
+    $script:SimAv = @(@{ name = 'Windows Defender'; productState = 393472 })
+    $script:SimDefender = [ordered]@{ amServiceEnabled = $false; antivirusEnabled = $false; realTimeProtectionEnabled = $false; amRunningMode = 'Not running' }
+    Assert-Equal (Get-SecurityNow).state 'installedNotRegistered' 'not a supplement without an active Defender'
+    # The final report: Defender's line and the manual step as a remaining task (a follow-up, not "Succeeded").
+    $script:SimAv = @(@{ name = 'Malwarebytes'; productState = 397312 }, @{ name = 'Windows Defender'; productState = 393472 })
+    $script:SimDefender = [ordered]@{ amServiceEnabled = $true; antivirusEnabled = $false; realTimeProtectionEnabled = $false; amRunningMode = 'Passive Mode' }
+    Assert-Equal (Invoke-WddMonitor $script:Paths) 'Completed:CompletedWithFollowUp' 'a manual step is a follow-up'
+    $j = Read-WddJson $script:Paths.ReportJson
+    Assert-True (@($j.remainingTasks) -match '^Security \(Malwarebytes\): Registered in Windows Security') 'remaining task'
+    $text = [IO.File]::ReadAllText($script:Paths.ReportText)
+    Assert-True ($text -match 'Microsoft Defender Antivirus \(Get-MpComputerStatus\): passive, running mode Passive Mode, real-time protection off' -and $text -match 'MANUAL STEP \(Malwarebytes\)') 'report text'
+    $script:SimDefender = $null
+}
+
+Test-Scenario 'after deployment 6: a supplement next to an active Defender completes the deployment as Succeeded' {
+    Invoke-ToSecurity
+    Set-SecurityDone
+    $script:SimAv = @(@{ name = 'Windows Defender'; productState = 397568 })
+    $script:SimDefender = $null
+    Assert-Equal (Invoke-WddMonitor $script:Paths) 'Completed:Succeeded' 'supplement + active Defender'
+    $j = Read-WddJson $script:Paths.ReportJson
+    Assert-Equal "$($j.securityResult.state) $(@($j.remainingTasks | Where-Object { $_ -match '^Security' }).Count)" 'installedSupplementary 0' 'no security task'
 }
 
 Test-Scenario 'account or activation required by the vendor (Bitdefender): installed but not registered is setup pending, never active; a product that needs a restart asks the coordinator' {
@@ -303,8 +356,11 @@ Test-Scenario 'final report: installed but not registered is a follow-up (never 
     Invoke-ToSecurity
     Set-SecurityDone
     $script:SimAv = @(@{ name = 'Windows Defender'; productState = 397568 })
+    # Not registered and Microsoft Defender not verified active (after deployment 6 a supplement next to an active Defender is a success).
+    $script:SimDefenderThrows = $true
     Assert-Equal (Invoke-WddMonitor $script:Paths) 'Completed:CompletedWithFollowUp' 'follow-up'
     Assert-True (@((Read-WddJson $script:Paths.ReportJson).remainingTasks) -match '^Security: installedNotRegistered') 'remaining task'
+    $script:SimDefenderThrows = $false
     Reset-Sim
     Invoke-ToSecurity
     $st = (Read-WddDeploymentState $script:Paths).State
@@ -319,6 +375,7 @@ Test-Scenario 'safety: every Windows boundary of these scenarios is simulated' {
     foreach ($n in 'Get-WddGraphicsAdapters', 'Get-WddMonitors') { Assert-True ((Get-Command $n).ScriptBlock.File -like '*HealthSim.ps1') "$n is the simulation" }
     Assert-True ((Get-Command Get-WddPnpDevices).ScriptBlock.File -like '*ProvisioningSim.ps1') 'devices simulated'
     Assert-True ((Get-Command Get-WddAntivirusProducts).ScriptBlock.File -like '*HealthReadiness.Tests.ps1') 'Windows Security simulated'
+    Assert-True ((Get-Command Get-WddDefenderStatus).ScriptBlock.File -like '*ProvisioningSim.ps1') 'Microsoft Defender status simulated'
     Assert-Equal $env:WDB_NO_SYSTEM_CHANGES '1' 'second line of defence set'
     $refused = & {
         . (Join-Path $pkgScripts 'finalization\Complete-Deployment.ps1')

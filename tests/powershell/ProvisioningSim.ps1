@@ -24,6 +24,8 @@ function Reset-Sim {
     $script:SimNow = [DateTime]::new(2026, 10, 20, 8, 0, 0, [DateTimeKind]::Utc)
     $script:SimBoot = $script:SimNow.AddMinutes(-5)
     $script:SimIdentity = @{ Name = 'PC\Alex'; IsSystem = $false; IsAdmin = $true }
+    # After deployment 6: Microsoft Defender's own status starts active in every scenario.
+    $script:SimDefender = $null; $script:SimDefenderThrows = $false
     $script:SimWinPE = $false
     $script:SimTasks = @{}
     $script:Installers = New-Object System.Collections.Generic.List[string]
@@ -185,6 +187,10 @@ function Get-WdiStartupFolderFiles { param([string] $Folder) return , @() }
 function Get-WdiLogonTasks { return , @() }
 function Get-WdiUserProfile { param([string] $Sid) return 'C:\Users\Alex' }
 function Get-WddAntivirusProducts { return , @([ordered]@{ name = 'Windows Defender'; enabled = $true; upToDate = $true; productState = 397568 }) }
+# After deployment 6: Microsoft Defender Antivirus's own status (Get-MpComputerStatus), simulated: active unless a scenario sets $script:SimDefender.
+$script:SimDefender = $null
+$script:SimDefenderThrows = $false
+function Get-WddDefenderStatus { if ($script:SimDefenderThrows) { throw 'Get-MpComputerStatus failed (simulated)' }; if ($script:SimDefender) { return $script:SimDefender }; return [ordered]@{ amServiceEnabled = $true; antivirusEnabled = $true; realTimeProtectionEnabled = $true; amRunningMode = 'Normal' } }
 function Get-WddReportExportRoot { return (Join-Path $script:Paths.Root 'ExportedReports') }
 function Get-WdxOsBuild { if ($script:SimOsThrows) { throw 'Registry not readable (simulated).' }; return $script:SimOs }
 function Get-WdxUserSid { param([hashtable] $State) return $script:SimUserSid }
