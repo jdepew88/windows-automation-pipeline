@@ -49,6 +49,11 @@
     search records carry reason "recovery"; the deployment's Updates\result.json, its ready marker
     and its finalize signal are never written by a retry (single run, no ready marker).
 
+    Tool 1.3.0 (engine 2.5.0): Status also shows, for an engine 2.5.0 result, how many runs of the
+    Windows Update stage it covers (a relaunched stage continues the record), the verification parts
+    (WUA verification, Settings refresh, remaining updates, pending restart) and where the time went.
+    A retry run gets the bounded Settings refresh and the timings of engine 2.5.0.
+
 .EXAMPLE
     powershell.exe -ExecutionPolicy Bypass -File .\Invoke-WindowsUpdateRetry.ps1 -Mode Status
 .EXAMPLE
@@ -78,7 +83,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:ToolVersion = '1.2.0'
+$script:ToolVersion = '1.3.0'
 $script:TaskPath = '\WindowsDeploymentBuilder\'
 $script:TaskName = 'WindowsUpdateRetry'
 $script:EngineFile = 'WindowsUpdateEngine.ps1'
@@ -239,6 +244,13 @@ function Get-WurResultSummary {
         updateState = [string] $Result['updateState']
         updateStateText = [string] $Result['updateStateText']
         failedTitles = @($failed | ForEach-Object { "$((@($_['kbs']) -join ',')) $($_['title'])".Trim() })
+        # Tool 1.3.0 (engine 2.5.0 results; absent from older ones): the runs of the stage (a relaunch
+        # continues the record), the parts of the verification and where the time went (minutes).
+        runs = $(if ($Result['runs']) { Get-WurCount $Result['runs'] } else { 1 })
+        settingsRefresh = $(if ($Result['settingsRefresh']) { [string] $Result['settingsRefresh']['status'] } else { '' })
+        verification = $(if ($Result['verificationStatus']) { [string] $Result['verificationStatus']['text'] } else { '' })
+        fullyVerified = $(if ($Result['verificationStatus']) { [bool] $Result['verificationStatus']['fullyVerified'] } else { $null })
+        minutes = $(if ($Result['timings'] -and $Result['timings']['total']) { $t = $Result['timings']['total']; $o = [ordered]@{}; foreach ($k in @($t.Keys)) { if ($null -ne $t[$k]) { $o[$k] = [Math]::Round([double] $t[$k] / 60, 1) } }; $o } else { $null })
     }
 }
 
@@ -455,6 +467,10 @@ function Show-WurStatus {
         $l.Add("  Original deployment: $($o.status) (engine $($o.engineVersion)), installed $($o.installed), failed $($o.failed), engine exceptions $($o.engineExceptions).")
         if (@($o.failedByHResult.Keys).Count) { $l.Add('    failures by code: ' + ((@($o.failedByHResult.Keys) | ForEach-Object { "$_ x$($o.failedByHResult[$_])" }) -join ', ')) }
         if ($o.collectionDefect) { $l.Add('    -> engine 1.x collection defect (0x80131508): these updates were never offered to Windows Update by the engine.') }
+        # Tool 1.3.0: engine 2.5.0 results.
+        if ($o.Contains('runs') -and [int] $o.runs -gt 1) { $l.Add("    $($o.runs) runs of the Windows Update stage (it was started again); the counts cover all of them.") }
+        if ($o.Contains('verification') -and $o.verification) { $l.Add("    verification: $($o.verification)") }
+        if ($o.Contains('minutes') -and $o.minutes) { $m = $o.minutes; $l.Add("    time (min): searching $($m['searching']), downloading $($m['downloading']), installing $($m['installing']), install lock $($m['waitingForLock']), Settings refresh $($m['settingsRefresh']), restarts $($m['restarts']), monitoring $($m['monitoringIdle']), wall clock $($m['wallClock'])") }
     } else { $l.Add('  Original deployment: no update result found.') }
     foreach ($r in @($S.retries)) { $l.Add("  Retry $($r.runId) [$($r.selection)]: $(if ($r.final) { $r.final } else { "unfinished ($($r.phase))" })$(if ($r.result) { ", installed $($r.result.installed), failed $($r.result.failed)$(if ($r.result.updateState) { ", $($r.result.updateState)" })" })") }
     $l.Add("  Retry task: $($S.retryTask). Devices with problems: $(@($S.devicesWithProblems).Count).")
