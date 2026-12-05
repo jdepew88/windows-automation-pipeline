@@ -23,7 +23,7 @@ const named = (fn: (p: Profile) => void = () => {}) => {
 describe('schema 18 profile', () => {
   it('owner default: on, no exceptions; applications get 8 h of active runtime (about 80 applications)', () => {
     const p = ownerDefaults();
-    expect(SCHEMA_VERSION).toBe(18);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(18);
     expect(p.startupCleanup).toEqual({ enabled: true, exceptions: '' });
     expect(p.applications.maxRuntimeHours).toBe(8);
   });

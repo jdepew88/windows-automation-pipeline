@@ -60,8 +60,43 @@ function Read-WdiShortcut {
     }
     $shell = New-Object -ComObject WScript.Shell
     $s = $shell.CreateShortcut($Path)
-    return @{ target = [string] $s.TargetPath; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation }
+    $target = [string] $s.TargetPath
+    # After deployment 6: as SYSTEM a per-user shortcut resolves into SYSTEM's profile; the path stored in the link is the real one.
+    if ($target -match '(?i)\\(System32|SysWOW64|Sysnative)\\config\\systemprofile\\') {
+        $stored = Get-WdiLinkInfoPath ([IO.File]::ReadAllBytes($Path))
+        if ($stored -and $stored -notmatch '(?i)\\(System32|SysWOW64|Sysnative)\\config\\systemprofile\\') { $target = $stored }
+    }
+    return @{ target = $target; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation }
 }
+
+<#
+    After deployment 6: the absolute target path stored in the .lnk file itself (MS-SHLLINK LinkInfo:
+    LocalBasePath + CommonPathSuffix, the Unicode fields when present), or ''. Read-only parsing of the
+    file's bytes. Run as SYSTEM, WScript.Shell resolves a per-user shortcut's item ID list (a known
+    folder such as Local AppData) against SYSTEM's own profile and reports
+    C:\Windows\System32\config\systemprofile\...; the path the installer stored in the link is the
+    user's. Nothing is rewritten: this is what the shortcut file itself says.
+#>
+function Get-WdiLinkInfoPath {
+    param([byte[]] $Bytes)
+    try {
+        if ($null -eq $Bytes -or $Bytes.Length -lt 80 -or [BitConverter]::ToUInt32($Bytes, 0) -ne 0x4C) { return '' }
+        $flags = [BitConverter]::ToUInt32($Bytes, 20)
+        $o = 76
+        if ($flags -band 0x1) { $o += 2 + [BitConverter]::ToUInt16($Bytes, 76) }
+        if (-not ($flags -band 0x2) -or $o + 28 -gt $Bytes.Length) { return '' }
+        $size = [int] [BitConverter]::ToUInt32($Bytes, $o); $hdr = [BitConverter]::ToUInt32($Bytes, $o + 4); $liFlags = [BitConverter]::ToUInt32($Bytes, $o + 8)
+        if (-not ($liFlags -band 0x1) -or $size -lt 28 -or $o + $size -gt $Bytes.Length) { return '' }
+        $end = $o + $size
+        $ansi = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e -lt $end -and $Bytes[$e] -ne 0) { $e++ }; [Text.Encoding]::Default.GetString($Bytes, $At, $e - $At) }
+        $uni = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e + 1 -lt $end -and ($Bytes[$e] -ne 0 -or $Bytes[$e + 1] -ne 0)) { $e += 2 }; [Text.Encoding]::Unicode.GetString($Bytes, $At, $e - $At) }
+        if ($hdr -ge 0x24 -and $size -ge 36) { $path = (& $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 28))) + (& $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 32))) }
+        else { $path = (& $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 16))) + (& $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 24))) }
+        if ($path -match '^[A-Za-z]:\\' -and $path.Length -le 400) { return $path }
+        return ''
+    } catch { return '' }
+}
+
 
 <# File publisher (version resource CompanyName) of a target; '' when unknown. #>
 function Get-WdiPublisher {

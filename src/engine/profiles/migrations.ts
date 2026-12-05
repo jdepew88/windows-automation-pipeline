@@ -348,6 +348,15 @@ export const MIGRATIONS: Record<number, Migration> = {
       note: 'New in this version and left off for this profile, so it generates what it did before: disabling ordinary applications at Windows startup (Discord, Steam, cloud sync clients …; Windows Security, the active antivirus, hardware helpers and accessibility stay; nothing is deleted). Turn it on under Start menu › Startup applications. One check is stricter: Wi-Fi chosen as the connection without a configured network is now an error (it was a warning); enter the network, or choose Ethernet or "No network".',
     };
   },
+  18: (input) => {
+    const value: Record<string, unknown> = { ...input };
+    if (isObj(value.setup) && typeof value.setup.bitLockerWithoutTpm !== 'boolean') value.setup = { ...value.setup, bitLockerWithoutTpm: false };
+    if (isObj(value.start) && typeof value.start.suppressNewAppLabels !== 'boolean') value.start = { ...value.start, suppressNewAppLabels: false };
+    return {
+      value,
+      note: 'New in this version and left off for this profile, so it generates what it did before: allowing BitLocker without a compatible TPM (a policy only; nothing is encrypted) under Setup › Drive encryption, and the best-effort "New" label suppression in Start.',
+    };
+  },
 };
 
 /** Owner defaults before schema 12 for the values schema 12 changed (Owner-default (3)). */

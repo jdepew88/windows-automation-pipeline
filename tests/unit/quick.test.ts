@@ -61,9 +61,9 @@ describe('Phase 4.3 defaults', () => {
     expect(builtinProfiles(1).find((x) => x.id === 'core')!.optional!.map((x) => x.displayName)).toContain('RustDesk');
   });
 
-  it('new deployments use the current profiles (revision 3, Everyday / Home with TeraCopy and HWMonitor); Quick Deployment offers every type, older deployments only theirs', () => {
+  it('new deployments use the current profiles (revision 4: revision 3 without Bitwarden in Core Essentials); Quick Deployment offers every type, older deployments only theirs', () => {
     const defaults = (id: string) => BUILTIN_PROFILES.find((x) => x.id === id)!.packages.map((x) => x.displayName);
-    expect(ownerDefaults().applications.selection.profileRevision).toBe(3);
+    expect(ownerDefaults().applications.selection.profileRevision).toBe(4);
     expect(defaults('everyday')).toEqual(['Zoom Workplace', 'Microsoft Teams', 'LibreOffice', 'Everything', 'TeraCopy', 'HWMonitor', 'Revo Uninstaller']);
     expect(defaults('gaming')).toEqual(['Steam', 'Epic Games Launcher', 'Battle.net', 'GOG GALAXY', 'Ubisoft Connect', 'Rockstar Games Launcher', 'Discord']);
     expect(defaults('developer')).toEqual(['Git', 'Visual Studio Code', 'Python 3.14', 'Node.js (LTS)', 'GitHub CLI']);
@@ -189,12 +189,14 @@ describe('wizard steps and validation', () => {
 });
 
 describe('Final Review considerations: only when relevant', () => {
-  it('owner defaults: empty-password administrator (ack), generic key, update approval, Bitwarden sign-in; RustDesk only when ticked', () => {
+  it('owner defaults: empty-password administrator (ack), generic key, update approval; sign-in apps only when one is selected (Bitwarden is no longer a default); RustDesk only when ticked', () => {
     const c = considerations(named());
     // Schema 12 defaults add: no connection answered yet (ack), Windows.old deleted, sensitive files kept.
-    expect(c.map((x) => x.id)).toEqual(['autologon-admin', 'no-network', 'windows-old', 'generic-key', 'update-approval', 'sign-in-apps', 'keep-sensitive']);
+    expect(c.map((x) => x.id)).toEqual(['autologon-admin', 'no-network', 'windows-old', 'generic-key', 'update-approval', 'keep-sensitive']);
     const withRustDesk = considerations(named((q) => q.applications.selection.added.push(catalogRef(catalogEntryById('rustdesk')!)!)));
-    expect(withRustDesk.map((x) => x.id)).toEqual(['autologon-admin', 'no-network', 'windows-old', 'generic-key', 'update-approval', 'manual-apps', 'sign-in-apps', 'keep-sensitive']);
+    expect(withRustDesk.map((x) => x.id)).toEqual(['autologon-admin', 'no-network', 'windows-old', 'generic-key', 'update-approval', 'manual-apps', 'keep-sensitive']);
+    const withBitwarden = considerations(named((q) => q.applications.selection.added.push(catalogRef(catalogEntryById('bitwarden')!)!)));
+    expect(withBitwarden.map((x) => x.id)).toContain('sign-in-apps');
     expect(c.find((x) => x.id === 'no-network')!.ack).toBeTruthy();
     expect(c.find((x) => x.id === 'keep-sensitive')!.severity).toBe('info');
     expect(c.find((x) => x.id === 'autologon-admin')!.ack).toBeTruthy();

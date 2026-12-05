@@ -516,7 +516,9 @@ describe('antivirus and security selections', () => {
     }));
     expect(r.ok).toBe(true);
     const text = r.issues.map((i) => i.message).join(' ');
-    expect(text).toMatch(/cannot guarantee on-demand-only operation/);
+    // After deployment 6: a supplement to Microsoft Defender; the documented manual step keeps Defender active.
+    expect(text).toMatch(/meant as a supplement to Microsoft Defender/);
+    expect(text).toMatch(/Always register Malwarebytes in the Windows Security Center/);
     expect(text).toMatch(/Malwarebytes and Avira Security are both selected/);
   });
 

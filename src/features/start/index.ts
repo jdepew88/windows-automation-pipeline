@@ -132,6 +132,19 @@ export const settings: SettingDef[] = [
     verification: 'documented',
   },
   {
+    path: 'start.suppressNewAppLabels',
+    section: 'start',
+    label: 'Try to suppress "New" labels on installed apps',
+    control: 'checkbox',
+    description:
+      'Best effort. A fresh deployment installs every app at once, so Start marks them all "New". Windows 11 has no documented setting for this label: WDB turns off the older "highlight newly installed programs" preference for new users (Start_NotifyNewApps = 0), which some Windows builds ignore. A label always clears when you open the app or right-click it in All apps, and otherwise after a few days. The report records the preference, not whether the labels disappeared.',
+    applicability: 'Windows 10/11 (effect not guaranteed on Windows 11)',
+    stages: ['defaultUser'],
+    mapping: `${ADVANCED}\\Start_NotifyNewApps = 0 (legacy preference; community-documented, unverified on current Windows 11 builds)`,
+    advanced: false,
+    verification: 'unverified',
+  },
+  {
     path: 'start.hideMostUsedApps',
     section: 'start',
     label: 'Hide most used apps in Start',
@@ -242,6 +255,7 @@ export function modifyRecent(ctx: GenContext): void {
   if (s.hideRecentlyAddedApps) {
     ctx.seq.specialize.append(regAdd(`${HKLM_POLICIES}\\Windows\\Explorer`, 'HideRecentlyAddedApps', 1));
   }
+  if (s.suppressNewAppLabels) du.append(regAdd(ADVANCED, 'Start_NotifyNewApps', 0));
   if (s.hideMostUsedApps) du.append([regAdd(ADVANCED, 'Start_TrackProgs', 0), regAdd(START, 'ShowFrequentList', 0)].join('\n'));
   if (s.hideRecommendedSection) ctx.seq.specialize.append(regAdd(`${HKLM_POLICIES}\\Windows\\Explorer`, 'HideRecommendedSection', 1));
   if (s.allAppsView !== 'windowsDefault') {

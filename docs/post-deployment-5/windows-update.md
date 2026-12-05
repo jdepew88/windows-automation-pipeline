@@ -1,4 +1,4 @@
-# Windows Update engine 2.4.0 and Retry Windows Update 1.2.0
+# Windows Update engine 2.5.0 and Retry Windows Update 1.3.0
 
 Engine: `src/engine/windows-update/scripts/WindowsUpdateEngine.ps1` (installed to
 `C:\ProgramData\WindowsDeploymentBuilder\Updates`). Recovery tool:
@@ -6,8 +6,41 @@ Engine: `src/engine/windows-update/scripts/WindowsUpdateEngine.ps1` (installed t
 Windows Update assets and the standalone `windows-update-recovery.zip`). The Windows Update engine is
 not part of the signed application engine.
 
-Engine 2.4.0 is verified by simulation only (`tests/powershell/WindowsUpdateLifecycle.Tests.ps1`,
-`Engine.Tests.ps1`, `UpdateRetry.Tests.ps1`). It has not run on hardware yet.
+Engine 2.4.0 ran on hardware in deployment 6. Engine 2.5.0 (its refinements, see
+[deployment-6/windows-update-findings.md](../deployment-6/windows-update-findings.md)) is verified by
+simulation only (`tests/powershell/WindowsUpdateLifecycle.Tests.ps1`, `Engine.Tests.ps1`,
+`UpdateRetry.Tests.ps1`).
+
+## Engine 2.5.0 (after deployment 6)
+
+- **Cumulative record.**
+  - When the stage is launched again in the same deployment (the orchestrator's re-check,
+    `Resume-Deployment -RestartStage`, a recovery), the new run continues the earlier record.
+  - `Install-UpdateEngine.ps1` keeps the earlier state as `Updates\previous-state.json`. The engine
+    imports it when `packageId|initializedUtc` of `state\deployment.json` matches.
+  - These are cumulative, and every record carries its `run`: `installed[]`, `restarts[]`,
+    `passes[]`, `searches[]`, the ledger, `reboots` and `starts`.
+  - `result.json` adds `run`, `runStartedUtc`, `runs[]`, `counts.installedThisRun`, `counts.runs`
+    and `earlierRunFailures[]`.
+  - A continued run skips the initial delay. `carryOverRuns = false` turns this off.
+- **Settings refresh.**
+  - The scan is requested without waiting at the first empty search of the final verification.
+  - Afterwards the engine checks for at most `settingsRefreshMinutes` (3, was 15), polling every
+    `settingsRefreshPollSeconds` (10).
+  - When the orchestrator's last scan is newer than the last installation (and at most
+    `settingsRefreshFreshMinutes`, 180, old), the status is `AlreadyCurrent`: no request, no wait.
+  - `settingsRefresh.status` is `Confirmed`, `AlreadyCurrent`, `Unconfirmed`, `Refused` or
+    `NotAvailable`.
+- **`verificationStatus`** reports `wuaVerification`, `settingsRefresh`, `remainingApplicable` and
+  `pendingRestart` separately. `fullyVerified` is true only when all four are good.
+- **`timings`** (seconds): per run, in total, per pass and per search. They cover searching,
+  downloading, installing, the install lock, Windows servicing, confirmation, verification, the
+  Settings refresh, restarts (request to resume), idle monitoring, the initial delay and the network
+  wait.
+- **Orchestrator re-check** (`Step-WddUpdateRecheck`):
+  - Definition updates alone never relaunch the stage (`DefinitionUpdatesOnly`, informational).
+  - An `untilFinalization` result whose final verification completed is reported, never relaunched
+    (`Remaining`).
 
 ## Driver policies (`windowsUpdate.drivers` → `config.json › drivers`)
 
@@ -70,10 +103,15 @@ It never means that nothing can become applicable.
 
 An empty driver search is never reported as complete hardware health.
 
-## Retry Windows Update (`Invoke-WindowsUpdateRetry.ps1`, tool 1.2.0)
+## Retry Windows Update (`Invoke-WindowsUpdateRetry.ps1`, tool 1.3.0)
 
 Run from an elevated Windows PowerShell 5.1 in the folder that holds the tool and the engine. The
-modes `Status`, `Scan`, `ExportDiagnostics` and `HealthAudit` are read-only.
+modes `Status`, `Scan`, `ExportDiagnostics` and `HealthAudit` are read-only. Tool 1.3.0: for an engine
+2.5.0 result, `Status` also shows:
+
+- the number of runs of the stage;
+- the verification parts;
+- the time by activity.
 
 ```powershell
 # Readiness, the original result, earlier retries, devices with problems or the Basic Display Adapter

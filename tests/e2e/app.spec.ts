@@ -284,15 +284,15 @@ test('application provisioning: Core Essentials by default; RustDesk, found in t
   await expect(checkbox(page, 'applications.enabled')).toBeChecked();
   await expect(checkbox(page, 'applications.profile.core')).toBeChecked();
   for (const id of ['everyday', 'gaming', 'music', 'student-office', 'creator', 'developer', 'network-engineer', 'remote-support', 'laptop', 'touch']) await expect(checkbox(page, `applications.profile.${id}`)).not.toBeChecked();
-  await expect(page.getByTestId('app-count')).toHaveText('9 to install');
-  for (const id of ['chrome', '7zip', 'vlc', 'notepadpp', 'bitwarden', 'sumatrapdf', 'imageglass', 'vcredist-x64', 'vcredist-x86']) await expect(appBox(page, id)).toBeChecked();
+  await expect(page.getByTestId('app-count')).toHaveText('8 to install');
+  for (const id of ['chrome', '7zip', 'vlc', 'notepadpp', 'sumatrapdf', 'imageglass', 'vcredist-x64', 'vcredist-x86']) await expect(appBox(page, id)).toBeChecked();
   await page.getByTestId('app-search').fill('rustdesk');
   await expect(appBox(page, 'rustdesk')).not.toBeChecked();
   await appBox(page, 'rustdesk').check();
-  await expect(page.getByTestId('app-count')).toHaveText('9 to install, 1 manual');
+  await expect(page.getByTestId('app-count')).toHaveText('8 to install, 1 manual');
   await expect(page.locator('[data-app="rustdesk"]')).toContainText('Manual follow-up');
   await expect(page.getByTestId('app-manual-list')).toContainText('RustDesk');
-  await expect(page.getByTestId('summary')).toContainText('9 package(s) via WinGet from Core Essentials, 1 manual follow-up');
+  await expect(page.getByTestId('summary')).toContainText('8 package(s) via WinGet from Core Essentials, 1 manual follow-up');
   await expect(preview(page)).toContainText('Applications\\Install-ApplicationEngine.ps1');
 });
 
@@ -449,8 +449,8 @@ test('application provisioning: WinGet import adds a profile without overwriting
   await expect(page.getByTestId('app-import-status')).toContainText('Not A Valid Id');
   await expect(checkbox(page, 'applications.profile.imported-office')).toBeChecked();
   await expect(checkbox(page, 'applications.profile.core')).toBeChecked();
-  // Git is new; VLC was already in Core Essentials (9 apps) and is installed once.
-  await expect(page.getByTestId('app-count')).toHaveText('10 to install');
+  // Git is new; VLC was already in Core Essentials (8 apps since revision 4) and is installed once.
+  await expect(page.getByTestId('app-count')).toHaveText('9 to install');
 
   const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('[data-action="app-export-winget"]').click()]);
   expect(dl.suggestedFilename()).toBe('winget-packages.json');
@@ -463,7 +463,7 @@ test('application provisioning: WinGet import adds a profile without overwriting
 
   await page.getByTestId('app-import-input').setInputFiles({ name: 'evil.json', mimeType: 'application/json', buffer: Buffer.from('{"Sources":[{"SourceDetails":{"Name":"winget"},"Packages":[]}]}') });
   await expect(page.getByTestId('app-import-status')).toContainText('Could not import evil.json');
-  await expect(page.getByTestId('app-count')).toHaveText('10 to install');
+  await expect(page.getByTestId('app-count')).toHaveText('9 to install');
 });
 
 test('application provisioning (Advanced): package IDs, install order with dependencies, custom IDs, policies and validation', async ({ page }) => {
@@ -733,7 +733,7 @@ test('Phase 5: Reliability & recovery settings have safe defaults and shape the 
   expect(files.has(tool)).toBe(true);
   expect(files.get('autounattend.xml')).toContain('C:\\Windows\\Setup\\Scripts\\Deployment\\scripts\\recovery\\DeploymentRecovery.ps1');
   let cfg = JSON.parse(files.get('WindowsDeployment/scripts/applications/applications-config.json')!);
-  expect(cfg).toMatchObject({ engineVersion: '1.11.0', maxAttemptsPerPackage: 3, retry: { automatic: true, continueAfterFailure: true, baseDelaySeconds: 60, maxDelaySeconds: 900 } });
+  expect(cfg).toMatchObject({ engineVersion: '1.12.0', maxAttemptsPerPackage: 3, retry: { automatic: true, continueAfterFailure: true, baseDelaySeconds: 60, maxDelaySeconds: 900 } });
   let manifest = JSON.parse(files.get('WindowsDeployment/deployment-manifest.json')!);
   expect(manifest.recovery).toMatchObject({ tool: 'scripts/recovery/DeploymentRecovery.ps1', automaticRetry: true, maxAttemptsPerPackage: 3 });
   expect(files.get('WindowsDeployment/README.txt')).toContain('Manual recovery');

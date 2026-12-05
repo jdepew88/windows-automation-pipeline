@@ -79,10 +79,17 @@ Protect-WdbDataRoot $dataRoot
 Write-Step "Secured $dataRoot (SYSTEM/Administrators full control, Users read)."
 
 # 2. Files. A new installation starts a new run; earlier state and results are archived.
+# Engine 2.5.0: the earlier state is also kept as previous-state.json. When the new run belongs to the
+# same deployment (a stage started again by the orchestrator's re-check or by a recovery), the engine
+# continues the earlier record from it (cumulative report); otherwise it ignores and removes it.
 $stamp = Get-Date -Format 'yyyyMMddHHmmss'
+$previous = Join-Path $installDir 'previous-state.json'
 foreach ($name in 'state.json', 'result.json', 'status.json') {
     $p = Join-Path $installDir $name
-    if (Test-Path -LiteralPath $p) { Move-Item -LiteralPath $p -Destination (Join-Path $installDir "$name.$stamp.bak") -Force }
+    if (Test-Path -LiteralPath $p) {
+        if ($name -eq 'state.json') { Copy-Item -LiteralPath $p -Destination $previous -Force }
+        Move-Item -LiteralPath $p -Destination (Join-Path $installDir "$name.$stamp.bak") -Force
+    }
 }
 $marker = Join-Path (Join-Path $dataRoot 'state') 'windows-update.done'
 if (Test-Path -LiteralPath $marker) { Remove-Item -LiteralPath $marker -Force }

@@ -132,7 +132,7 @@ export const DEVICE_PROBLEM_KINDS = ['missingDriver', 'enumerationFailure', 'har
 /** Post-deployment 5 (contract section 5): the kinds of a device problem in the readiness telemetry. */
 export const READINESS_PROBLEM_KINDS = ['missingDriver', 'hardwareFailure', 'signature', 'disabled', 'other'] as const;
 /** Post-deployment 5: the security stage's verified states (reports\security-result.json). */
-export const SECURITY_RESULT_STATES = ['protectionActive', 'installedPendingSetup', 'installedNotRegistered', 'failed', 'notSelected', 'manualFollowUp', 'pending', 'unverifiable'] as const;
+export const SECURITY_RESULT_STATES = ['protectionActive', 'installedSupplementary', 'installedPendingSetup', 'installedNotRegistered', 'failed', 'notSelected', 'manualFollowUp', 'pending', 'unverifiable'] as const;
 export const GRAPHICS_STATES = ['ready', 'basicDisplay', 'noAdapter', 'unknown'] as const;
 
 const ReadinessDeviceSchema = z

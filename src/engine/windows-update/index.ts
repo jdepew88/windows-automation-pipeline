@@ -10,7 +10,7 @@ import type { Profile } from '../schema/profile';
  * profile can change goes into config.json, which both scripts read at run time.
  */
 
-export const ENGINE_VERSION = '2.4.0';
+export const ENGINE_VERSION = '2.5.0';
 export const DATA_ROOT = 'C:\\ProgramData\\WindowsDeploymentBuilder';
 /** Where the answer file extracts the assets during specialize (Administrators-only by default). */
 export const STAGING_DIR = 'C:\\Windows\\Setup\\Scripts\\WindowsUpdate';
@@ -252,6 +252,17 @@ What happens
   deployment (${RESTART_REQUESTS_DIR}\\windowsUpdate.json) instead of
   being started by the engine. Every search is recorded with its reason in searches[].
 
+  Engine 2.5.0: when the deployment starts the Windows Update stage again (its re-check after the
+  stages, or a recovery), the new run continues the record of the earlier runs of the same
+  deployment: result.json lists every update installed during the deployment with its run, pass and
+  search, every restart, and one summary per run (runs[]); reboots and the ledger are cumulative.
+  The Settings refresh is requested without waiting when nothing is left to install and is then
+  checked for at most 3 minutes (settingsRefresh.status Confirmed, AlreadyCurrent, Unconfirmed,
+  Refused or NotAvailable); verificationStatus keeps the WUA verification, the Settings refresh,
+  remaining updates and a pending restart apart and never says "fully verified" when one part is
+  missing. timings records the seconds spent searching, downloading, installing, waiting for the
+  install lock or for Windows servicing, confirming, refreshing Settings, restarting and monitoring.
+
 Results
   Log:     ${DATA_ROOT}\\Updates\\logs\\engine.log
   Status:  ${DATA_ROOT}\\Updates\\status.json   (live phase)
@@ -285,7 +296,8 @@ normal update and 9 drivers with no failure, and no device was left with a probl
 (previews, the Settings refresh, the update states) is verified by simulation only so far; a
 full deployment with it from the start has not been tested on hardware yet. Engine 2.4.0 (driver
 policy resolveMissing, the untilFinalization lifecycle, restart requests) is verified by simulation
-only; it has not run on hardware yet.
+only; it has not run on hardware yet. Engine 2.5.0 (cumulative record, bounded Settings refresh,
+timings) is verified by simulation; its findings come from the sixth deployment's logs.
 `;
 }
 

@@ -8,9 +8,9 @@ WinGet:        checked first; App Installer registration is attempted if needed
 Restarts:      when a package requires one (at most 3)
 Attempts:      up to 3 per package for temporary failures (waits 60 s, then doubling, at most 15 min), 30 min timeout each
 Failures:      permanent ones (hash, policy, not found, cancelled) are never retried automatically; other applications continue after a failure
-Runtime:       4 h of active work (downloading, installing, verifying, retry pauses), counted from the first package; waiting for Windows Update, the network or the install lock and restarts do not count. Recommended for 13 package(s): 2 h.
+Runtime:       8 h of active work (downloading, installing, verifying, retry pauses), counted from the first package; waiting for Windows Update, the network or the install lock and restarts do not count. Recommended for 12 package(s): 2 h.
 Downloads:     download-first: up to 3 WinGet download(s) at once (already while Windows Update runs), cache at most 20 GB keeping 15 GB free; each verified download is handed to "winget install", which installs it exactly as it installs anything (WinGet checks the hash again), one installation at a time. Microsoft Store packages and packages that need a person are not downloaded ahead.
-Evidence:      the installer URL, file name and SHA-256 are resolved by WinGet on the target computer (never by the website) and recorded with a timeline per package in C:\ProgramData\WindowsDeploymentBuilder\Applications\audit.txt and audit.json. Engine 1.11.0 starts only after its signed release has been verified.
+Evidence:      the installer URL, file name and SHA-256 are resolved by WinGet on the target computer (never by the website) and recorded with a timeline per package in C:\ProgramData\WindowsDeploymentBuilder\Applications\audit.txt and audit.json. Engine 1.12.0 starts only after its signed release has been verified.
 
 For every package: already installed = left unchanged (one "winget export" for the whole queue, plus the package's own evidence), then:
 
@@ -32,25 +32,22 @@ For every package: already installed = left unchanged (one "winget export" for t
   6. Notepad++  [winget: Notepad++.Notepad++]
      tier 1: Everyday Essentials
      winget install --id Notepad++.Notepad++ --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
-  7. Bitwarden  [winget: Bitwarden.Bitwarden]
-     tier 1: Everyday Essentials; needs an account sign-in after installation
-     winget install --id Bitwarden.Bitwarden --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
-  8. WhatsApp  [msstore: 9NKSQGP7F2NH]
+  7. WhatsApp  [msstore: 9NKSQGP7F2NH]
      tier 2: Productivity and utilities; needs an account sign-in after installation; Microsoft Store package
      winget install --id 9NKSQGP7F2NH --exact --source msstore --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
-  9. Git  [winget: Git.Git]
+  8. Git  [winget: Git.Git]
      tier 3: Development, networking and remote access
      winget install --id Git.Git --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
- 10. Windows Subsystem for Linux  [winget: Microsoft.WSL]
+  9. Windows Subsystem for Linux  [winget: Microsoft.WSL]
      tier 3: Development, networking and remote access; may need a restart
      winget install --id Microsoft.WSL --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
- 11. VLC media player  [winget: VideoLAN.VLC]
+ 10. VLC media player  [winget: VideoLAN.VLC]
      tier 4: Media and creative
      winget install --id VideoLAN.VLC --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
- 12. ImageGlass  [winget: DuongDieuPhap.ImageGlass]
+ 11. ImageGlass  [winget: DuongDieuPhap.ImageGlass]
      tier 4: Media and creative
      winget install --id DuongDieuPhap.ImageGlass --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
- 13. Docker Desktop  [winget: Docker.DockerDesktop]
+ 12. Docker Desktop  [winget: Docker.DockerDesktop]
      tier 6: Heavy and special-purpose; needs an account sign-in after installation; may need a restart; after winget:microsoft.wsl
      winget install --id Docker.DockerDesktop --exact --source winget --silent --no-upgrade --accept-package-agreements --accept-source-agreements --disable-interactivity
 

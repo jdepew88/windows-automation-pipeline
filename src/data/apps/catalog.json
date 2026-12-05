@@ -199,7 +199,7 @@
       "packageIdentifier": "Bitwarden.Bitwarden",
       "source": "winget",
       "category": "security",
-      "description": "Password manager client. Installed only: no account, vault or master password is created.",
+      "description": "Password manager desktop client (optional; the browser extension is enough for most people). Installed only: no account, vault or master password is created.",
       "website": "https://bitwarden.com/",
       "architectures": [
         "x64",
@@ -226,7 +226,8 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget-pkgs a549889c manifests/b/Bitwarden/Bitwarden/2026.11.0 (installer + Bitwarden.Bitwarden.locale.en-US.yaml): Bitwarden 2026.11.0, publisher Bitwarden Inc.; appx, nullsoft, portable; nullsoft installer (WinGet supplies the silent switches); scope either"
-      }
+      },
+      "installerDownloadsApp": "WinGet's nullsoft installer is Bitwarden's 0.7 MB web installer; it downloads the 146 MB application archive during installation (deployment 6: 1,409 s while other downloads and Windows Update shared the connection)."
     },
     {
       "id": "acrobat-reader",
@@ -1310,7 +1311,8 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget-pkgs a549889c manifests/e/ElectronicArts/EADesktop/13.836.0.6349 (installer + ElectronicArts.EADesktop.locale.en-US.yaml): EA app 13.836.0.6349, publisher Electronic Arts; burn; burn installer (WinGet supplies the silent switches); scope machine"
-      }
+      },
+      "installerDownloadsApp": "WinGet's burn installer is a 2 MB bootstrapper that downloads the EA app during installation (deployment 6: 2.0 MB download, 204 s installation)."
     },
     {
       "id": "ubisoft-connect",
@@ -2539,7 +2541,7 @@
       "packageIdentifier": "Malwarebytes.Malwarebytes",
       "source": "winget",
       "category": "security",
-      "description": "Anti-malware scanner. The free edition removes infections on demand next to Microsoft Defender or another antivirus; real-time protection is a Premium feature.",
+      "description": "Second-opinion anti-malware scanner next to Microsoft Defender. The free edition scans and removes infections on demand; real-time protection is Premium (a fresh install may start a Premium trial).",
       "architectures": [
         "x64",
         "x86"
@@ -2551,7 +2553,7 @@
       "interaction": "mayPrompt",
       "accountSignIn": false,
       "reboot": "unknown",
-      "selectionWarning": "The installer cannot guarantee on-demand-only operation: a Premium trial or licence turns on real-time protection, which registers with Windows Security and overlaps with other real-time antivirus. Check its Real-Time Protection settings after installation. No licence is entered.",
+      "selectionWarning": "Malwarebytes is meant as a supplement to Microsoft Defender. A Premium trial or licence turns on real-time protection and, by default, registers Malwarebytes in Windows Security, which switches Microsoft Defender Antivirus off. Malwarebytes documents no installer option for this, so WDB cannot change it unattended: to keep Defender active, open Malwarebytes > Settings > Security and turn off \"Always register Malwarebytes in the Windows Security Center\" (or end the trial). The final report says whether Defender is active or passive. No licence is entered.",
       "publisher": "Malwarebytes",
       "kind": "application",
       "removal": "caution",
@@ -2567,6 +2569,7 @@
         "checkedAt": "2026-12-03"
       },
       "securityCenterName": "Malwarebytes",
+      "notes": "Supplementary: Microsoft Defender stays the primary antivirus only while Malwarebytes is not registered in Windows Security (Free edition, or the registration setting turned off by hand). See docs/deployment-6/apps-security-findings.md.",
       "bulkExcluded": "Security software (its Premium trial turns on real-time protection that registers with Windows Security): never selected by Install All; choose it on purpose."
     },
     {
@@ -7908,7 +7911,8 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget-pkgs a549889c manifests/m/Microsoft/VisualStudio/Community/18.12.1 (installer + Microsoft.VisualStudio.Community.locale.en-US.yaml): Visual Studio Community 2026 18.12.1, publisher Microsoft Corporation; exe; exe with Silent switch \"--quiet\"; scope machine"
-      }
+      },
+      "installerDownloadsApp": "WinGet's installer is the 5.7 MB Visual Studio bootstrapper; it downloads Visual Studio during installation (deployment 6: 5.7 MB download, 744 s installation)."
     },
     {
       "id": "go",

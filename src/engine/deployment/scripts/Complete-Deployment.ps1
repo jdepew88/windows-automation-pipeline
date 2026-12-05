@@ -558,12 +558,52 @@ function Get-WddAppVerification {
 # Post-deployment 5: the security stage's result (contract section 5)
 # ------------------------------------------------------------------------------------------------
 
-$script:WddSecurityStates = @('protectionActive', 'installedPendingSetup', 'installedNotRegistered', 'failed', 'notSelected', 'pending', 'unverifiable')
+$script:WddSecurityStates = @('protectionActive', 'installedSupplementary', 'installedPendingSetup', 'installedNotRegistered', 'failed', 'notSelected', 'pending', 'unverifiable')
 # Worst first: the overall state of several products.
-$script:WddSecurityRank = @{ failed = 0; unverifiable = 1; installedNotRegistered = 2; installedPendingSetup = 3; pending = 4; protectionActive = 5; notSelected = 6 }
+$script:WddSecurityRank = @{ failed = 0; unverifiable = 1; installedNotRegistered = 2; installedPendingSetup = 3; pending = 4; protectionActive = 5; installedSupplementary = 5; notSelected = 6 }
 # Products whose vendor documents an account sign-in or a licence activation before protection starts
 # (see docs/post-deployment-5/security-products.md); not registered yet means setup pending, not a fault.
 $script:WddAccountSetupBrands = @('bitdefender', 'eset')
+# After deployment 6: supplementary scanners, meant to run next to Microsoft Defender Antivirus. Not
+# registered in Windows Security while Defender is verified active is their intended state
+# (installedSupplementary), never a fault. Registered (a Premium licence or trial with real-time
+# protection) makes Windows switch Defender off; the documented manual step is reported then.
+$script:WddSupplementaryBrands = @('malwarebytes')
+# The vendor-documented setting (Malwarebytes for Windows > Settings > Security); Malwarebytes documents
+# no installer option or managed setting for consumers, so WDB never changes it. docs/deployment-6/apps-security-findings.md
+$script:WddMalwarebytesStep = 'To keep Microsoft Defender Antivirus active with Malwarebytes as a supplement: open Malwarebytes > Settings > Security and turn off "Always register Malwarebytes in the Windows Security Center", then restart and check Windows Security (Virus & threat protection). Ending the Premium trial (Free edition) has the same effect.'
+
+<#
+    After deployment 6 (adapter, replaced by the tests): Microsoft Defender Antivirus's own status
+    (Get-MpComputerStatus, read-only): service, antivirus, real-time protection and running mode.
+#>
+function Get-WddDefenderStatus {
+    $m = Get-MpComputerStatus -ErrorAction Stop
+    [ordered]@{ amServiceEnabled = [bool] $m.AMServiceEnabled; antivirusEnabled = [bool] $m.AntivirusEnabled; realTimeProtectionEnabled = [bool] $m.RealTimeProtectionEnabled; amRunningMode = [string] $m.AMRunningMode }
+}
+
+<#
+    After deployment 6: Microsoft Defender Antivirus verified by its own status, not only by its
+    Windows Security registration. state: active (running mode Normal, antivirus and real-time
+    protection on), realTimeOff (Normal, real-time protection off), passive (Passive Mode / EDR block:
+    another antivirus is the active one), periodicScanning (SxS Passive: limited periodic scanning),
+    off (service or antivirus disabled, or not running) or unknown (the status could not be read).
+#>
+function Get-WddDefenderResult {
+    $r = [ordered]@{ read = $false; error = ''; state = 'unknown'; amRunningMode = ''; amServiceEnabled = $null; antivirusEnabled = $null; realTimeProtectionEnabled = $null; message = '' }
+    try { $d = Get-WddDefenderStatus; $r.read = $true } catch { $r.error = [string] $_.Exception.Message; $r.message = "Microsoft Defender Antivirus: status not readable ($($r.error))."; return $r }
+    $r.amRunningMode = [string] $d['amRunningMode']; $r.amServiceEnabled = [bool] $d['amServiceEnabled']; $r.antivirusEnabled = [bool] $d['antivirusEnabled']; $r.realTimeProtectionEnabled = [bool] $d['realTimeProtectionEnabled']
+    $mode = $r.amRunningMode
+    $r.state = $(if ($mode -match '^\s*Normal') { if ($r.amServiceEnabled -and $r.antivirusEnabled -and $r.realTimeProtectionEnabled) { 'active' } elseif ($r.amServiceEnabled -and $r.antivirusEnabled) { 'realTimeOff' } else { 'off' } }
+                 elseif ($mode -match 'SxS') { 'periodicScanning' }
+                 elseif ($mode -match 'Passive|EDR') { 'passive' }
+                 elseif (-not $r.amServiceEnabled -or -not $r.antivirusEnabled -or $mode -match 'Not running') { 'off' }
+                 else { 'unknown' })
+    $words = @{ active = 'active (running mode Normal, real-time protection on)'; realTimeOff = 'running, but real-time protection is off'; passive = "passive (running mode $mode): another antivirus is the active one, Defender does not protect in real time"
+                periodicScanning = 'limited periodic scanning only (another antivirus is registered)'; off = 'off (another antivirus is registered in Windows Security, or Defender is disabled)'; unknown = "state unknown (running mode '$mode')" }
+    $r.message = "Microsoft Defender Antivirus: $($words[$r.state])."
+    return $r
+}
 
 <# The brand word of a product name ('Avira Security' -> 'avira'), used to find it among the Windows Security registrations. #>
 function Get-WddSecurityBrand { param([string] $Name) (([string] $Name).Trim() -split '\s+')[0].ToLowerInvariant() -replace '[^a-z0-9]', '' }
@@ -582,9 +622,12 @@ function Get-WddSecurityResult {
     $sec = @(@($Snapshot.stages) | Where-Object { $_.id -eq 'security' }) | Select-Object -First 1
     $res = [ordered]@{ format = 'windows-deployment-builder/security-result'; formatVersion = 1; generatedUtc = (Get-WddNow).ToString('o'); packageId = [string] $Manifest.packageId
                        state = ''; message = ''; stage = $null; products = @(); securityCenter = [ordered]@{ read = $false; error = ''; antivirus = @() }; activeProtection = @()
-                       restartRequested = $false
+                       restartRequested = $false; defender = $null; manualSteps = @()
                        notes = @('Windows Security Center (SecurityCenter2) productState is decoded with the widely used, undocumented layout; Windows Security itself is the authority.',
-                                 'Microsoft Defender was not turned off and no exclusion was added by Windows Deployment Builder; Windows Security switches providers when a product registers.') }
+                                 'Microsoft Defender was not turned off and no exclusion was added by Windows Deployment Builder; Windows Security switches providers when a product registers.',
+                                 'Microsoft Defender Antivirus is verified with its own status (Get-MpComputerStatus: AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AMRunningMode), reported separately from the third-party product.') }
+    # After deployment 6: Defender's own status, separately from any third-party product.
+    $res.defender = Get-WddDefenderResult
     $av = $null
     try { $av = Get-WddAntivirusProducts; $av = @($av | Where-Object { $_ -is [System.Collections.IDictionary] }); $res.securityCenter.read = $true } catch { $res.securityCenter.error = [string] $_.Exception.Message }
     if ($null -ne $av) {
@@ -595,6 +638,7 @@ function Get-WddSecurityResult {
         $res.activeProtection = @($res.securityCenter.antivirus | Where-Object { $_.enabled } | ForEach-Object { $_.name })
     }
     $active = $(if (@($res.activeProtection).Count) { "Windows Security reports protection on: $(@($res.activeProtection) -join ', ')." } elseif ($res.securityCenter.read) { 'Windows Security reports no antivirus with protection on.' } else { "Windows Security could not be read ($($res.securityCenter.error))." })
+    $active = "$active $($res.defender.message)"
     $manualAv = @(@($Manifest['securityManual']) | Where-Object { $_ } | ForEach-Object { [string] $_ })
     if (-not $stage -and $manualAv.Count) {
         $res.state = 'manualFollowUp'
@@ -624,9 +668,24 @@ function Get-WddSecurityResult {
         $st = $(if ($p) { [string] $p['status'] } else { '' })
         $reg = @(@($res.securityCenter.antivirus) | Where-Object { $brand -and ([string] $_.name).ToLowerInvariant() -match [regex]::Escape($brand) })
         $e = [ordered]@{ name = $n; packageIdentifier = $(if ($p) { [string] $p['packageIdentifier'] } else { '' }); installStatus = $st; state = ''; registeredAs = (@($reg | ForEach-Object { $_.name }) -join ', '); scanner = (@($reg | ForEach-Object { $_.scanner }) -join ', '); message = '' }
+        $supplementary = $brand -in $script:WddSupplementaryBrands
+        if ($supplementary) { $e.role = 'supplementary'; $e.edition = '' }
         if (-not $p) { $e.state = 'failed'; $e.message = 'Not in the security stage''s result: it was not attempted.' }
         elseif ($st -in 'Succeeded', 'AlreadyInstalled') {
             if (-not $res.securityCenter.read) { $e.state = 'unverifiable'; $e.message = 'Installed (the engine reported it), but Windows Security could not be read to confirm its protection.' }
+            elseif ($supplementary -and @($reg | Where-Object { $_.enabled }).Count) {
+                # Registered with real-time protection on: a Premium licence or the Premium trial (WDB never enters a licence; trial and paid cannot be told apart here).
+                $e.state = 'protectionActive'; $e.edition = 'premiumOrTrial'
+                $e.message = "Installed; Windows Security reports its real-time protection on ($($e.registeredAs)): the Premium trial or a Premium licence. $($res.defender.message)"
+                if ($res.defender.state -ne 'active') {
+                    $e.message += " Malwarebytes was meant as a supplement, but while it is registered in Windows Security, Windows keeps Microsoft Defender Antivirus switched off. $script:WddMalwarebytesStep"
+                    $res.manualSteps += , [ordered]@{ product = $n; reason = 'Registered in Windows Security, so Microsoft Defender Antivirus is not active.'; step = $script:WddMalwarebytesStep }
+                }
+            }
+            elseif ($supplementary -and -not $reg.Count -and $res.defender.state -eq 'active') {
+                $e.state = 'installedSupplementary'; $e.edition = 'freeOrNotRegistered'
+                $e.message = "Installed as a supplementary scanner next to Microsoft Defender Antivirus, which stays the active antivirus (verified: running mode Normal, real-time protection on). Malwarebytes is not registered in Windows Security (the Free edition, or its registration setting is off). If a Premium trial turns on its real-time protection later, Malwarebytes can register after its next start or a restart, and Windows then switches Defender off. $script:WddMalwarebytesStep"
+            }
             elseif (@($reg | Where-Object { $_.enabled }).Count) { $e.state = 'protectionActive'; $e.message = "Installed; Windows Security reports its protection on ($($e.registeredAs))." }
             elseif ($reg.Count) { $e.state = 'installedPendingSetup'; $e.message = "Installed and registered with Windows Security ($($e.registeredAs)), but its protection is $($e.scanner): finish its setup (first start, account sign-in or activation) and check Windows Security." }
             elseif ($brand -in $script:WddAccountSetupBrands) { $e.state = 'installedPendingSetup'; $e.message = 'Installed, not registered with Windows Security yet: the vendor requires an account sign-in or activation before protection starts. Windows Deployment Builder never signs in or enters a licence.' }
@@ -638,7 +697,7 @@ function Get-WddSecurityResult {
     }
     $worst = @($res.products | Sort-Object { $script:WddSecurityRank[[string] $_.state] }) | Select-Object -First 1
     $res.state = $(if ($worst) { [string] $worst.state } else { 'failed' })
-    $words = @{ protectionActive = 'protection active'; installedPendingSetup = 'installed, setup pending'; installedNotRegistered = 'installed, not registered with Windows Security'; failed = 'not installed'; unverifiable = 'installed, protection not verifiable' }
+    $words = @{ protectionActive = 'protection active'; installedSupplementary = 'installed as a supplement, Microsoft Defender Antivirus active'; installedPendingSetup = 'installed, setup pending'; installedNotRegistered = 'installed, not registered with Windows Security'; failed = 'not installed'; unverifiable = 'installed, protection not verifiable' }
     $res.message = "Security software: $((@($res.products | ForEach-Object { "$($_.name) - $($words[[string] $_.state])" })) -join '; '). $active"
     return $res
 }
@@ -984,6 +1043,11 @@ function New-WddReport {
         # failures), readiness, passes, restarts, drivers with their devices and the final verification.
         if ($r) {
             foreach ($k in 'engineVersion', 'category', 'technicianAction', 'stopReason', 'readiness', 'passes', 'restarts', 'failedByCategory', 'drivers', 'verification', 'notAttempted', 'updateState', 'updateStateText', 'summary', 'settingsRefresh', 'ledger', 'startedUtc', 'finishedUtc') { if ($r.ContainsKey($k)) { $wuReport[$k] = $r[$k] } }
+            # Update engine 2.5.0: the cumulative record over every run of the stage (relaunches
+            # included), every installed update with its run, pass and search, the parts of the
+            # verification and where the time went.
+            foreach ($k in 'run', 'runs', 'runStartedUtc', 'verificationStatus', 'timings', 'earlierRunFailures') { if ($r.ContainsKey($k)) { $wuReport[$k] = $r[$k] } }
+            $wuReport.installedUpdates = @(@($r['installed']) | Where-Object { $_ -is [System.Collections.IDictionary] } | ForEach-Object { [ordered]@{ title = [string] $_['title']; kbs = @($_['kbs']); kind = [string] $_['kind']; pass = [string] $_['pass']; run = $(if ($_['run']) { [int] $_['run'] } else { 1 }); search = $_['search']; atUtc = [string] $_['atUtc']; driver = [bool] $_['driver'] } })
             $wuReport.engineExceptions = @(@($r['engineExceptions']) | Where-Object { $_ } | ForEach-Object { [ordered]@{ operation = $_['operation']; type = $_['type']; hresult = $_['hresult']; message = $_['message']; line = $_['line']; statement = $_['statement']; updates = @($_['updates']) } })
             if ($r['technicianAction']) { $remaining += "Windows Update: $($r['technicianAction'])" }
             if ($r['verification'] -and $r['verification']['devicesWithProblems']) { $wuReport.devicesAfterUpdates = @($r['verification']['devicesWithProblems']).Count }
@@ -1270,6 +1334,10 @@ function Format-WddReport {
         $w = $Report.windowsUpdate
         $l.Add("  Result: $($w.status) ($($w.state)). $($w.reason)")
         $l.Add("  Installed: $($w.installed)  Skipped by policy: $($w.skipped)  Restarts: $($w.reboots)")
+        # Update engine 2.5.0: every run of the stage and every update installed during the deployment.
+        if ($w.Contains('runs') -and @($w.runs).Count -gt 1) { $l.Add("  Runs: $(@($w.runs).Count) (" + ((@($w.runs) | ForEach-Object { "run $($_['run']): $($_['status']), installed $($_['installed']), restarts $($_['reboots'])$(if ($_['trigger'] -and [string] $_['trigger']['kind'] -eq 'continuation') { ', started again' })" }) -join '; ') + ')') }
+        if ($w.Contains('installedUpdates')) { foreach ($u in @($w.installedUpdates)) { $kb = (@($u.kbs) | Where-Object { $_ }) -join ', '; $l.Add("  INSTALLED  $(if ($kb) { "$kb " })$($u.title) [run $($u.run), pass $($u.pass)$(if ($null -ne $u.search -and "$($u.search)") { ", search $($u.search)" })]") } }
+        if ($w.Contains('earlierRunFailures')) { foreach ($f in @($w.earlierRunFailures)) { $l.Add("  EARLIER FAILURE  $((@($f['kbs']) -join ', ')) $($f['title']) (run $($f['run']), $($f['lastHResult'])); not offered as applicable in the last run") } }
         # Update engine 2.2.0: the reconciled ledger (every offered update in one group); older results: the two counters, named.
         if ($w.Contains('ledger') -and $w.ledger) {
             $lg = $w.ledger; $in = $lg['installed']
@@ -1289,7 +1357,12 @@ function Format-WddReport {
         # Engine 2.1.0: the truthful final state and the Settings refresh (never claimed as seen in Settings).
         if ($w.Contains('updateState') -and $w.updateState) { $l.Add("  Update state: $($w.updateState). $($w.updateStateText)") }
         if ($w.Contains('summary') -and $w.summary) { $sm = $w.summary; $l.Add("  Counts: installed $($sm['installed']), superseded $($sm['superseded']), not applicable $($sm['notApplicable']), excluded by policy $($sm['excluded']) (previews $($sm['previewsExcluded'])), download failed $($sm['downloadFailed']), install failed $($sm['installFailed']), remaining $($sm['remaining'])") }
-        if ($w.Contains('settingsRefresh') -and $w.settingsRefresh) { $sr = $w.settingsRefresh; $l.Add("  Settings refresh: available $($sr['available']), requested $($sr['requested']), completed $($sr['completed']); Settings page display not verified. $($sr['message'])") }
+        if ($w.Contains('settingsRefresh') -and $w.settingsRefresh) { $sr = $w.settingsRefresh; $l.Add("  Settings refresh: $(if ($sr['status']) { "$($sr['status']); " })available $($sr['available']), requested $($sr['requested']), completed $($sr['completed'])$(if ($null -ne $sr['waitedSeconds']) { ", waited $($sr['waitedSeconds']) s" }); Settings page display not verified. $($sr['message'])") }
+        if ($w.Contains('verificationStatus') -and $w.verificationStatus) { $l.Add("  Verification: $($w.verificationStatus['text'])") }
+        if ($w.Contains('timings') -and $w.timings -and $w.timings['total']) {
+            $tt = $w.timings['total']; $min = { param($v) if ($null -eq $v) { '-' } else { '{0:0.0}' -f ([double] $v / 60) } }
+            $l.Add("  Time (min, all runs): searching $(& $min $tt['searching']), downloading $(& $min $tt['downloading']), installing $(& $min $tt['installing']), install lock $(& $min $tt['waitingForLock']), Windows servicing $(& $min $tt['waitingForServicing']), confirmation and verification $(& $min ([double] $tt['confirmationWait'] + [double] $tt['verification'])), Settings refresh $(& $min $tt['settingsRefresh']), restarts $(& $min $tt['restarts']), idle monitoring $(& $min $tt['monitoringIdle']), start delay and network $(& $min ([double] $tt['initialDelay'] + [double] $tt['networkWait'])), wall clock $(& $min $tt['wallClock'])")
+        }
         if ($w.Contains('requiresInteraction')) { foreach ($f in @($w.requiresInteraction)) { $l.Add("  PERSON  $((@($f.kbs) -join ', ')) $($f.title): needs a person to install it") } }
     } else { $l.Add('  Not part of this deployment.') }
     $l.Add('')
@@ -1516,6 +1589,8 @@ function Format-WddReport {
         $sr = $Report.securityResult
         $l.Add("Security (verified with Windows Security): $($sr.state)")
         $l.Add("  $($sr.message)")
+        if ($sr.Contains('defender') -and $sr.defender) { $l.Add("  Microsoft Defender Antivirus (Get-MpComputerStatus): $($sr.defender.state)$(if ($sr.defender.amRunningMode) { ", running mode $($sr.defender.amRunningMode)" })$(if ($null -ne $sr.defender.realTimeProtectionEnabled) { ", real-time protection $(if ($sr.defender.realTimeProtectionEnabled) { 'on' } else { 'off' })" })$(if ($sr.defender.error) { " ($($sr.defender.error))" })") }
+        foreach ($ms in @($sr['manualSteps'])) { if ($ms) { $l.Add("  MANUAL STEP ($($ms.product)): $($ms.step)") } }
         foreach ($p in @($sr.products)) { if ($p) { $l.Add("  - $($p.name): $($p.state)$(if ($p.installStatus) { " (installation $($p.installStatus))" })$(if ($p.registeredAs) { "; Windows Security: $($p.registeredAs) $($p.scanner)" }). $($p.message)") } }
         if ($sr.Contains('restartRequest') -and $sr.restartRequest) { $l.Add("  Restart requested from the deployment monitor: $($sr.restartRequest)") }
         $l.Add('')
@@ -1606,7 +1681,8 @@ function Complete-WddDeployment {
     if (Get-WddStage $Manifest 'security') {
         $secResult = Invoke-WddSecurityVerification $Manifest $Paths $State $Snapshot
         if ($secResult.state -eq 'pending') { $reason = "$reason The final security installation has not reached an outcome, so the deployment is not complete." }
-        elseif ($overall -eq 'Succeeded' -and $secResult.state -ne 'protectionActive') { $overall = 'CompletedWithFollowUp' }
+        # After deployment 6: a supplement next to a verified-active Defender is a success; a documented manual step is a follow-up.
+        elseif ($overall -eq 'Succeeded' -and ($secResult.state -notin 'protectionActive', 'installedSupplementary' -or @($secResult['manualSteps'] | Where-Object { $_ }).Count)) { $overall = 'CompletedWithFollowUp' }
     }
     # Post-deployment 5: device and graphics readiness after the drivers and the last restart (read-only).
     $readiness = $null
@@ -1659,7 +1735,9 @@ function Complete-WddDeployment {
     if ($readiness) { $report.deviceReadiness = $readiness }
     if ($secResult) {
         $report.securityResult = $secResult
-        if ($secResult.state -notin 'protectionActive', 'notSelected') { $report.remainingTasks = @(@($report.remainingTasks) + "Security: $($secResult.state). $($secResult.message)") }
+        if ($secResult.state -notin 'protectionActive', 'installedSupplementary', 'notSelected') { $report.remainingTasks = @(@($report.remainingTasks) + "Security: $($secResult.state). $($secResult.message)") }
+        # After deployment 6: a documented manual step (for example Malwarebytes registered in place of Microsoft Defender).
+        foreach ($ms in @($secResult['manualSteps'])) { if ($ms) { $report.remainingTasks = @(@($report.remainingTasks) + "Security ($($ms.product)): $($ms.reason) $($ms.step)") } }
     }
     $officeDetails = Get-WddOfficeDetails $Manifest $State $Snapshot
     if ($officeDetails) { $report.officeDetails = $officeDetails }

@@ -134,6 +134,23 @@ $tests['tool 1.2.0: recovery results summarise search records and the device vie
     Assert-Equal "$($sum.searches) $($sum.searchReasons -join ',') $($sum.driverPolicy) $($sum.hardwareState)" '2 recovery resolveMissing NoDeviceNeedsADriver' 'summary'
 }
 
+$tests['tool 1.3.0: an engine 2.5.0 result shows its runs, the verification parts and the time (minutes); older results still summarise'] = {
+    $r = @{ status = 'Succeeded'; engineVersion = '2.5.0'; installed = @(@{ title = 'a'; kbs = @('KB1'); run = 1 }, @{ title = 'b'; kbs = @('KB2'); run = 2 }); failed = @(); reboots = 3
+        runs = @(@{ run = 1; status = 'Succeeded' }, @{ run = 2; status = 'Succeeded' })
+        settingsRefresh = @{ status = 'Unconfirmed'; requested = $true; completed = $false }
+        verificationStatus = @{ text = 'WUA verification succeeded; Settings refresh unconfirmed; remaining applicable updates: 0; restart pending: no. Not fully verified: see the parts above.'; fullyVerified = $false }
+        timings = @{ total = @{ searching = 120; installing = 600; waitingForLock = 570; settingsRefresh = 180; restarts = 1800; monitoringIdle = 3210; wallClock = 9000; downloading = 960 } } }
+    $sum = Get-WurResultSummary $r 'original deployment'
+    Assert-Equal "$($sum.installed) $($sum.runs) $($sum.settingsRefresh) $($sum.fullyVerified) $($sum.minutes['settingsRefresh']) $($sum.minutes['waitingForLock'])" '2 2 Unconfirmed False 3 9.5' 'summary'
+    $txt = Show-WurStatus @{ tool = '1.3.0'; computer = 'SIM'; atUtc = 'now'; elevated = $true; restartPending = $false; installerBusy = $false; services = [ordered]@{}; original = $sum; retries = @(); retryTask = 'absent'; devicesWithProblems = @(); advice = @() }
+    Assert-True ($txt -match '2 runs of the Windows Update stage') 'runs shown'
+    Assert-True ($txt -match 'verification: WUA verification succeeded; Settings refresh unconfirmed') 'verification shown'
+    Assert-True ($txt -match 'time \(min\): searching 2, downloading 16, installing 10, install lock 9\.5, Settings refresh 3, restarts 30, monitoring 53\.5, wall clock 150') "time shown: $txt"
+    $old = Get-WurResultSummary @{ status = 'Succeeded'; engineVersion = '2.4.0'; installed = @(@{ title = 'a' }); failed = @() } 'original deployment'
+    Assert-Equal "$($old.runs) $($old.settingsRefresh) $($null -eq $old.minutes)" '1  True' 'older result'
+    Assert-Equal $script:ToolVersion '1.3.0' 'tool version'
+}
+
 $tests['retry refuses without elevation or with Windows Update disabled; nothing is changed'] = {
     Reset-Sim
     $root = New-DataRoot; Write-FieldResult $root

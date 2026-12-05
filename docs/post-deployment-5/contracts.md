@@ -157,6 +157,16 @@ When the engine sees it:
 
 The engine never treats a closed monitor or browser as a signal.
 
+### 2.6 Engine 2.5.0 additions (deployment 6)
+
+| What | Contract |
+| --- | --- |
+| Deployment identity | The engine reads `<dataRoot>\state\deployment.json` read-only: `packageId` and `initializedUtc`, plus `stages.windowsUpdate.message` as the relaunch reason. It never writes it. |
+| `Updates\previous-state.json` | Written by `Install-UpdateEngine.ps1` (a copy of `state.json` before archiving). Consumed once by the next run, which continues the record only for the same deployment identity. |
+| `result.json` | Cumulative over the runs of one deployment. Changed: `installed[]`, `restarts[]`, `passes[]`, `searches[]` (each with `run`), the ledger, `reboots`, `starts` and `startedUtc` (the first run's start). Added: `run`, `runStartedUtc`, `runs[]`, `earlierRunFailures[]`, `counts.runs`, `counts.installedThisRun`, `verificationStatus`, `timings`, `settingsRefresh.status`. |
+| `status.json` | `installed`, `reboots` and `starts` are cumulative; `run` is added. |
+| Orchestrator re-check | Statuses: `Relaunched`, `NothingOffered`, `DefinitionUpdatesOnly` (new; informational, never a follow-up), `Remaining`, `CheckFailed`, `Skipped`. No relaunch for definition updates alone, nor for an `untilFinalization` result with `finalVerification = Completed`. `updateRecheck.definitionUpdates[]` lists the definitions seen. |
+
 ## 3. Application stage (Agent 2 implements, in the signed engine; version bump to 1.11.0)
 
 - **The `concurrent` gate.** Installation may start when **any** of the following holds:

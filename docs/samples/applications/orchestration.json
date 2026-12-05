@@ -3,7 +3,9 @@
   "dataRoot": "C:\\ProgramData\\WindowsDeploymentBuilder",
   "coordination": {
     "policy": "concurrent",
-    "description": "updatesFirst: preparation (network, WinGet check, package availability) may run while Windows Update works; application installation starts only after the Windows Update stage is final. Installing anything and scheduling a restart both require the install lock.",
+    "description": "concurrent: preparation (network, WinGet check, package availability, verified downloads) starts at once; application installation starts when Windows Update has written its ready marker (servicing prerequisites and missing drivers handled) and then shares the install lock with Windows Update, so installers and Windows servicing never overlap. Searches, downloads and hash checks never take the lock.",
+    "readyMarker": "state\\windows-update.ready.json",
+    "finalizeSignal": "state\\finalize-requested.json",
     "installLock": "C:\\ProgramData\\WindowsDeploymentBuilder\\state\\install.lock",
     "restartMarker": "C:\\ProgramData\\WindowsDeploymentBuilder\\state\\restart-pending.json",
     "lockSemantics": "Exclusive file handle; released by Windows when the holder exits. restart-pending.json is valid only in the boot it was written in (and for 30 minutes)."
@@ -52,7 +54,7 @@
         "CompletedWithFailures"
       ],
       "waitsFor": [
-        "windowsUpdate"
+        "windowsUpdate:ready"
       ],
       "includes": [
         "winget packages",

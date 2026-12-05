@@ -37,7 +37,7 @@ export function preSchema12Defaults(p: Profile): void {
   Object.assign(p.start, { pinsMode: 'default', hideRecommendations: false, hideRecentFiles: false, hideRecentlyAddedApps: false });
   p.security.disableInsiderBuilds = true;
   // Schema 14 defaults (recent activity everywhere, All apps List, printers, OOBE network page skipped).
-  Object.assign(p.start, { hideMostUsedApps: false, hideRecommendedSection: false, allAppsView: 'windowsDefault' });
+  Object.assign(p.start, { hideMostUsedApps: false, suppressNewAppLabels: false, hideRecommendedSection: false, allAppsView: 'windowsDefault' });
   Object.assign(p.explorer, { hideRecentInHome: false, hideFrequentFolders: false });
   Object.assign(p.privacy, { disableSearchHistory: false, disableActivityHistory: false });
   Object.assign(p.system, { removePrintToPdf: false, removeOneNotePrinter: false });

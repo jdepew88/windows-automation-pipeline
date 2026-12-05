@@ -85,7 +85,7 @@ export interface FieldGroup {
  */
 export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
   start: [
-    { title: 'Pins, folders and recent activity', paths: ['start.pinsMode', 'start.pinsJson', 'start.allAppsView', 'start.foldersMode', 'start.folders', 'start.hideRecommendations', 'start.hideRecentFiles', 'start.hideRecentlyAddedApps', 'start.hideMostUsedApps', 'start.hideRecommendedSection'] },
+    { title: 'Pins, folders and recent activity', paths: ['start.pinsMode', 'start.pinsJson', 'start.allAppsView', 'start.foldersMode', 'start.folders', 'start.hideRecommendations', 'start.hideRecentFiles', 'start.hideRecentlyAddedApps', 'start.suppressNewAppLabels', 'start.hideMostUsedApps', 'start.hideRecommendedSection'] },
     {
       title: 'Start Menu Organizer',
       description: 'Remove unnecessary Start menu shortcuts, flatten redundant folders, and optionally organize applications into logical categories. Installed applications and their files are not removed.',
@@ -100,6 +100,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
   setup: [
     { title: 'Windows system drive', description: 'The label of the drive Windows is installed on. Nothing is formatted or repartitioned.', paths: ['system.systemDriveLabel'] },
     { title: 'Edition & product key', paths: ['setup.editionMode', 'setup.editionId', 'setup.customProductKey', 'setup.bypassTpmCheck', 'setup.bypassCpuCheck', 'setup.bypassSecureBootCheck'] },
+    { title: 'Drive encryption', description: 'Independent of the hardware-check bypasses above. Nothing is encrypted during deployment.', paths: ['setup.bitLockerWithoutTpm'] },
     {
       title: 'Language, region & time',
       paths: ['setup.languageMode', 'setup.imageLanguage', 'setup.userLocale', 'setup.keyboard', 'setup.geoLocation', 'setup.timeZoneMode', 'setup.timeZone'],

@@ -80,7 +80,7 @@ describe.skipIf(!onWindows)('PowerShell (Windows only)', () => {
     expect(out).toMatch(/\b\d+ passed, 0 failed/);
   }, 180_000);
 
-  it('Windows Update engine 2.4.0 scenarios pass: resolveMissing drivers, untilFinalization, restart requests (simulated)', async () => {
+  it('Windows Update engine 2.5.0 scenarios pass: resolveMissing drivers, untilFinalization, restart requests, cumulative record, bounded Settings refresh, timings (simulated)', async () => {
     let out: string;
     try {
       out = await psAsync(['-File', script('../powershell/WindowsUpdateLifecycle.Tests.ps1')]);
