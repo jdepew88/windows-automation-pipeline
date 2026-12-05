@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "engineVersion": "1.11.0",
+  "engineVersion": "1.12.0",
   "dataRoot": "C:\\ProgramData\\WindowsDeploymentBuilder",
   "taskPath": "\\WindowsDeploymentBuilder\\",
   "taskName": "Applications",
@@ -18,7 +18,6 @@
   },
   "restartPolicy": "whenRequired",
   "restartOwner": "orchestrator",
-  "restartRequestsDir": "C:\\ProgramData\\WindowsDeploymentBuilder\\state\\restart-requests",
   "registerAppInstaller": true,
   "onlineRepair": false,
   "minimumWinGetVersion": "1.6.0",
@@ -26,7 +25,7 @@
   "maxAttemptsPerPackage": 3,
   "packageTimeoutMinutes": 30,
   "networkWaitMinutes": 15,
-  "maxRuntimeHours": 4,
+  "maxRuntimeHours": 8,
   "waitForUpdatesHours": 8,
   "lockWaitMinutes": 60,
   "rebootWarningSeconds": 60,
@@ -162,25 +161,6 @@
       "verify": {},
       "tier": 1,
       "iconId": "notepadpp"
-    },
-    {
-      "key": "winget:bitwarden.bitwarden",
-      "packageIdentifier": "Bitwarden.Bitwarden",
-      "source": "winget",
-      "displayName": "Bitwarden",
-      "publisher": "Bitwarden Inc.",
-      "version": "",
-      "scope": "",
-      "interaction": "silent",
-      "after": [],
-      "method": "winget",
-      "verify": {
-        "appx": [
-          "8bitSolutionsLLC.bitwardendesktop"
-        ]
-      },
-      "tier": 1,
-      "iconId": "bitwarden"
     },
     {
       "key": "msstore:9nksqgp7f2nh",

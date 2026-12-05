@@ -243,7 +243,7 @@ Test-Scenario 'engine 1.9.0: the application engine starts only as the signed re
     Assert-Equal (Initialize-Embedded) 'Initialized' 'first sign-in'
     $st = Read-WddJson $script:Paths.State
     Assert-Equal $st.stages.applications.engineVerification.status 'Verified' 'verified before the first launch'
-    Assert-True ($st.stages.applications.engineVerification.message -match 'release app-engine-1\.11\.0') $st.stages.applications.engineVerification.message
+    Assert-True ($st.stages.applications.engineVerification.message -match 'release app-engine-1\.12\.0') $st.stages.applications.engineVerification.message
     $launched = @($script:Installers).Count
     # The installer that starts must be a file of the signed release (the launcher path is package data).
     $evil = Join-Path $script:Paths.Package 'scripts\applications\Evil.ps1'
@@ -1215,7 +1215,7 @@ Test-Scenario 'Phase 5 package: recovery tool shipped, embedded, staged; manifes
     Assert-Equal "$($script:Manifest.recovery.stateSchemas.deploymentState) $($script:Manifest.recovery.stateSchemas.applicationState) $($script:Manifest.recovery.stateSchemas.applicationResult)" '2 2 2' 'state schema versions'
     Assert-Equal $script:Manifest.recovery.outcomeCodes.PausedAwaitingNetwork 30 'outcome codes'
     $cfg = Read-WddJson (Join-Path $pkgRoot 'scripts\applications\applications-config.json')
-    Assert-Equal "$($cfg.engineVersion) $($cfg.maxAttemptsPerPackage) $($cfg.retry.automatic) $($cfg.retry.baseDelaySeconds)" '1.11.0 3 True 60' 'retry configuration'
+    Assert-Equal "$($cfg.engineVersion) $($cfg.maxAttemptsPerPackage) $($cfg.retry.automatic) $($cfg.retry.baseDelaySeconds)" '1.12.0 3 True 60' 'retry configuration'
     Initialize-Embedded | Out-Null
     Assert-True (Test-Path -LiteralPath (Join-Path $script:Paths.Package 'scripts\recovery\DeploymentRecovery.ps1')) 'staged on the computer'
     Assert-True $script:Shortcuts.ContainsKey('Deployment recovery') 'recovery shortcut'

@@ -4809,6 +4809,16 @@ if ($MyInvocation.InvocationName -ne '.') {
         successful installer is checked again a few times (registration can lag behind the
         installer's exit), then once more at the end of the queue before it is called unverified.
         The exit code alone is still never proof.
+
+    Engine 1.12.0 (after physical deployment 6):
+      - While the stage waits for Windows Update, finished downloads are collected and the next ones
+        started every few seconds (before: once a minute, so a finished download kept its slot for
+        up to a minute and short downloads were recorded as about 60 s).
+      - prefetchOnly (main run only): installers of the security stage are downloaded and verified
+        ahead, after every download of the main queue has started, and are never installed by the
+        main run. The security run (data folder &lt;dataRoot&gt;\\Security) takes such a verified download
+        from the main cache instead of downloading it after its release; its SHA-256 is checked
+        again against WinGet's manifest, and winget install checks it once more.
     Modes:
       Run    (default) Full engine.
       Plan   Read-only dry run: WinGet check, installed/available state and the exact command for
@@ -4837,7 +4847,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.11.0'
+$script:EngineVersion = '1.12.0'
 # Engine 1.11.0: the package being worked on (status.json currentPackage) and the time of the last status change of any package.
 $script:WdaCurrentPackage = $null
 $script:WdaLastProgressUtc = ''
@@ -5054,10 +5064,12 @@ function Get-WdaConfig {
         additionalSoftware    = @()
         manual                = @()
         deselected            = @()
+        # Engine 1.12.0: installers downloaded ahead for the security stage (never installed by this run).
+        prefetchOnly          = @()
         coordination          = @{ policy = 'updatesFirst'; windowsUpdate = @{ enabled = $false } }
     }
     foreach ($k in @($defaults.Keys)) { if (-not $raw.ContainsKey($k) -or $null -eq $raw[$k]) { $raw[$k] = $defaults[$k] } }
-    foreach ($k in 'packages', 'unresolved', 'additionalSoftware', 'manual', 'deselected') { $raw[$k] = @($raw[$k] | Where-Object { $_ }) }
+    foreach ($k in 'packages', 'unresolved', 'additionalSoftware', 'manual', 'deselected', 'prefetchOnly') { $raw[$k] = @($raw[$k] | Where-Object { $_ }) }
     # Engine 1.9.0: where the engine keeps its state and which task runs it are data too, so they are
     # validated: a local folder only (never a network share or a path with ..), plain task names.
     Assert-WdaConfigLocation $raw
@@ -6902,7 +6914,8 @@ function Initialize-WdaDownloadCache {
     param([hashtable] $Paths, [hashtable] $State)
     if (-not (Test-Path -LiteralPath $Paths.Cache)) { New-Item -ItemType Directory -Path $Paths.Cache -Force | Out-Null }
     $keep = @{}
-    foreach ($e in @($State.packages.Values)) {
+    # Engine 1.12.0: the security stage's installers downloaded ahead (status Pending: never installed here) are kept the same way.
+    foreach ($e in @($State.packages.Values) + @(Get-WdaPrefetchEntries $State)) {
         if ($e -isnot [hashtable] -or $e['download'] -isnot [System.Collections.IDictionary]) { continue }
         $dl = Get-WdaDownload $e
         if ($dl.status -eq 'Downloading') { $dl.status = ''; $dl.message = 'The previous download was interrupted; it starts again.' }
@@ -7076,9 +7089,107 @@ function Test-WdaInstalledFast {
 
 # --- The pipeline ---------------------------------------------------------------------------------
 
+&lt;#
+    Engine 1.12.0: the security stage's installers downloaded ahead by the main run (configuration
+    "prefetchOnly"; the security run's own configuration has none). One entry per package in
+    $State.prefetch, keyed 'prefetch:&lt;source&gt;:&lt;id&gt;', with status Pending (never installed here) and
+    the usual download record. Only WinGet-source packages with a valid identifier, version and scope.
+    Without -Config: the entries already in the state (cache reconciliation). Callers collect with @().
+#&gt;
+function Get-WdaPrefetchEntries {
+    param([hashtable] $State, [hashtable] $Config = $null)
+    if ($State['prefetch'] -isnot [System.Collections.IDictionary]) { $State['prefetch'] = @{} }
+    # Unrolled output: callers collect it with @().
+    if (-not $Config) { return @($State.prefetch.Values | Where-Object { $_ -is [hashtable] }) }
+    $list = @()
+    foreach ($p in @($Config['prefetchOnly'])) {
+        if ($p -isnot [System.Collections.IDictionary]) { continue }
+        $spec = @{ packageIdentifier = [string] $p['packageIdentifier']; source = [string] $p['source']; version = [string] $p['version']; scope = [string] $p['scope']; method = 'winget' }
+        if ($spec.source -ne 'winget' -or (Test-WdaPackageSpec $spec)) { continue }
+        $pk = Get-WdaKey $spec.source $spec.packageIdentifier
+        $k = "prefetch:$pk"
+        $e = $State.prefetch[$k]
+        if ($e -isnot [hashtable]) { $e = @{ key = $k; status = 'Pending'; events = @() }; $State.prefetch[$k] = $e }
+        $e['packageKey'] = $pk; $e['packageIdentifier'] = $spec.packageIdentifier; $e['source'] = 'winget'; $e['version'] = $spec.version; $e['scope'] = $spec.scope
+        $e['interaction'] = 'silent'; $e['method'] = 'winget'
+        $e['name'] = $(if ($p['displayName']) { Protect-WdaText ([string] $p['displayName']) 100 } else { $spec.packageIdentifier })
+        $list += , $e
+    }
+    return $list
+}
+
+&lt;# Engine 1.12.0: a download job's entry: a package of the queue, or a prefetch entry. #&gt;
+function Get-WdaDownloadEntry {
+    param([hashtable] $State, [string] $Key)
+    $e = $State.packages[$Key]
+    if (-not $e -and $Key.StartsWith('prefetch:') -and $State['prefetch'] -is [System.Collections.IDictionary]) { $e = $State.prefetch[$Key] }
+    return $e
+}
+
+&lt;#
+    Engine 1.12.0: for the security run (data folder &lt;dataRoot&gt;\\Security, task SecuritySoftware) the
+    main run's cache folder where it downloaded this package ahead; '' for any other run.
+#&gt;
+function Get-WdaPrefetchSource {
+    param([hashtable] $Config, [string] $Key)
+    $root = [string] $Config.dataRoot
+    if ((Split-Path -Leaf $root) -ne 'Security' -or [string] $Config.taskName -ne 'SecuritySoftware') { return '' }
+    Join-Path (Join-Path (Join-Path (Split-Path -Parent $root) 'Applications') 'cache') (Get-WdaCacheName "prefetch:$Key")
+}
+
+&lt;#
+    Engine 1.12.0 (security run): takes the verified download the main run made ahead for this package
+    (moved, never copied, so it exists once) and completes it like a download of its own: the SHA-256
+    is checked again against WinGet's manifest, and winget install checks it once more. Only a folder
+    with exactly one installer and its manifest, for this identifier (and the configured version, if
+    any), not a link. Returns $true when the package's download was settled this way.
+#&gt;
+function Invoke-WdaPrefetchAdoption {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $P, [hashtable] $Entry, [string] $Partial, [string] $Final, [hashtable] $Settings)
+    $src = Get-WdaPrefetchSource $Config ([string] $P.key)
+    if (-not $src -or -not (Test-Path -LiteralPath $src -PathType Container)) { return $false }
+    try { if ((Get-Item -LiteralPath $src -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false } } catch { return $false }
+    $f = Find-WdaDownloadedFiles $src
+    if (-not $f) { return $false }
+    $man = Read-WdaInstallerManifest $f.Manifest
+    if (-not $man.Valid -or $man.PackageIdentifier -ne [string] $P.packageIdentifier -or ($P.version -and $man.PackageVersion -ne [string] $P.version)) { return $false }
+    $dl = Get-WdaDownload $Entry
+    try { Move-Item -LiteralPath $src -Destination $Partial -Force } catch { Write-WdaLog "  the installer downloaded ahead for $($Entry.name) could not be taken over ($($_.Exception.Message)); it is downloaded now." 'WARN'; return $false }
+    $dl.status = 'Downloading'; $dl.startedUtc = (Get-WdaNow).ToString('o'); $dl.attempts = [int] $dl.attempts + 1; $dl.message = ''; $dl.prefetched = $true
+    Add-WdaEvent $Entry 'Download not needed: the installer was downloaded ahead during the main deployment; its SHA-256 is checked again'
+    Write-WdaLog "  $($Entry.name): using the installer downloaded ahead during the main deployment."
+    Complete-WdaDownloadJob $Paths $Entry @{ Partial = $Partial; Final = $Final } @{ ExitCode = 0; Output = '' } $Settings
+    return $true
+}
+
+&lt;# Engine 1.12.0 (main run): running downloads of the security stage's installers finish (bounded) before the stage stops its downloads. #&gt;
+function Complete-WdaPrefetchDownloads {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State)
+    $keys = @($script:WdaDownloads.Keys | Where-Object { ([string] $_).StartsWith('prefetch:') })
+    if (-not $keys.Count) { return }
+    $s = Get-WdaDownloadSettings $Config
+    Write-WdaLog "Letting $($keys.Count) download(s) for the security software finish (at most $($s.downloadTimeoutMinutes) min); nothing is installed."
+    $until = (Get-WdaNow).AddMinutes($s.downloadTimeoutMinutes)
+    while ((Get-WdaNow) -lt $until) {
+        $left = 0
+        foreach ($k in $keys) {
+            if (-not $script:WdaDownloads.ContainsKey($k)) { continue }
+            $job = $script:WdaDownloads[$k]
+            $res = Get-WdaDownloadProcessResult $job.Handle
+            if ($null -eq $res) { $left++; continue }
+            $script:WdaDownloads.Remove($k)
+            $e = Get-WdaDownloadEntry $State $k
+            if ($e) { Complete-WdaDownloadJob $Paths $e $job $res $s } else { Remove-WdaCacheFolder $Paths $job.Partial }
+        }
+        if (-not $left) { break }
+        Update-WdaHeartbeat
+        Wait-Wda 5
+    }
+}
+
 function Get-WdaCachedBytes {
     param([hashtable] $State)
-    [double] (@($State.packages.Values | Where-Object { $_ -is [hashtable] -and $_['download'] -is [System.Collections.IDictionary] -and $_.download['status'] -eq 'Verified' } | ForEach-Object { [double] $_.download['bytes'] }) | Measure-Object -Sum).Sum
+    [double] (@(@($State.packages.Values) + @(Get-WdaPrefetchEntries $State) | Where-Object { $_ -is [hashtable] -and $_['download'] -is [System.Collections.IDictionary] -and $_.download['status'] -eq 'Verified' } | ForEach-Object { [double] $_.download['bytes'] }) | Measure-Object -Sum).Sum
 }
 
 &lt;# A finished (or overdue) download: verified and moved into place, or failed (the package then installs online). #&gt;
@@ -7158,7 +7269,7 @@ function Update-WdaDownloads {
             $res = @{ ExitCode = $null; Output = ''; TimedOut = $true }
         }
         $script:WdaDownloads.Remove($k)
-        $e = $State.packages[$k]
+        $e = Get-WdaDownloadEntry $State $k
         if ($e) { Complete-WdaDownloadJob $Paths $e $job $res $s; $changed++ } else { Remove-WdaCacheFolder $Paths $job.Partial }
     }
     $active = $script:WdaDownloads.Count
@@ -7167,26 +7278,33 @@ function Update-WdaDownloads {
     $blocked = ''
     # Engine 1.11.0: the installers that install next are downloaded first.
     $order = Get-WdaDownloadOrder $State $Queue
-    foreach ($p in @($order)) {
-        if ($active -ge $s.concurrentDownloads) { break }
-        $e = $State.packages[$p.key]
+    # Engine 1.12.0: then the security stage's installers (prefetchOnly, main run), once every download of the queue has started.
+    $ahead = @(Get-WdaPrefetchEntries $State $Config)
+    $queueWaits = $false
+    foreach ($p in @($order) + @($ahead)) {
+        $isAhead = ([string] $p.key).StartsWith('prefetch:')
+        if ($isAhead -and $queueWaits) { break }
+        $e = $(if ($isAhead) { $p } else { $State.packages[$p.key] })
         if (-not $e -or $e.status -ne 'Pending') { continue }
         $dl = Get-WdaDownload $e
         if ($dl.status) { continue }
+        if ($active -ge $s.concurrentDownloads) { $queueWaits = $true; break }
         # Already installed according to WinGet's own record: the pre-installation check confirms it; nothing to download.
         if ($script:WdaInstalledIndex -is [hashtable] -and $script:WdaInstalledIndex.ContainsKey($p.key) -and -not $e['interrupted'] -and [int] $e['attempts'] -eq 0) {
             $dl.status = 'NotApplicable'; $dl.plan = 'online'; $dl.planReason = 'already installed'; $changed++; continue
         }
         $why = Test-WdaDownloadEligible $p $Config $State $Paths
         if ($why) { $dl.status = 'NotApplicable'; $dl.plan = 'online'; $dl.planReason = $why; $changed++; continue }
-        if ((Get-WdaCachedBytes $State) -ge $limit) { $blocked = "the download cache is full ($($s.maxCacheGB) GB); the next downloads start as installed packages leave it"; break }
+        if ((Get-WdaCachedBytes $State) -ge $limit) { $blocked = "the download cache is full ($($s.maxCacheGB) GB); the next downloads start as installed packages leave it"; $queueWaits = $true; break }
         $free = Get-WdaFreeBytes $Paths.Cache
-        if ($null -ne $free -and $free -lt $reserve) { $blocked = "less than $($s.reserveFreeGB) GB free on the cache drive; downloads wait for installed packages to leave the cache"; break }
+        if ($null -ne $free -and $free -lt $reserve) { $blocked = "less than $($s.reserveFreeGB) GB free on the cache drive; downloads wait for installed packages to leave the cache"; $queueWaits = $true; break }
         if (-not (Test-Path -LiteralPath $Paths.Cache)) { New-Item -ItemType Directory -Path $Paths.Cache -Force | Out-Null }
         $name = Get-WdaCacheName $p.key
         $final = Join-Path $Paths.Cache $name
         $partial = Join-Path $Paths.Cache "$name.partial"
         Remove-WdaCacheFolder $Paths $partial
+        # Engine 1.12.0 (security run): the installer the main run downloaded ahead, when there is one.
+        if (-not $isAhead -and (Invoke-WdaPrefetchAdoption $Config $Paths $p $e $partial $final $s)) { $changed++; continue }
         $log = Join-Path $Paths.PackageLogs (($p.key -replace '[^A-Za-z0-9._+-]', '_') + '.log')
         try {
             $h = Start-WdaDownloadProcess (Get-WdaDownloadArguments $p $partial) $log
@@ -7197,6 +7315,7 @@ function Update-WdaDownloads {
         $script:WdaDownloads[$p.key] = @{ Handle = $h; Started = (Get-WdaNow); Partial = $partial; Final = $final }
         $dl.status = 'Downloading'; $dl.startedUtc = (Get-WdaNow).ToString('o'); $dl.attempts = [int] $dl.attempts + 1; $dl.message = ''
         Add-WdaEvent $e "Download started (winget download $($p.source):$($p.packageIdentifier))"
+        if ($isAhead) { Write-WdaLog "  downloading $($e.name) ahead for the security stage (installed only by that stage, after the main deployment)" }
         $active++; $changed++
     }
     if ([string] $State['downloadBlocked'] -ne $blocked) {
@@ -7255,7 +7374,8 @@ function Complete-WdaActiveDownloads {
             $res = Get-WdaDownloadProcessResult $job.Handle
             if ($null -eq $res) { continue }
             $script:WdaDownloads.Remove($k)
-            if ($State.packages[$k]) { Complete-WdaDownloadJob $Paths $State.packages[$k] $job $res $s }
+            $e = Get-WdaDownloadEntry $State $k
+            if ($e) { Complete-WdaDownloadJob $Paths $e $job $res $s }
         }
         if ($script:WdaDownloads.Count) { Wait-Wda 5 }
     }
@@ -7268,7 +7388,8 @@ function Stop-WdaDownloads {
         $job = $script:WdaDownloads[$k]
         Stop-WdaDownloadProcess $job.Handle
         Remove-WdaCacheFolder $Paths $job.Partial
-        if ($State -and $State.packages[$k]) { $dl = Get-WdaDownload $State.packages[$k]; if ($dl.status -eq 'Downloading') { $dl.status = ''; $dl.message = 'Stopped with the engine; it starts again at the next run.' } }
+        $e = $(if ($State) { Get-WdaDownloadEntry $State $k } else { $null })
+        if ($e) { $dl = Get-WdaDownload $e; if ($dl.status -eq 'Downloading') { $dl.status = ''; $dl.message = 'Stopped with the engine; it starts again at the next run.' } }
         $script:WdaDownloads.Remove($k)
     }
 }
@@ -8045,6 +8166,8 @@ function Complete-Wda {
     param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Status, [string] $Reason, [object[]] $Queue = @(), [switch] $Quiet, [switch] $KeepTask)
     $now = (Get-WdaNow).ToString('o')
     # Engine 1.8.0: nothing downloads after the stage has finished, and no runtime phase stays open.
+    # Engine 1.12.0: a running download for the security stage finishes first (bounded; nothing is installed).
+    try { Complete-WdaPrefetchDownloads $Config $Paths $State } catch { Write-WdaLog "Downloads for the security software: $($_.Exception.Message)" 'WARN' }
     Stop-WdaDownloads $Paths $State
     if ($State['runtime'] -is [System.Collections.IDictionary]) { Close-WdaRuntimeSegment $State }
     # Engine 1.6.0: per-operation verification fields (packages and Additional Software).
@@ -9539,7 +9662,8 @@ function Invoke-WdaRun {
         Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State
         # Engine 1.8.0: installers are downloaded and verified while Windows Update works (nothing is installed).
         if ($prefetch -and (Update-WdaDownloads $Config $Paths $State $queue) -gt 0) { Save-WdaState $State $Paths; Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State }
-        Wait-Wda 60
+        # Engine 1.12.0: the download pump runs every few seconds during the wait (a finished download frees its slot at once).
+        if ($prefetch -and $script:WdaPumpContext) { Wait-WdaPumping 60 } else { Wait-Wda 60 }
         $State.gate.waitedSeconds = [int] $State.gate['waitedSeconds'] + 60
     }
 
@@ -10227,7 +10351,7 @@ exit 1
 		<File path="C:\\Windows\\Setup\\Scripts\\Applications\\applications-config.json">
 {
   "schemaVersion": 1,
-  "engineVersion": "1.11.0",
+  "engineVersion": "1.12.0",
   "dataRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder",
   "taskPath": "\\\\WindowsDeploymentBuilder\\\\",
   "taskName": "Applications",
@@ -10390,25 +10514,6 @@ exit 1
       "iconId": "notepadpp"
     },
     {
-      "key": "winget:bitwarden.bitwarden",
-      "packageIdentifier": "Bitwarden.Bitwarden",
-      "source": "winget",
-      "displayName": "Bitwarden",
-      "publisher": "Bitwarden Inc.",
-      "version": "",
-      "scope": "",
-      "interaction": "silent",
-      "after": [],
-      "method": "winget",
-      "verify": {
-        "appx": [
-          "8bitSolutionsLLC.bitwardendesktop"
-        ]
-      },
-      "tier": 1,
-      "iconId": "bitwarden"
-    },
-    {
       "key": "winget:videolan.vlc",
       "packageIdentifier": "VideoLAN.VLC",
       "source": "winget",
@@ -10472,9 +10577,6 @@ exit 1
         },
         {
           "PackageIdentifier": "Notepad++.Notepad++"
-        },
-        {
-          "PackageIdentifier": "Bitwarden.Bitwarden"
         },
         {
           "PackageIdentifier": "VideoLAN.VLC"
@@ -14966,12 +15068,52 @@ function Get-WddAppVerification {
 # Post-deployment 5: the security stage's result (contract section 5)
 # ------------------------------------------------------------------------------------------------
 
-$script:WddSecurityStates = @('protectionActive', 'installedPendingSetup', 'installedNotRegistered', 'failed', 'notSelected', 'pending', 'unverifiable')
+$script:WddSecurityStates = @('protectionActive', 'installedSupplementary', 'installedPendingSetup', 'installedNotRegistered', 'failed', 'notSelected', 'pending', 'unverifiable')
 # Worst first: the overall state of several products.
-$script:WddSecurityRank = @{ failed = 0; unverifiable = 1; installedNotRegistered = 2; installedPendingSetup = 3; pending = 4; protectionActive = 5; notSelected = 6 }
+$script:WddSecurityRank = @{ failed = 0; unverifiable = 1; installedNotRegistered = 2; installedPendingSetup = 3; pending = 4; protectionActive = 5; installedSupplementary = 5; notSelected = 6 }
 # Products whose vendor documents an account sign-in or a licence activation before protection starts
 # (see docs/post-deployment-5/security-products.md); not registered yet means setup pending, not a fault.
 $script:WddAccountSetupBrands = @('bitdefender', 'eset')
+# After deployment 6: supplementary scanners, meant to run next to Microsoft Defender Antivirus. Not
+# registered in Windows Security while Defender is verified active is their intended state
+# (installedSupplementary), never a fault. Registered (a Premium licence or trial with real-time
+# protection) makes Windows switch Defender off; the documented manual step is reported then.
+$script:WddSupplementaryBrands = @('malwarebytes')
+# The vendor-documented setting (Malwarebytes for Windows &gt; Settings &gt; Security); Malwarebytes documents
+# no installer option or managed setting for consumers, so WDB never changes it. docs/deployment-6/apps-security-findings.md
+$script:WddMalwarebytesStep = 'To keep Microsoft Defender Antivirus active with Malwarebytes as a supplement: open Malwarebytes &gt; Settings &gt; Security and turn off "Always register Malwarebytes in the Windows Security Center", then restart and check Windows Security (Virus &amp; threat protection). Ending the Premium trial (Free edition) has the same effect.'
+
+&lt;#
+    After deployment 6 (adapter, replaced by the tests): Microsoft Defender Antivirus's own status
+    (Get-MpComputerStatus, read-only): service, antivirus, real-time protection and running mode.
+#&gt;
+function Get-WddDefenderStatus {
+    $m = Get-MpComputerStatus -ErrorAction Stop
+    [ordered]@{ amServiceEnabled = [bool] $m.AMServiceEnabled; antivirusEnabled = [bool] $m.AntivirusEnabled; realTimeProtectionEnabled = [bool] $m.RealTimeProtectionEnabled; amRunningMode = [string] $m.AMRunningMode }
+}
+
+&lt;#
+    After deployment 6: Microsoft Defender Antivirus verified by its own status, not only by its
+    Windows Security registration. state: active (running mode Normal, antivirus and real-time
+    protection on), realTimeOff (Normal, real-time protection off), passive (Passive Mode / EDR block:
+    another antivirus is the active one), periodicScanning (SxS Passive: limited periodic scanning),
+    off (service or antivirus disabled, or not running) or unknown (the status could not be read).
+#&gt;
+function Get-WddDefenderResult {
+    $r = [ordered]@{ read = $false; error = ''; state = 'unknown'; amRunningMode = ''; amServiceEnabled = $null; antivirusEnabled = $null; realTimeProtectionEnabled = $null; message = '' }
+    try { $d = Get-WddDefenderStatus; $r.read = $true } catch { $r.error = [string] $_.Exception.Message; $r.message = "Microsoft Defender Antivirus: status not readable ($($r.error))."; return $r }
+    $r.amRunningMode = [string] $d['amRunningMode']; $r.amServiceEnabled = [bool] $d['amServiceEnabled']; $r.antivirusEnabled = [bool] $d['antivirusEnabled']; $r.realTimeProtectionEnabled = [bool] $d['realTimeProtectionEnabled']
+    $mode = $r.amRunningMode
+    $r.state = $(if ($mode -match '^\\s*Normal') { if ($r.amServiceEnabled -and $r.antivirusEnabled -and $r.realTimeProtectionEnabled) { 'active' } elseif ($r.amServiceEnabled -and $r.antivirusEnabled) { 'realTimeOff' } else { 'off' } }
+                 elseif ($mode -match 'SxS') { 'periodicScanning' }
+                 elseif ($mode -match 'Passive|EDR') { 'passive' }
+                 elseif (-not $r.amServiceEnabled -or -not $r.antivirusEnabled -or $mode -match 'Not running') { 'off' }
+                 else { 'unknown' })
+    $words = @{ active = 'active (running mode Normal, real-time protection on)'; realTimeOff = 'running, but real-time protection is off'; passive = "passive (running mode $mode): another antivirus is the active one, Defender does not protect in real time"
+                periodicScanning = 'limited periodic scanning only (another antivirus is registered)'; off = 'off (another antivirus is registered in Windows Security, or Defender is disabled)'; unknown = "state unknown (running mode '$mode')" }
+    $r.message = "Microsoft Defender Antivirus: $($words[$r.state])."
+    return $r
+}
 
 &lt;# The brand word of a product name ('Avira Security' -&gt; 'avira'), used to find it among the Windows Security registrations. #&gt;
 function Get-WddSecurityBrand { param([string] $Name) (([string] $Name).Trim() -split '\\s+')[0].ToLowerInvariant() -replace '[^a-z0-9]', '' }
@@ -14990,9 +15132,12 @@ function Get-WddSecurityResult {
     $sec = @(@($Snapshot.stages) | Where-Object { $_.id -eq 'security' }) | Select-Object -First 1
     $res = [ordered]@{ format = 'windows-deployment-builder/security-result'; formatVersion = 1; generatedUtc = (Get-WddNow).ToString('o'); packageId = [string] $Manifest.packageId
                        state = ''; message = ''; stage = $null; products = @(); securityCenter = [ordered]@{ read = $false; error = ''; antivirus = @() }; activeProtection = @()
-                       restartRequested = $false
+                       restartRequested = $false; defender = $null; manualSteps = @()
                        notes = @('Windows Security Center (SecurityCenter2) productState is decoded with the widely used, undocumented layout; Windows Security itself is the authority.',
-                                 'Microsoft Defender was not turned off and no exclusion was added by Windows Deployment Builder; Windows Security switches providers when a product registers.') }
+                                 'Microsoft Defender was not turned off and no exclusion was added by Windows Deployment Builder; Windows Security switches providers when a product registers.',
+                                 'Microsoft Defender Antivirus is verified with its own status (Get-MpComputerStatus: AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AMRunningMode), reported separately from the third-party product.') }
+    # After deployment 6: Defender's own status, separately from any third-party product.
+    $res.defender = Get-WddDefenderResult
     $av = $null
     try { $av = Get-WddAntivirusProducts; $av = @($av | Where-Object { $_ -is [System.Collections.IDictionary] }); $res.securityCenter.read = $true } catch { $res.securityCenter.error = [string] $_.Exception.Message }
     if ($null -ne $av) {
@@ -15003,6 +15148,7 @@ function Get-WddSecurityResult {
         $res.activeProtection = @($res.securityCenter.antivirus | Where-Object { $_.enabled } | ForEach-Object { $_.name })
     }
     $active = $(if (@($res.activeProtection).Count) { "Windows Security reports protection on: $(@($res.activeProtection) -join ', ')." } elseif ($res.securityCenter.read) { 'Windows Security reports no antivirus with protection on.' } else { "Windows Security could not be read ($($res.securityCenter.error))." })
+    $active = "$active $($res.defender.message)"
     $manualAv = @(@($Manifest['securityManual']) | Where-Object { $_ } | ForEach-Object { [string] $_ })
     if (-not $stage -and $manualAv.Count) {
         $res.state = 'manualFollowUp'
@@ -15032,9 +15178,24 @@ function Get-WddSecurityResult {
         $st = $(if ($p) { [string] $p['status'] } else { '' })
         $reg = @(@($res.securityCenter.antivirus) | Where-Object { $brand -and ([string] $_.name).ToLowerInvariant() -match [regex]::Escape($brand) })
         $e = [ordered]@{ name = $n; packageIdentifier = $(if ($p) { [string] $p['packageIdentifier'] } else { '' }); installStatus = $st; state = ''; registeredAs = (@($reg | ForEach-Object { $_.name }) -join ', '); scanner = (@($reg | ForEach-Object { $_.scanner }) -join ', '); message = '' }
+        $supplementary = $brand -in $script:WddSupplementaryBrands
+        if ($supplementary) { $e.role = 'supplementary'; $e.edition = '' }
         if (-not $p) { $e.state = 'failed'; $e.message = 'Not in the security stage''s result: it was not attempted.' }
         elseif ($st -in 'Succeeded', 'AlreadyInstalled') {
             if (-not $res.securityCenter.read) { $e.state = 'unverifiable'; $e.message = 'Installed (the engine reported it), but Windows Security could not be read to confirm its protection.' }
+            elseif ($supplementary -and @($reg | Where-Object { $_.enabled }).Count) {
+                # Registered with real-time protection on: a Premium licence or the Premium trial (WDB never enters a licence; trial and paid cannot be told apart here).
+                $e.state = 'protectionActive'; $e.edition = 'premiumOrTrial'
+                $e.message = "Installed; Windows Security reports its real-time protection on ($($e.registeredAs)): the Premium trial or a Premium licence. $($res.defender.message)"
+                if ($res.defender.state -ne 'active') {
+                    $e.message += " Malwarebytes was meant as a supplement, but while it is registered in Windows Security, Windows keeps Microsoft Defender Antivirus switched off. $script:WddMalwarebytesStep"
+                    $res.manualSteps += , [ordered]@{ product = $n; reason = 'Registered in Windows Security, so Microsoft Defender Antivirus is not active.'; step = $script:WddMalwarebytesStep }
+                }
+            }
+            elseif ($supplementary -and -not $reg.Count -and $res.defender.state -eq 'active') {
+                $e.state = 'installedSupplementary'; $e.edition = 'freeOrNotRegistered'
+                $e.message = "Installed as a supplementary scanner next to Microsoft Defender Antivirus, which stays the active antivirus (verified: running mode Normal, real-time protection on). Malwarebytes is not registered in Windows Security (the Free edition, or its registration setting is off). If a Premium trial turns on its real-time protection later, Malwarebytes can register after its next start or a restart, and Windows then switches Defender off. $script:WddMalwarebytesStep"
+            }
             elseif (@($reg | Where-Object { $_.enabled }).Count) { $e.state = 'protectionActive'; $e.message = "Installed; Windows Security reports its protection on ($($e.registeredAs))." }
             elseif ($reg.Count) { $e.state = 'installedPendingSetup'; $e.message = "Installed and registered with Windows Security ($($e.registeredAs)), but its protection is $($e.scanner): finish its setup (first start, account sign-in or activation) and check Windows Security." }
             elseif ($brand -in $script:WddAccountSetupBrands) { $e.state = 'installedPendingSetup'; $e.message = 'Installed, not registered with Windows Security yet: the vendor requires an account sign-in or activation before protection starts. Windows Deployment Builder never signs in or enters a licence.' }
@@ -15046,7 +15207,7 @@ function Get-WddSecurityResult {
     }
     $worst = @($res.products | Sort-Object { $script:WddSecurityRank[[string] $_.state] }) | Select-Object -First 1
     $res.state = $(if ($worst) { [string] $worst.state } else { 'failed' })
-    $words = @{ protectionActive = 'protection active'; installedPendingSetup = 'installed, setup pending'; installedNotRegistered = 'installed, not registered with Windows Security'; failed = 'not installed'; unverifiable = 'installed, protection not verifiable' }
+    $words = @{ protectionActive = 'protection active'; installedSupplementary = 'installed as a supplement, Microsoft Defender Antivirus active'; installedPendingSetup = 'installed, setup pending'; installedNotRegistered = 'installed, not registered with Windows Security'; failed = 'not installed'; unverifiable = 'installed, protection not verifiable' }
     $res.message = "Security software: $((@($res.products | ForEach-Object { "$($_.name) - $($words[[string] $_.state])" })) -join '; '). $active"
     return $res
 }
@@ -15924,6 +16085,8 @@ function Format-WddReport {
         $sr = $Report.securityResult
         $l.Add("Security (verified with Windows Security): $($sr.state)")
         $l.Add("  $($sr.message)")
+        if ($sr.Contains('defender') -and $sr.defender) { $l.Add("  Microsoft Defender Antivirus (Get-MpComputerStatus): $($sr.defender.state)$(if ($sr.defender.amRunningMode) { ", running mode $($sr.defender.amRunningMode)" })$(if ($null -ne $sr.defender.realTimeProtectionEnabled) { ", real-time protection $(if ($sr.defender.realTimeProtectionEnabled) { 'on' } else { 'off' })" })$(if ($sr.defender.error) { " ($($sr.defender.error))" })") }
+        foreach ($ms in @($sr['manualSteps'])) { if ($ms) { $l.Add("  MANUAL STEP ($($ms.product)): $($ms.step)") } }
         foreach ($p in @($sr.products)) { if ($p) { $l.Add("  - $($p.name): $($p.state)$(if ($p.installStatus) { " (installation $($p.installStatus))" })$(if ($p.registeredAs) { "; Windows Security: $($p.registeredAs) $($p.scanner)" }). $($p.message)") } }
         if ($sr.Contains('restartRequest') -and $sr.restartRequest) { $l.Add("  Restart requested from the deployment monitor: $($sr.restartRequest)") }
         $l.Add('')
@@ -16014,7 +16177,8 @@ function Complete-WddDeployment {
     if (Get-WddStage $Manifest 'security') {
         $secResult = Invoke-WddSecurityVerification $Manifest $Paths $State $Snapshot
         if ($secResult.state -eq 'pending') { $reason = "$reason The final security installation has not reached an outcome, so the deployment is not complete." }
-        elseif ($overall -eq 'Succeeded' -and $secResult.state -ne 'protectionActive') { $overall = 'CompletedWithFollowUp' }
+        # After deployment 6: a supplement next to a verified-active Defender is a success; a documented manual step is a follow-up.
+        elseif ($overall -eq 'Succeeded' -and ($secResult.state -notin 'protectionActive', 'installedSupplementary' -or @($secResult['manualSteps'] | Where-Object { $_ }).Count)) { $overall = 'CompletedWithFollowUp' }
     }
     # Post-deployment 5: device and graphics readiness after the drivers and the last restart (read-only).
     $readiness = $null
@@ -16067,7 +16231,9 @@ function Complete-WddDeployment {
     if ($readiness) { $report.deviceReadiness = $readiness }
     if ($secResult) {
         $report.securityResult = $secResult
-        if ($secResult.state -notin 'protectionActive', 'notSelected') { $report.remainingTasks = @(@($report.remainingTasks) + "Security: $($secResult.state). $($secResult.message)") }
+        if ($secResult.state -notin 'protectionActive', 'installedSupplementary', 'notSelected') { $report.remainingTasks = @(@($report.remainingTasks) + "Security: $($secResult.state). $($secResult.message)") }
+        # After deployment 6: a documented manual step (for example Malwarebytes registered in place of Microsoft Defender).
+        foreach ($ms in @($secResult['manualSteps'])) { if ($ms) { $report.remainingTasks = @(@($report.remainingTasks) + "Security ($($ms.product)): $($ms.reason) $($ms.step)") } }
     }
     $officeDetails = Get-WddOfficeDetails $Manifest $State $Snapshot
     if ($officeDetails) { $report.officeDetails = $officeDetails }
@@ -17120,8 +17286,43 @@ function Read-WdiShortcut {
     }
     $shell = New-Object -ComObject WScript.Shell
     $s = $shell.CreateShortcut($Path)
-    return @{ target = [string] $s.TargetPath; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation }
+    $target = [string] $s.TargetPath
+    # After deployment 6: as SYSTEM a per-user shortcut resolves into SYSTEM's profile; the path stored in the link is the real one.
+    if ($target -match '(?i)\\\\(System32|SysWOW64|Sysnative)\\\\config\\\\systemprofile\\\\') {
+        $stored = Get-WdiLinkInfoPath ([IO.File]::ReadAllBytes($Path))
+        if ($stored -and $stored -notmatch '(?i)\\\\(System32|SysWOW64|Sysnative)\\\\config\\\\systemprofile\\\\') { $target = $stored }
+    }
+    return @{ target = $target; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation }
 }
+
+&lt;#
+    After deployment 6: the absolute target path stored in the .lnk file itself (MS-SHLLINK LinkInfo:
+    LocalBasePath + CommonPathSuffix, the Unicode fields when present), or ''. Read-only parsing of the
+    file's bytes. Run as SYSTEM, WScript.Shell resolves a per-user shortcut's item ID list (a known
+    folder such as Local AppData) against SYSTEM's own profile and reports
+    C:\\Windows\\System32\\config\\systemprofile\\...; the path the installer stored in the link is the
+    user's. Nothing is rewritten: this is what the shortcut file itself says.
+#&gt;
+function Get-WdiLinkInfoPath {
+    param([byte[]] $Bytes)
+    try {
+        if ($null -eq $Bytes -or $Bytes.Length -lt 80 -or [BitConverter]::ToUInt32($Bytes, 0) -ne 0x4C) { return '' }
+        $flags = [BitConverter]::ToUInt32($Bytes, 20)
+        $o = 76
+        if ($flags -band 0x1) { $o += 2 + [BitConverter]::ToUInt16($Bytes, 76) }
+        if (-not ($flags -band 0x2) -or $o + 28 -gt $Bytes.Length) { return '' }
+        $size = [int] [BitConverter]::ToUInt32($Bytes, $o); $hdr = [BitConverter]::ToUInt32($Bytes, $o + 4); $liFlags = [BitConverter]::ToUInt32($Bytes, $o + 8)
+        if (-not ($liFlags -band 0x1) -or $size -lt 28 -or $o + $size -gt $Bytes.Length) { return '' }
+        $end = $o + $size
+        $ansi = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e -lt $end -and $Bytes[$e] -ne 0) { $e++ }; [Text.Encoding]::Default.GetString($Bytes, $At, $e - $At) }
+        $uni = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e + 1 -lt $end -and ($Bytes[$e] -ne 0 -or $Bytes[$e + 1] -ne 0)) { $e += 2 }; [Text.Encoding]::Unicode.GetString($Bytes, $At, $e - $At) }
+        if ($hdr -ge 0x24 -and $size -ge 36) { $path = (&amp; $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 28))) + (&amp; $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 32))) }
+        else { $path = (&amp; $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 16))) + (&amp; $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 24))) }
+        if ($path -match '^[A-Za-z]:\\\\' -and $path.Length -le 400) { return $path }
+        return ''
+    } catch { return '' }
+}
+
 
 &lt;# File publisher (version resource CompanyName) of a target; '' when unknown. #&gt;
 function Get-WdiPublisher {
@@ -17427,7 +17628,11 @@ if ($MyInvocation.InvocationName -ne '.' -and $OutputDirectory -ne '__dot_source
 #Requires -Version 5.1
 &lt;#
 .SYNOPSIS
-    Windows Deployment Builder - Start Menu Organizer 1.0.0.
+    Windows Deployment Builder - Start Menu Organizer 1.0.1.
+
+    1.0.1 (after deployment 6): run as SYSTEM, a per-user shortcut whose target WScript.Shell resolves
+    into SYSTEM's profile is read from the path stored in the link (LinkInfo); only a link whose stored
+    path is itself in SYSTEM's profile is a "SYSTEM-profile target".
 
 .DESCRIPTION
     Cleans and organizes the Start menu shortcuts (.lnk/.url) and their folders of the all-users
@@ -17470,7 +17675,7 @@ param(
     [string] $InputRoot
 )
 
-$script:WsmVersion = '1.0.0'
+$script:WsmVersion = '1.0.1'
 $script:WsmScriptPath = $PSCommandPath
 $script:WsmScriptRoot = $PSScriptRoot
 $script:WsmShell = $null
@@ -17595,6 +17800,13 @@ function Read-WsmShortcutFile {
     if (-not $script:WsmShell) { $script:WsmShell = New-Object -ComObject WScript.Shell }
     $s = $script:WsmShell.CreateShortcut($Path)
     $target = [string] $s.TargetPath
+    $targetSource = 'shell'
+    # After deployment 6: a target in SYSTEM's profile is how a per-user shortcut reads when the reader
+    # runs as SYSTEM; the path stored in the link (LinkInfo) is the real one, when it is outside SYSTEM's profile.
+    if ($target -match '(?i)\\\\(System32|SysWOW64|Sysnative)\\\\config\\\\systemprofile\\\\') {
+        $stored = Get-WsmLinkInfoPath ([IO.File]::ReadAllBytes($Path))
+        if ($stored -and $stored -notmatch '(?i)\\\\(System32|SysWOW64|Sysnative)\\\\config\\\\systemprofile\\\\') { $target = $stored; $targetSource = 'linkInfo' }
+    }
     if (-not $target) {
         # A .lnk to a web address keeps it in its item ID list (TargetPath is empty): read the URL text from the file bytes.
         $bytes = [IO.File]::ReadAllBytes($Path)
@@ -17604,8 +17816,37 @@ function Read-WsmShortcutFile {
             if ($text -match '(?i)\\bhttps?://[^\\x00-\\x20"&lt;&gt;]+') { $target = $Matches[0]; break }
         }
     }
-    return @{ target = $target; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation; description = [string] $s.Description }
+    return @{ target = $target; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation; description = [string] $s.Description; targetSource = $targetSource }
 }
+
+&lt;#
+    After deployment 6: the absolute target path stored in the .lnk file itself (MS-SHLLINK LinkInfo:
+    LocalBasePath + CommonPathSuffix, the Unicode fields when present), or ''. Read-only parsing of the
+    file's bytes. Run as SYSTEM, WScript.Shell resolves a per-user shortcut's item ID list (a known
+    folder such as Local AppData) against SYSTEM's own profile and reports
+    C:\\Windows\\System32\\config\\systemprofile\\...; the path the installer stored in the link is the
+    user's. Nothing is rewritten: this is what the shortcut file itself says.
+#&gt;
+function Get-WsmLinkInfoPath {
+    param([byte[]] $Bytes)
+    try {
+        if ($null -eq $Bytes -or $Bytes.Length -lt 80 -or [BitConverter]::ToUInt32($Bytes, 0) -ne 0x4C) { return '' }
+        $flags = [BitConverter]::ToUInt32($Bytes, 20)
+        $o = 76
+        if ($flags -band 0x1) { $o += 2 + [BitConverter]::ToUInt16($Bytes, 76) }
+        if (-not ($flags -band 0x2) -or $o + 28 -gt $Bytes.Length) { return '' }
+        $size = [int] [BitConverter]::ToUInt32($Bytes, $o); $hdr = [BitConverter]::ToUInt32($Bytes, $o + 4); $liFlags = [BitConverter]::ToUInt32($Bytes, $o + 8)
+        if (-not ($liFlags -band 0x1) -or $size -lt 28 -or $o + $size -gt $Bytes.Length) { return '' }
+        $end = $o + $size
+        $ansi = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e -lt $end -and $Bytes[$e] -ne 0) { $e++ }; [Text.Encoding]::Default.GetString($Bytes, $At, $e - $At) }
+        $uni = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e + 1 -lt $end -and ($Bytes[$e] -ne 0 -or $Bytes[$e + 1] -ne 0)) { $e += 2 }; [Text.Encoding]::Unicode.GetString($Bytes, $At, $e - $At) }
+        if ($hdr -ge 0x24 -and $size -ge 36) { $path = (&amp; $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 28))) + (&amp; $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 32))) }
+        else { $path = (&amp; $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 16))) + (&amp; $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 24))) }
+        if ($path -match '^[A-Za-z]:\\\\' -and $path.Length -le 400) { return $path }
+        return ''
+    } catch { return '' }
+}
+
 
 &lt;# Packaged (AppX/MSIX/Store) apps: @( @{ name; appId } ). Fixture mode reads &lt;InputRoot&gt;\\packaged-apps.json. #&gt;
 function Get-WsmPackagedApps {
@@ -18000,7 +18241,7 @@ function New-WsmEntry {
     $e = [ordered]@{
         id = ''; name = [IO.Path]::GetFileNameWithoutExtension($File.name); fileName = $File.name; ext = $File.ext; type = $type; scope = $Root.scope
         path = $File.path; relativePath = $File.rel; folder = $folder; inPrograms = $inPrograms; attributes = $File.attributes
-        target = ''; arguments = ''; workingDirectory = ''; icon = ''; description = ''; targetExists = ''
+        target = ''; targetSource = 'shell'; arguments = ''; workingDirectory = ''; icon = ''; description = ''; targetExists = ''
         publisher = ''; appId = ''; folderAppId = ''; catalogId = ''; wingetId = ''; displayName = ''; category = ''; categorySource = ''; collection = ''
         kind = ''; action = 'keep'; destination = ''; newName = ''; reason = ''; rule = ''; result = ''; error = ''
         movable = $false; loose = $false; flattened = $false; renamed = $false; categorized = $false; localized = $false; readError = ''
@@ -18009,6 +18250,8 @@ function New-WsmEntry {
         try {
             $p = Read-WsmShortcutFile $File.path
             $e.target = [string] $p.target; $e.arguments = [string] $p.arguments; $e.workingDirectory = [string] $p.workingDirectory; $e.icon = [string] $p.icon; $e.description = [string] $p.description
+            # After deployment 6: where the target came from (shell = WScript.Shell, linkInfo = the path stored in the link, read as SYSTEM).
+            if ($p.ContainsKey('targetSource') -and $p.targetSource -eq 'linkInfo') { $e.targetSource = 'linkInfo' }
         } catch { $e.readError = $_.Exception.Message; $Errors.Add("Not read: $($File.path) ($($_.Exception.Message))") }
         $e.targetExists = $(if ($e.readError) { 'unknown' } else { Get-WsmTargetState $e.target $type })
     }
@@ -18165,7 +18408,7 @@ function Invoke-WsmClassify {
     if ($E.type -eq 'other') { $E.kind = 'other'; $E.action = 'skip'; $E.reason = 'Not a shortcut: never counted as an application, never changed.'; return }
     $prot = Test-WsmProtected $E $R
     if ($prot) { $E.kind = 'protected'; $E.action = 'protect'; $E.reason = $prot; $E.rule = 'protected'; return }
-    if ($E.target -and (Test-WsmRx $R.systemProfileRx $E.target)) { $E.kind = 'systemProfileTarget'; $E.action = 'keep'; $E.rule = 'systemProfile'; $E.reason = "Target is in the SYSTEM profile (installed as SYSTEM): kept as is and reported; never rewritten."; return }
+    if ($E.target -and (Test-WsmRx $R.systemProfileRx $E.target)) { $E.kind = 'systemProfileTarget'; $E.action = 'keep'; $E.rule = 'systemProfile'; $E.reason = "The path stored in the shortcut is in the SYSTEM profile (the application was installed as SYSTEM): kept as is and reported; never rewritten."; return }
     $app = $(if ($E.appId) { $R.apps[$E.appId] } else { $null })
     # Explicit variant classifications (alternate launch modes, app-specific documentation).
     foreach ($a in @($app, $FolderApp)) {
@@ -19395,7 +19638,7 @@ if ($MyInvocation.InvocationName -ne '.') {
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\scripts\\start-menu\\start-menu-config.json">
 {
   "schemaVersion": 1,
-  "organizerVersion": "1.0.0",
+  "organizerVersion": "1.0.1",
   "mode": "Flatten",
   "options": {
     "removeUninstallers": true,
@@ -19435,8 +19678,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     "sumatrapdf",
     "notepadpp",
     "teracopy",
-    "everything",
-    "bitwarden"
+    "everything"
   ],
   "backupRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder\\\\StartMenu\\\\Backups",
   "reportRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder\\\\reports\\\\start-menu",
@@ -31882,30 +32124,6 @@ if ($script:WdhMain) {
         "verify": {}
       },
       {
-        "key": "winget:bitwarden.bitwarden",
-        "operationId": "app:winget:bitwarden.bitwarden",
-        "name": "Bitwarden",
-        "names": [
-          "Bitwarden"
-        ],
-        "source": "winget",
-        "packageIdentifier": "Bitwarden.Bitwarden",
-        "method": "winget",
-        "kind": "automatic",
-        "required": true,
-        "scope": "either",
-        "version": "",
-        "shortcut": "",
-        "signIn": true,
-        "instructions": "",
-        "url": "",
-        "verify": {
-          "appx": [
-            "8bitSolutionsLLC.bitwardendesktop"
-          ]
-        }
-      },
-      {
         "key": "winget:videolan.vlc",
         "operationId": "app:winget:videolan.vlc",
         "name": "VLC media player",
@@ -32491,12 +32709,12 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "format": "windows-deployment-builder/engine-release",
   "formatVersion": 1,
   "component": "application-engine",
-  "version": "1.11.0",
-  "releaseTag": "app-engine-1.11.0",
+  "version": "1.12.0",
+  "releaseTag": "app-engine-1.12.0",
   "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-  "sourceCommit": "bf702c397ee24dffc50738f5a5bf6d674b7d7d93",
+  "sourceCommit": "facfb789c0888d7f54bc390fb75bc9c2bfa3770f",
   "configSchemaVersion": 1,
-  "createdUtc": "2026-12-04T05:38:34Z",
+  "createdUtc": "2026-12-05T21:55:48Z",
   "signer": {
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
@@ -32506,9 +32724,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "name": "ApplicationEngine.ps1",
       "packagePath": "scripts/applications/ApplicationEngine.ps1",
-      "size": 343676,
-      "sha256": "7BCC5D946886933566BAF0298744AB3616979918386438D9C5175AE2FCAE3F40",
-      "textSha256": "861E0FFABDA6B33EFEF58894076FB134D3E59FC1E151EAB2D4D1960EAEF3B817",
+      "size": 352482,
+      "sha256": "43B7CDF4D8E1AD6D8261DA199D88C980EE25EC10364047AD7E62FFAAA7FDDBFC",
+      "textSha256": "5F4F23276EFC2E30C31ADD77CD0FF74139BBC7CC6A4F63D7312A49AEB3539DB8",
       "required": true
     },
     {
@@ -32542,8 +32760,8 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 -----BEGIN SSH SIGNATURE-----
 U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg64S6CDs0oGXLfVtw5PyPreI9bL
 YW/Z4D8sKOW2tFUbgAAAASd2RiLWVuZ2luZS1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABT
-AAAAC3NzaC1lZDI1NTE5AAAAQJ4i//yM4HVsgmBgj1Tbz/Rcz/evYkQN2wYD8uMp3cT1N8
-zBdzXoSzwAvSgn/Wv2cKV2ZcGvpMjSJ+5Z0W52MwY=
+AAAAC3NzaC1lZDI1NTE5AAAAQJMA84tWOFNTBDE1wcvxaDnp66TLRGZrtVjf7ntbElTzzv
+b7F8L0IhczmNoC0lfA3uwlviLNOyo48xa+KgDC0A0=
 -----END SSH SIGNATURE-----
 		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\allowed_signers">
@@ -32653,28 +32871,28 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "08D54AFF5A3AF3BB",
+  "packageId": "4F41AF6D04F67FB2",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
     "orchestrator": "1.3.0",
     "windowsUpdateEngine": "2.4.0",
-    "applicationEngine": "1.11.0",
+    "applicationEngine": "1.12.0",
     "healthEngine": "1.5.0"
   },
   "engineRelease": {
     "component": "application-engine",
-    "version": "1.11.0",
-    "releaseTag": "app-engine-1.11.0",
+    "version": "1.12.0",
+    "releaseTag": "app-engine-1.12.0",
     "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-    "sourceCommit": "bf702c397ee24dffc50738f5a5bf6d674b7d7d93",
-    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/bf702c397ee24dffc50738f5a5bf6d674b7d7d93/src/engine/applications/scripts",
-    "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.11.0",
+    "sourceCommit": "facfb789c0888d7f54bc390fb75bc9c2bfa3770f",
+    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/facfb789c0888d7f54bc390fb75bc9c2bfa3770f/src/engine/applications/scripts",
+    "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.12.0",
     "configSchemaVersion": 1,
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
     "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs",
-    "manifestSha256": "317CC7C11DBA2F4F59808E83697C3E671384EF86C5C58A7B3A1B699CDB7B04FC",
+    "manifestSha256": "BF51214474DBB105F95606E0026B76D2CBD5F4AEA7A4C3AE060BADC4293A5912",
     "files": {
       "manifest": "release/wdb-engine-release.json",
       "signature": "release/wdb-engine-release.json.sig",
@@ -32900,19 +33118,6 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
         "requiresAttention": false
       },
       {
-        "displayName": "Bitwarden",
-        "packageIdentifier": "Bitwarden.Bitwarden",
-        "source": "winget",
-        "method": "winget",
-        "version": "",
-        "scope": "",
-        "resolution": "verified",
-        "origins": [
-          "core"
-        ],
-        "requiresAttention": false
-      },
-      {
         "displayName": "VLC media player",
         "packageIdentifier": "VideoLAN.VLC",
         "source": "winget",
@@ -33115,7 +33320,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   },
   "startMenu": {
     "enabled": true,
-    "version": "1.0.0",
+    "version": "1.0.1",
     "mode": "Flatten",
     "script": "scripts/start-menu/Organize-StartMenu.ps1",
     "rules": "scripts/start-menu/start-menu-rules.json",
@@ -33353,9 +33558,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 157247,
-      "sha256": "E7E73A7B563337D234FC76E109E015F6F39060F16A1B12BD867DA480B84425FC",
-      "textSha256": "DF6BE34398BA7A0E737FDD2EAAAC4D091E16A0AD7B57991CEB59FC895CE65508",
+      "size": 164715,
+      "sha256": "AD631C1B7F4CFD93FD1883642632E875BE573A24C87C656DF3F47EEBB001F6AF",
+      "textSha256": "811C8F6ABB485B2AE575B99BCEF0D224841FC424438B800BAEB37369BEF87CD8",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -33385,17 +33590,17 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/common/DeploymentInventory.ps1",
       "role": "orchestrator",
-      "size": 26050,
-      "sha256": "2C7A3479414843783B3B7B1617F610067A1E59F386DB98B16D99937DC26BE2B9",
-      "textSha256": "BAB93E22178F839BAFDF150BE6D9ECD127709E15B1FC8EC2BD26D4222C7EE0B0",
+      "size": 28726,
+      "sha256": "373AB0501BB0A3EF9B70E04DC8E37313E806BC9CFD08BF56CB324E53B20D8DD2",
+      "textSha256": "B3F4085D5D34D43E2832122804F50A7CB321AFB1A2E6FD488FCAD47E10700FE5",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentInventory.ps1"
     },
     {
       "path": "scripts/start-menu/Organize-StartMenu.ps1",
       "role": "orchestrator",
-      "size": 111846,
-      "sha256": "6002D4828FB530A76E53CAA78E08AEB366C67D48DD79C343104609D25131DFA6",
-      "textSha256": "D1D764DD8B93A38001CD3E632D887B6935E744DFAD81B56686AAA880D2337839",
+      "size": 115284,
+      "sha256": "77F9D51ECC78D29B211F03DF1313FF2DFC9AC63AE6EDF570FEA42C50455B0040",
+      "textSha256": "7F05A4762BDBF255AD13276A5F8C8B3A8B6FBE797FE47D6D5C10986D17413F0C",
       "embedded": "Deployment\\\\scripts\\\\start-menu\\\\Organize-StartMenu.ps1"
     },
     {
@@ -33409,9 +33614,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/start-menu/start-menu-config.json",
       "role": "configuration",
-      "size": 67169,
-      "sha256": "D05252CE599E3D5628DF500A96B8886277CF59BF0A9E245ACB348DB32DDD7A66",
-      "textSha256": "0BE245C8046F91DB06B2BE48A8A68D9CE130606F1006F1974E8D847DF4C3A3DE",
+      "size": 67151,
+      "sha256": "A746C3EBF4EC909F61E4D54B288160883C4505DF7461693E1BDECB7CDA60AA1D",
+      "textSha256": "564E64004B1BF185C58A579FB7DC1D3C650DA8BE3CECAF02A99B9B7269CD969F",
       "embedded": "Deployment\\\\scripts\\\\start-menu\\\\start-menu-config.json"
     },
     {
@@ -33513,9 +33718,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/health/health-config.json",
       "role": "configuration",
-      "size": 14623,
-      "sha256": "01BA1A118FEDCFAA318CB060C6E32CBD6645B4A1B1FA864AADD8A5C4E76AE13D",
-      "textSha256": "E175055B8C91968742475AA85AF6979A74ACB6E7CE840E5B5436AF72F3175366",
+      "size": 13981,
+      "sha256": "C0F4301FE69B8F17E4978582B6D9B0C56CAF89FB775A5A5003B923A074C88840",
+      "textSha256": "6A6E29D1CC14A0C8FABF06AF9169AE82545294948959AF2CC4D85F7C9B9AEF4A",
       "embedded": "Deployment\\\\scripts\\\\health\\\\health-config.json"
     },
     {
@@ -33529,9 +33734,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 343676,
-      "sha256": "7BCC5D946886933566BAF0298744AB3616979918386438D9C5175AE2FCAE3F40",
-      "textSha256": "861E0FFABDA6B33EFEF58894076FB134D3E59FC1E151EAB2D4D1960EAEF3B817",
+      "size": 352482,
+      "sha256": "43B7CDF4D8E1AD6D8261DA199D88C980EE25EC10364047AD7E62FFAAA7FDDBFC",
+      "textSha256": "5F4F23276EFC2E30C31ADD77CD0FF74139BBC7CC6A4F63D7312A49AEB3539DB8",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -33553,33 +33758,33 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/applications-config.json",
       "role": "configuration",
-      "size": 6142,
-      "sha256": "858E0C1ADC0FF499A52533844977FCC5D9830F0376A41B4E67C8FE5434EB3427",
-      "textSha256": "4A4DB796356DE16CDA93A62C18E09FAEDACB77144CA859E8D0E060836382D832",
+      "size": 5658,
+      "sha256": "385E3DA73FCC3247F8DB4B7798C0805E0DF255FF4AE025E9D96D5AC9C1E1091C",
+      "textSha256": "DCE70EBF882C471A4E192231E5F8A4E54C2E7D88B7A59BA19C17BE7D59F51C46",
       "embedded": "Applications\\\\applications-config.json"
     },
     {
       "path": "scripts/applications/winget-packages.json",
       "role": "configuration",
-      "size": 1067,
-      "sha256": "821D2AE9A2B1568F335B20DD451F6B9ADE885C4B7BC158C0BCCD5D16CF74B605",
-      "textSha256": "9AD6D0F326E886AB3E13AEDA63EE7F50751D9340554969D77D9420D6BF08D7FC",
+      "size": 990,
+      "sha256": "74B506EE3842654ACB8F28624893FE426F4EB632F3C7F40E069E19E53B93875A",
+      "textSha256": "2B91338D35881B23B71D2E087EF284BAB2FEEEBC7D59C991F1C904722103C403",
       "embedded": "Applications\\\\winget-packages.json"
     },
     {
       "path": "release/wdb-engine-release.json",
       "role": "release",
       "size": 1916,
-      "sha256": "317CC7C11DBA2F4F59808E83697C3E671384EF86C5C58A7B3A1B699CDB7B04FC",
-      "textSha256": "317CC7C11DBA2F4F59808E83697C3E671384EF86C5C58A7B3A1B699CDB7B04FC",
+      "sha256": "BF51214474DBB105F95606E0026B76D2CBD5F4AEA7A4C3AE060BADC4293A5912",
+      "textSha256": "BF51214474DBB105F95606E0026B76D2CBD5F4AEA7A4C3AE060BADC4293A5912",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json"
     },
     {
       "path": "release/wdb-engine-release.json.sig",
       "role": "release",
       "size": 313,
-      "sha256": "AA8D75EE25D9357C153A65AEE109BA2895183919CCCFECDB3CE34A1F15D5B9C0",
-      "textSha256": "AA8D75EE25D9357C153A65AEE109BA2895183919CCCFECDB3CE34A1F15D5B9C0",
+      "sha256": "75A58A83C2DEF35816539B3A40DC083C3D89C0A4BE55BA1572117E382D261FEC",
+      "textSha256": "75A58A83C2DEF35816539B3A40DC083C3D89C0A4BE55BA1572117E382D261FEC",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json.sig"
     },
     {
@@ -38544,6 +38749,16 @@ if ($MyInvocation.InvocationName -ne '.') {
         successful installer is checked again a few times (registration can lag behind the
         installer's exit), then once more at the end of the queue before it is called unverified.
         The exit code alone is still never proof.
+
+    Engine 1.12.0 (after physical deployment 6):
+      - While the stage waits for Windows Update, finished downloads are collected and the next ones
+        started every few seconds (before: once a minute, so a finished download kept its slot for
+        up to a minute and short downloads were recorded as about 60 s).
+      - prefetchOnly (main run only): installers of the security stage are downloaded and verified
+        ahead, after every download of the main queue has started, and are never installed by the
+        main run. The security run (data folder &lt;dataRoot&gt;\\Security) takes such a verified download
+        from the main cache instead of downloading it after its release; its SHA-256 is checked
+        again against WinGet's manifest, and winget install checks it once more.
     Modes:
       Run    (default) Full engine.
       Plan   Read-only dry run: WinGet check, installed/available state and the exact command for
@@ -38572,7 +38787,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.11.0'
+$script:EngineVersion = '1.12.0'
 # Engine 1.11.0: the package being worked on (status.json currentPackage) and the time of the last status change of any package.
 $script:WdaCurrentPackage = $null
 $script:WdaLastProgressUtc = ''
@@ -38789,10 +39004,12 @@ function Get-WdaConfig {
         additionalSoftware    = @()
         manual                = @()
         deselected            = @()
+        # Engine 1.12.0: installers downloaded ahead for the security stage (never installed by this run).
+        prefetchOnly          = @()
         coordination          = @{ policy = 'updatesFirst'; windowsUpdate = @{ enabled = $false } }
     }
     foreach ($k in @($defaults.Keys)) { if (-not $raw.ContainsKey($k) -or $null -eq $raw[$k]) { $raw[$k] = $defaults[$k] } }
-    foreach ($k in 'packages', 'unresolved', 'additionalSoftware', 'manual', 'deselected') { $raw[$k] = @($raw[$k] | Where-Object { $_ }) }
+    foreach ($k in 'packages', 'unresolved', 'additionalSoftware', 'manual', 'deselected', 'prefetchOnly') { $raw[$k] = @($raw[$k] | Where-Object { $_ }) }
     # Engine 1.9.0: where the engine keeps its state and which task runs it are data too, so they are
     # validated: a local folder only (never a network share or a path with ..), plain task names.
     Assert-WdaConfigLocation $raw
@@ -40637,7 +40854,8 @@ function Initialize-WdaDownloadCache {
     param([hashtable] $Paths, [hashtable] $State)
     if (-not (Test-Path -LiteralPath $Paths.Cache)) { New-Item -ItemType Directory -Path $Paths.Cache -Force | Out-Null }
     $keep = @{}
-    foreach ($e in @($State.packages.Values)) {
+    # Engine 1.12.0: the security stage's installers downloaded ahead (status Pending: never installed here) are kept the same way.
+    foreach ($e in @($State.packages.Values) + @(Get-WdaPrefetchEntries $State)) {
         if ($e -isnot [hashtable] -or $e['download'] -isnot [System.Collections.IDictionary]) { continue }
         $dl = Get-WdaDownload $e
         if ($dl.status -eq 'Downloading') { $dl.status = ''; $dl.message = 'The previous download was interrupted; it starts again.' }
@@ -40811,9 +41029,107 @@ function Test-WdaInstalledFast {
 
 # --- The pipeline ---------------------------------------------------------------------------------
 
+&lt;#
+    Engine 1.12.0: the security stage's installers downloaded ahead by the main run (configuration
+    "prefetchOnly"; the security run's own configuration has none). One entry per package in
+    $State.prefetch, keyed 'prefetch:&lt;source&gt;:&lt;id&gt;', with status Pending (never installed here) and
+    the usual download record. Only WinGet-source packages with a valid identifier, version and scope.
+    Without -Config: the entries already in the state (cache reconciliation). Callers collect with @().
+#&gt;
+function Get-WdaPrefetchEntries {
+    param([hashtable] $State, [hashtable] $Config = $null)
+    if ($State['prefetch'] -isnot [System.Collections.IDictionary]) { $State['prefetch'] = @{} }
+    # Unrolled output: callers collect it with @().
+    if (-not $Config) { return @($State.prefetch.Values | Where-Object { $_ -is [hashtable] }) }
+    $list = @()
+    foreach ($p in @($Config['prefetchOnly'])) {
+        if ($p -isnot [System.Collections.IDictionary]) { continue }
+        $spec = @{ packageIdentifier = [string] $p['packageIdentifier']; source = [string] $p['source']; version = [string] $p['version']; scope = [string] $p['scope']; method = 'winget' }
+        if ($spec.source -ne 'winget' -or (Test-WdaPackageSpec $spec)) { continue }
+        $pk = Get-WdaKey $spec.source $spec.packageIdentifier
+        $k = "prefetch:$pk"
+        $e = $State.prefetch[$k]
+        if ($e -isnot [hashtable]) { $e = @{ key = $k; status = 'Pending'; events = @() }; $State.prefetch[$k] = $e }
+        $e['packageKey'] = $pk; $e['packageIdentifier'] = $spec.packageIdentifier; $e['source'] = 'winget'; $e['version'] = $spec.version; $e['scope'] = $spec.scope
+        $e['interaction'] = 'silent'; $e['method'] = 'winget'
+        $e['name'] = $(if ($p['displayName']) { Protect-WdaText ([string] $p['displayName']) 100 } else { $spec.packageIdentifier })
+        $list += , $e
+    }
+    return $list
+}
+
+&lt;# Engine 1.12.0: a download job's entry: a package of the queue, or a prefetch entry. #&gt;
+function Get-WdaDownloadEntry {
+    param([hashtable] $State, [string] $Key)
+    $e = $State.packages[$Key]
+    if (-not $e -and $Key.StartsWith('prefetch:') -and $State['prefetch'] -is [System.Collections.IDictionary]) { $e = $State.prefetch[$Key] }
+    return $e
+}
+
+&lt;#
+    Engine 1.12.0: for the security run (data folder &lt;dataRoot&gt;\\Security, task SecuritySoftware) the
+    main run's cache folder where it downloaded this package ahead; '' for any other run.
+#&gt;
+function Get-WdaPrefetchSource {
+    param([hashtable] $Config, [string] $Key)
+    $root = [string] $Config.dataRoot
+    if ((Split-Path -Leaf $root) -ne 'Security' -or [string] $Config.taskName -ne 'SecuritySoftware') { return '' }
+    Join-Path (Join-Path (Join-Path (Split-Path -Parent $root) 'Applications') 'cache') (Get-WdaCacheName "prefetch:$Key")
+}
+
+&lt;#
+    Engine 1.12.0 (security run): takes the verified download the main run made ahead for this package
+    (moved, never copied, so it exists once) and completes it like a download of its own: the SHA-256
+    is checked again against WinGet's manifest, and winget install checks it once more. Only a folder
+    with exactly one installer and its manifest, for this identifier (and the configured version, if
+    any), not a link. Returns $true when the package's download was settled this way.
+#&gt;
+function Invoke-WdaPrefetchAdoption {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $P, [hashtable] $Entry, [string] $Partial, [string] $Final, [hashtable] $Settings)
+    $src = Get-WdaPrefetchSource $Config ([string] $P.key)
+    if (-not $src -or -not (Test-Path -LiteralPath $src -PathType Container)) { return $false }
+    try { if ((Get-Item -LiteralPath $src -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false } } catch { return $false }
+    $f = Find-WdaDownloadedFiles $src
+    if (-not $f) { return $false }
+    $man = Read-WdaInstallerManifest $f.Manifest
+    if (-not $man.Valid -or $man.PackageIdentifier -ne [string] $P.packageIdentifier -or ($P.version -and $man.PackageVersion -ne [string] $P.version)) { return $false }
+    $dl = Get-WdaDownload $Entry
+    try { Move-Item -LiteralPath $src -Destination $Partial -Force } catch { Write-WdaLog "  the installer downloaded ahead for $($Entry.name) could not be taken over ($($_.Exception.Message)); it is downloaded now." 'WARN'; return $false }
+    $dl.status = 'Downloading'; $dl.startedUtc = (Get-WdaNow).ToString('o'); $dl.attempts = [int] $dl.attempts + 1; $dl.message = ''; $dl.prefetched = $true
+    Add-WdaEvent $Entry 'Download not needed: the installer was downloaded ahead during the main deployment; its SHA-256 is checked again'
+    Write-WdaLog "  $($Entry.name): using the installer downloaded ahead during the main deployment."
+    Complete-WdaDownloadJob $Paths $Entry @{ Partial = $Partial; Final = $Final } @{ ExitCode = 0; Output = '' } $Settings
+    return $true
+}
+
+&lt;# Engine 1.12.0 (main run): running downloads of the security stage's installers finish (bounded) before the stage stops its downloads. #&gt;
+function Complete-WdaPrefetchDownloads {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State)
+    $keys = @($script:WdaDownloads.Keys | Where-Object { ([string] $_).StartsWith('prefetch:') })
+    if (-not $keys.Count) { return }
+    $s = Get-WdaDownloadSettings $Config
+    Write-WdaLog "Letting $($keys.Count) download(s) for the security software finish (at most $($s.downloadTimeoutMinutes) min); nothing is installed."
+    $until = (Get-WdaNow).AddMinutes($s.downloadTimeoutMinutes)
+    while ((Get-WdaNow) -lt $until) {
+        $left = 0
+        foreach ($k in $keys) {
+            if (-not $script:WdaDownloads.ContainsKey($k)) { continue }
+            $job = $script:WdaDownloads[$k]
+            $res = Get-WdaDownloadProcessResult $job.Handle
+            if ($null -eq $res) { $left++; continue }
+            $script:WdaDownloads.Remove($k)
+            $e = Get-WdaDownloadEntry $State $k
+            if ($e) { Complete-WdaDownloadJob $Paths $e $job $res $s } else { Remove-WdaCacheFolder $Paths $job.Partial }
+        }
+        if (-not $left) { break }
+        Update-WdaHeartbeat
+        Wait-Wda 5
+    }
+}
+
 function Get-WdaCachedBytes {
     param([hashtable] $State)
-    [double] (@($State.packages.Values | Where-Object { $_ -is [hashtable] -and $_['download'] -is [System.Collections.IDictionary] -and $_.download['status'] -eq 'Verified' } | ForEach-Object { [double] $_.download['bytes'] }) | Measure-Object -Sum).Sum
+    [double] (@(@($State.packages.Values) + @(Get-WdaPrefetchEntries $State) | Where-Object { $_ -is [hashtable] -and $_['download'] -is [System.Collections.IDictionary] -and $_.download['status'] -eq 'Verified' } | ForEach-Object { [double] $_.download['bytes'] }) | Measure-Object -Sum).Sum
 }
 
 &lt;# A finished (or overdue) download: verified and moved into place, or failed (the package then installs online). #&gt;
@@ -40893,7 +41209,7 @@ function Update-WdaDownloads {
             $res = @{ ExitCode = $null; Output = ''; TimedOut = $true }
         }
         $script:WdaDownloads.Remove($k)
-        $e = $State.packages[$k]
+        $e = Get-WdaDownloadEntry $State $k
         if ($e) { Complete-WdaDownloadJob $Paths $e $job $res $s; $changed++ } else { Remove-WdaCacheFolder $Paths $job.Partial }
     }
     $active = $script:WdaDownloads.Count
@@ -40902,26 +41218,33 @@ function Update-WdaDownloads {
     $blocked = ''
     # Engine 1.11.0: the installers that install next are downloaded first.
     $order = Get-WdaDownloadOrder $State $Queue
-    foreach ($p in @($order)) {
-        if ($active -ge $s.concurrentDownloads) { break }
-        $e = $State.packages[$p.key]
+    # Engine 1.12.0: then the security stage's installers (prefetchOnly, main run), once every download of the queue has started.
+    $ahead = @(Get-WdaPrefetchEntries $State $Config)
+    $queueWaits = $false
+    foreach ($p in @($order) + @($ahead)) {
+        $isAhead = ([string] $p.key).StartsWith('prefetch:')
+        if ($isAhead -and $queueWaits) { break }
+        $e = $(if ($isAhead) { $p } else { $State.packages[$p.key] })
         if (-not $e -or $e.status -ne 'Pending') { continue }
         $dl = Get-WdaDownload $e
         if ($dl.status) { continue }
+        if ($active -ge $s.concurrentDownloads) { $queueWaits = $true; break }
         # Already installed according to WinGet's own record: the pre-installation check confirms it; nothing to download.
         if ($script:WdaInstalledIndex -is [hashtable] -and $script:WdaInstalledIndex.ContainsKey($p.key) -and -not $e['interrupted'] -and [int] $e['attempts'] -eq 0) {
             $dl.status = 'NotApplicable'; $dl.plan = 'online'; $dl.planReason = 'already installed'; $changed++; continue
         }
         $why = Test-WdaDownloadEligible $p $Config $State $Paths
         if ($why) { $dl.status = 'NotApplicable'; $dl.plan = 'online'; $dl.planReason = $why; $changed++; continue }
-        if ((Get-WdaCachedBytes $State) -ge $limit) { $blocked = "the download cache is full ($($s.maxCacheGB) GB); the next downloads start as installed packages leave it"; break }
+        if ((Get-WdaCachedBytes $State) -ge $limit) { $blocked = "the download cache is full ($($s.maxCacheGB) GB); the next downloads start as installed packages leave it"; $queueWaits = $true; break }
         $free = Get-WdaFreeBytes $Paths.Cache
-        if ($null -ne $free -and $free -lt $reserve) { $blocked = "less than $($s.reserveFreeGB) GB free on the cache drive; downloads wait for installed packages to leave the cache"; break }
+        if ($null -ne $free -and $free -lt $reserve) { $blocked = "less than $($s.reserveFreeGB) GB free on the cache drive; downloads wait for installed packages to leave the cache"; $queueWaits = $true; break }
         if (-not (Test-Path -LiteralPath $Paths.Cache)) { New-Item -ItemType Directory -Path $Paths.Cache -Force | Out-Null }
         $name = Get-WdaCacheName $p.key
         $final = Join-Path $Paths.Cache $name
         $partial = Join-Path $Paths.Cache "$name.partial"
         Remove-WdaCacheFolder $Paths $partial
+        # Engine 1.12.0 (security run): the installer the main run downloaded ahead, when there is one.
+        if (-not $isAhead -and (Invoke-WdaPrefetchAdoption $Config $Paths $p $e $partial $final $s)) { $changed++; continue }
         $log = Join-Path $Paths.PackageLogs (($p.key -replace '[^A-Za-z0-9._+-]', '_') + '.log')
         try {
             $h = Start-WdaDownloadProcess (Get-WdaDownloadArguments $p $partial) $log
@@ -40932,6 +41255,7 @@ function Update-WdaDownloads {
         $script:WdaDownloads[$p.key] = @{ Handle = $h; Started = (Get-WdaNow); Partial = $partial; Final = $final }
         $dl.status = 'Downloading'; $dl.startedUtc = (Get-WdaNow).ToString('o'); $dl.attempts = [int] $dl.attempts + 1; $dl.message = ''
         Add-WdaEvent $e "Download started (winget download $($p.source):$($p.packageIdentifier))"
+        if ($isAhead) { Write-WdaLog "  downloading $($e.name) ahead for the security stage (installed only by that stage, after the main deployment)" }
         $active++; $changed++
     }
     if ([string] $State['downloadBlocked'] -ne $blocked) {
@@ -40990,7 +41314,8 @@ function Complete-WdaActiveDownloads {
             $res = Get-WdaDownloadProcessResult $job.Handle
             if ($null -eq $res) { continue }
             $script:WdaDownloads.Remove($k)
-            if ($State.packages[$k]) { Complete-WdaDownloadJob $Paths $State.packages[$k] $job $res $s }
+            $e = Get-WdaDownloadEntry $State $k
+            if ($e) { Complete-WdaDownloadJob $Paths $e $job $res $s }
         }
         if ($script:WdaDownloads.Count) { Wait-Wda 5 }
     }
@@ -41003,7 +41328,8 @@ function Stop-WdaDownloads {
         $job = $script:WdaDownloads[$k]
         Stop-WdaDownloadProcess $job.Handle
         Remove-WdaCacheFolder $Paths $job.Partial
-        if ($State -and $State.packages[$k]) { $dl = Get-WdaDownload $State.packages[$k]; if ($dl.status -eq 'Downloading') { $dl.status = ''; $dl.message = 'Stopped with the engine; it starts again at the next run.' } }
+        $e = $(if ($State) { Get-WdaDownloadEntry $State $k } else { $null })
+        if ($e) { $dl = Get-WdaDownload $e; if ($dl.status -eq 'Downloading') { $dl.status = ''; $dl.message = 'Stopped with the engine; it starts again at the next run.' } }
         $script:WdaDownloads.Remove($k)
     }
 }
@@ -41780,6 +42106,8 @@ function Complete-Wda {
     param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Status, [string] $Reason, [object[]] $Queue = @(), [switch] $Quiet, [switch] $KeepTask)
     $now = (Get-WdaNow).ToString('o')
     # Engine 1.8.0: nothing downloads after the stage has finished, and no runtime phase stays open.
+    # Engine 1.12.0: a running download for the security stage finishes first (bounded; nothing is installed).
+    try { Complete-WdaPrefetchDownloads $Config $Paths $State } catch { Write-WdaLog "Downloads for the security software: $($_.Exception.Message)" 'WARN' }
     Stop-WdaDownloads $Paths $State
     if ($State['runtime'] -is [System.Collections.IDictionary]) { Close-WdaRuntimeSegment $State }
     # Engine 1.6.0: per-operation verification fields (packages and Additional Software).
@@ -43274,7 +43602,8 @@ function Invoke-WdaRun {
         Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State
         # Engine 1.8.0: installers are downloaded and verified while Windows Update works (nothing is installed).
         if ($prefetch -and (Update-WdaDownloads $Config $Paths $State $queue) -gt 0) { Save-WdaState $State $Paths; Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State }
-        Wait-Wda 60
+        # Engine 1.12.0: the download pump runs every few seconds during the wait (a finished download frees its slot at once).
+        if ($prefetch -and $script:WdaPumpContext) { Wait-WdaPumping 60 } else { Wait-Wda 60 }
         $State.gate.waitedSeconds = [int] $State.gate['waitedSeconds'] + 60
     }
 
@@ -43962,7 +44291,7 @@ exit 1
 		<File path="C:\\Windows\\Setup\\Scripts\\Applications\\applications-config.json">
 {
   "schemaVersion": 1,
-  "engineVersion": "1.11.0",
+  "engineVersion": "1.12.0",
   "dataRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder",
   "taskPath": "\\\\WindowsDeploymentBuilder\\\\",
   "taskName": "Applications",
@@ -44125,25 +44454,6 @@ exit 1
       "iconId": "notepadpp"
     },
     {
-      "key": "winget:bitwarden.bitwarden",
-      "packageIdentifier": "Bitwarden.Bitwarden",
-      "source": "winget",
-      "displayName": "Bitwarden",
-      "publisher": "Bitwarden Inc.",
-      "version": "",
-      "scope": "",
-      "interaction": "silent",
-      "after": [],
-      "method": "winget",
-      "verify": {
-        "appx": [
-          "8bitSolutionsLLC.bitwardendesktop"
-        ]
-      },
-      "tier": 1,
-      "iconId": "bitwarden"
-    },
-    {
       "key": "winget:videolan.vlc",
       "packageIdentifier": "VideoLAN.VLC",
       "source": "winget",
@@ -44207,9 +44517,6 @@ exit 1
         },
         {
           "PackageIdentifier": "Notepad++.Notepad++"
-        },
-        {
-          "PackageIdentifier": "Bitwarden.Bitwarden"
         },
         {
           "PackageIdentifier": "VideoLAN.VLC"
@@ -48701,12 +49008,52 @@ function Get-WddAppVerification {
 # Post-deployment 5: the security stage's result (contract section 5)
 # ------------------------------------------------------------------------------------------------
 
-$script:WddSecurityStates = @('protectionActive', 'installedPendingSetup', 'installedNotRegistered', 'failed', 'notSelected', 'pending', 'unverifiable')
+$script:WddSecurityStates = @('protectionActive', 'installedSupplementary', 'installedPendingSetup', 'installedNotRegistered', 'failed', 'notSelected', 'pending', 'unverifiable')
 # Worst first: the overall state of several products.
-$script:WddSecurityRank = @{ failed = 0; unverifiable = 1; installedNotRegistered = 2; installedPendingSetup = 3; pending = 4; protectionActive = 5; notSelected = 6 }
+$script:WddSecurityRank = @{ failed = 0; unverifiable = 1; installedNotRegistered = 2; installedPendingSetup = 3; pending = 4; protectionActive = 5; installedSupplementary = 5; notSelected = 6 }
 # Products whose vendor documents an account sign-in or a licence activation before protection starts
 # (see docs/post-deployment-5/security-products.md); not registered yet means setup pending, not a fault.
 $script:WddAccountSetupBrands = @('bitdefender', 'eset')
+# After deployment 6: supplementary scanners, meant to run next to Microsoft Defender Antivirus. Not
+# registered in Windows Security while Defender is verified active is their intended state
+# (installedSupplementary), never a fault. Registered (a Premium licence or trial with real-time
+# protection) makes Windows switch Defender off; the documented manual step is reported then.
+$script:WddSupplementaryBrands = @('malwarebytes')
+# The vendor-documented setting (Malwarebytes for Windows &gt; Settings &gt; Security); Malwarebytes documents
+# no installer option or managed setting for consumers, so WDB never changes it. docs/deployment-6/apps-security-findings.md
+$script:WddMalwarebytesStep = 'To keep Microsoft Defender Antivirus active with Malwarebytes as a supplement: open Malwarebytes &gt; Settings &gt; Security and turn off "Always register Malwarebytes in the Windows Security Center", then restart and check Windows Security (Virus &amp; threat protection). Ending the Premium trial (Free edition) has the same effect.'
+
+&lt;#
+    After deployment 6 (adapter, replaced by the tests): Microsoft Defender Antivirus's own status
+    (Get-MpComputerStatus, read-only): service, antivirus, real-time protection and running mode.
+#&gt;
+function Get-WddDefenderStatus {
+    $m = Get-MpComputerStatus -ErrorAction Stop
+    [ordered]@{ amServiceEnabled = [bool] $m.AMServiceEnabled; antivirusEnabled = [bool] $m.AntivirusEnabled; realTimeProtectionEnabled = [bool] $m.RealTimeProtectionEnabled; amRunningMode = [string] $m.AMRunningMode }
+}
+
+&lt;#
+    After deployment 6: Microsoft Defender Antivirus verified by its own status, not only by its
+    Windows Security registration. state: active (running mode Normal, antivirus and real-time
+    protection on), realTimeOff (Normal, real-time protection off), passive (Passive Mode / EDR block:
+    another antivirus is the active one), periodicScanning (SxS Passive: limited periodic scanning),
+    off (service or antivirus disabled, or not running) or unknown (the status could not be read).
+#&gt;
+function Get-WddDefenderResult {
+    $r = [ordered]@{ read = $false; error = ''; state = 'unknown'; amRunningMode = ''; amServiceEnabled = $null; antivirusEnabled = $null; realTimeProtectionEnabled = $null; message = '' }
+    try { $d = Get-WddDefenderStatus; $r.read = $true } catch { $r.error = [string] $_.Exception.Message; $r.message = "Microsoft Defender Antivirus: status not readable ($($r.error))."; return $r }
+    $r.amRunningMode = [string] $d['amRunningMode']; $r.amServiceEnabled = [bool] $d['amServiceEnabled']; $r.antivirusEnabled = [bool] $d['antivirusEnabled']; $r.realTimeProtectionEnabled = [bool] $d['realTimeProtectionEnabled']
+    $mode = $r.amRunningMode
+    $r.state = $(if ($mode -match '^\\s*Normal') { if ($r.amServiceEnabled -and $r.antivirusEnabled -and $r.realTimeProtectionEnabled) { 'active' } elseif ($r.amServiceEnabled -and $r.antivirusEnabled) { 'realTimeOff' } else { 'off' } }
+                 elseif ($mode -match 'SxS') { 'periodicScanning' }
+                 elseif ($mode -match 'Passive|EDR') { 'passive' }
+                 elseif (-not $r.amServiceEnabled -or -not $r.antivirusEnabled -or $mode -match 'Not running') { 'off' }
+                 else { 'unknown' })
+    $words = @{ active = 'active (running mode Normal, real-time protection on)'; realTimeOff = 'running, but real-time protection is off'; passive = "passive (running mode $mode): another antivirus is the active one, Defender does not protect in real time"
+                periodicScanning = 'limited periodic scanning only (another antivirus is registered)'; off = 'off (another antivirus is registered in Windows Security, or Defender is disabled)'; unknown = "state unknown (running mode '$mode')" }
+    $r.message = "Microsoft Defender Antivirus: $($words[$r.state])."
+    return $r
+}
 
 &lt;# The brand word of a product name ('Avira Security' -&gt; 'avira'), used to find it among the Windows Security registrations. #&gt;
 function Get-WddSecurityBrand { param([string] $Name) (([string] $Name).Trim() -split '\\s+')[0].ToLowerInvariant() -replace '[^a-z0-9]', '' }
@@ -48725,9 +49072,12 @@ function Get-WddSecurityResult {
     $sec = @(@($Snapshot.stages) | Where-Object { $_.id -eq 'security' }) | Select-Object -First 1
     $res = [ordered]@{ format = 'windows-deployment-builder/security-result'; formatVersion = 1; generatedUtc = (Get-WddNow).ToString('o'); packageId = [string] $Manifest.packageId
                        state = ''; message = ''; stage = $null; products = @(); securityCenter = [ordered]@{ read = $false; error = ''; antivirus = @() }; activeProtection = @()
-                       restartRequested = $false
+                       restartRequested = $false; defender = $null; manualSteps = @()
                        notes = @('Windows Security Center (SecurityCenter2) productState is decoded with the widely used, undocumented layout; Windows Security itself is the authority.',
-                                 'Microsoft Defender was not turned off and no exclusion was added by Windows Deployment Builder; Windows Security switches providers when a product registers.') }
+                                 'Microsoft Defender was not turned off and no exclusion was added by Windows Deployment Builder; Windows Security switches providers when a product registers.',
+                                 'Microsoft Defender Antivirus is verified with its own status (Get-MpComputerStatus: AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AMRunningMode), reported separately from the third-party product.') }
+    # After deployment 6: Defender's own status, separately from any third-party product.
+    $res.defender = Get-WddDefenderResult
     $av = $null
     try { $av = Get-WddAntivirusProducts; $av = @($av | Where-Object { $_ -is [System.Collections.IDictionary] }); $res.securityCenter.read = $true } catch { $res.securityCenter.error = [string] $_.Exception.Message }
     if ($null -ne $av) {
@@ -48738,6 +49088,7 @@ function Get-WddSecurityResult {
         $res.activeProtection = @($res.securityCenter.antivirus | Where-Object { $_.enabled } | ForEach-Object { $_.name })
     }
     $active = $(if (@($res.activeProtection).Count) { "Windows Security reports protection on: $(@($res.activeProtection) -join ', ')." } elseif ($res.securityCenter.read) { 'Windows Security reports no antivirus with protection on.' } else { "Windows Security could not be read ($($res.securityCenter.error))." })
+    $active = "$active $($res.defender.message)"
     $manualAv = @(@($Manifest['securityManual']) | Where-Object { $_ } | ForEach-Object { [string] $_ })
     if (-not $stage -and $manualAv.Count) {
         $res.state = 'manualFollowUp'
@@ -48767,9 +49118,24 @@ function Get-WddSecurityResult {
         $st = $(if ($p) { [string] $p['status'] } else { '' })
         $reg = @(@($res.securityCenter.antivirus) | Where-Object { $brand -and ([string] $_.name).ToLowerInvariant() -match [regex]::Escape($brand) })
         $e = [ordered]@{ name = $n; packageIdentifier = $(if ($p) { [string] $p['packageIdentifier'] } else { '' }); installStatus = $st; state = ''; registeredAs = (@($reg | ForEach-Object { $_.name }) -join ', '); scanner = (@($reg | ForEach-Object { $_.scanner }) -join ', '); message = '' }
+        $supplementary = $brand -in $script:WddSupplementaryBrands
+        if ($supplementary) { $e.role = 'supplementary'; $e.edition = '' }
         if (-not $p) { $e.state = 'failed'; $e.message = 'Not in the security stage''s result: it was not attempted.' }
         elseif ($st -in 'Succeeded', 'AlreadyInstalled') {
             if (-not $res.securityCenter.read) { $e.state = 'unverifiable'; $e.message = 'Installed (the engine reported it), but Windows Security could not be read to confirm its protection.' }
+            elseif ($supplementary -and @($reg | Where-Object { $_.enabled }).Count) {
+                # Registered with real-time protection on: a Premium licence or the Premium trial (WDB never enters a licence; trial and paid cannot be told apart here).
+                $e.state = 'protectionActive'; $e.edition = 'premiumOrTrial'
+                $e.message = "Installed; Windows Security reports its real-time protection on ($($e.registeredAs)): the Premium trial or a Premium licence. $($res.defender.message)"
+                if ($res.defender.state -ne 'active') {
+                    $e.message += " Malwarebytes was meant as a supplement, but while it is registered in Windows Security, Windows keeps Microsoft Defender Antivirus switched off. $script:WddMalwarebytesStep"
+                    $res.manualSteps += , [ordered]@{ product = $n; reason = 'Registered in Windows Security, so Microsoft Defender Antivirus is not active.'; step = $script:WddMalwarebytesStep }
+                }
+            }
+            elseif ($supplementary -and -not $reg.Count -and $res.defender.state -eq 'active') {
+                $e.state = 'installedSupplementary'; $e.edition = 'freeOrNotRegistered'
+                $e.message = "Installed as a supplementary scanner next to Microsoft Defender Antivirus, which stays the active antivirus (verified: running mode Normal, real-time protection on). Malwarebytes is not registered in Windows Security (the Free edition, or its registration setting is off). If a Premium trial turns on its real-time protection later, Malwarebytes can register after its next start or a restart, and Windows then switches Defender off. $script:WddMalwarebytesStep"
+            }
             elseif (@($reg | Where-Object { $_.enabled }).Count) { $e.state = 'protectionActive'; $e.message = "Installed; Windows Security reports its protection on ($($e.registeredAs))." }
             elseif ($reg.Count) { $e.state = 'installedPendingSetup'; $e.message = "Installed and registered with Windows Security ($($e.registeredAs)), but its protection is $($e.scanner): finish its setup (first start, account sign-in or activation) and check Windows Security." }
             elseif ($brand -in $script:WddAccountSetupBrands) { $e.state = 'installedPendingSetup'; $e.message = 'Installed, not registered with Windows Security yet: the vendor requires an account sign-in or activation before protection starts. Windows Deployment Builder never signs in or enters a licence.' }
@@ -48781,7 +49147,7 @@ function Get-WddSecurityResult {
     }
     $worst = @($res.products | Sort-Object { $script:WddSecurityRank[[string] $_.state] }) | Select-Object -First 1
     $res.state = $(if ($worst) { [string] $worst.state } else { 'failed' })
-    $words = @{ protectionActive = 'protection active'; installedPendingSetup = 'installed, setup pending'; installedNotRegistered = 'installed, not registered with Windows Security'; failed = 'not installed'; unverifiable = 'installed, protection not verifiable' }
+    $words = @{ protectionActive = 'protection active'; installedSupplementary = 'installed as a supplement, Microsoft Defender Antivirus active'; installedPendingSetup = 'installed, setup pending'; installedNotRegistered = 'installed, not registered with Windows Security'; failed = 'not installed'; unverifiable = 'installed, protection not verifiable' }
     $res.message = "Security software: $((@($res.products | ForEach-Object { "$($_.name) - $($words[[string] $_.state])" })) -join '; '). $active"
     return $res
 }
@@ -49659,6 +50025,8 @@ function Format-WddReport {
         $sr = $Report.securityResult
         $l.Add("Security (verified with Windows Security): $($sr.state)")
         $l.Add("  $($sr.message)")
+        if ($sr.Contains('defender') -and $sr.defender) { $l.Add("  Microsoft Defender Antivirus (Get-MpComputerStatus): $($sr.defender.state)$(if ($sr.defender.amRunningMode) { ", running mode $($sr.defender.amRunningMode)" })$(if ($null -ne $sr.defender.realTimeProtectionEnabled) { ", real-time protection $(if ($sr.defender.realTimeProtectionEnabled) { 'on' } else { 'off' })" })$(if ($sr.defender.error) { " ($($sr.defender.error))" })") }
+        foreach ($ms in @($sr['manualSteps'])) { if ($ms) { $l.Add("  MANUAL STEP ($($ms.product)): $($ms.step)") } }
         foreach ($p in @($sr.products)) { if ($p) { $l.Add("  - $($p.name): $($p.state)$(if ($p.installStatus) { " (installation $($p.installStatus))" })$(if ($p.registeredAs) { "; Windows Security: $($p.registeredAs) $($p.scanner)" }). $($p.message)") } }
         if ($sr.Contains('restartRequest') -and $sr.restartRequest) { $l.Add("  Restart requested from the deployment monitor: $($sr.restartRequest)") }
         $l.Add('')
@@ -49749,7 +50117,8 @@ function Complete-WddDeployment {
     if (Get-WddStage $Manifest 'security') {
         $secResult = Invoke-WddSecurityVerification $Manifest $Paths $State $Snapshot
         if ($secResult.state -eq 'pending') { $reason = "$reason The final security installation has not reached an outcome, so the deployment is not complete." }
-        elseif ($overall -eq 'Succeeded' -and $secResult.state -ne 'protectionActive') { $overall = 'CompletedWithFollowUp' }
+        # After deployment 6: a supplement next to a verified-active Defender is a success; a documented manual step is a follow-up.
+        elseif ($overall -eq 'Succeeded' -and ($secResult.state -notin 'protectionActive', 'installedSupplementary' -or @($secResult['manualSteps'] | Where-Object { $_ }).Count)) { $overall = 'CompletedWithFollowUp' }
     }
     # Post-deployment 5: device and graphics readiness after the drivers and the last restart (read-only).
     $readiness = $null
@@ -49802,7 +50171,9 @@ function Complete-WddDeployment {
     if ($readiness) { $report.deviceReadiness = $readiness }
     if ($secResult) {
         $report.securityResult = $secResult
-        if ($secResult.state -notin 'protectionActive', 'notSelected') { $report.remainingTasks = @(@($report.remainingTasks) + "Security: $($secResult.state). $($secResult.message)") }
+        if ($secResult.state -notin 'protectionActive', 'installedSupplementary', 'notSelected') { $report.remainingTasks = @(@($report.remainingTasks) + "Security: $($secResult.state). $($secResult.message)") }
+        # After deployment 6: a documented manual step (for example Malwarebytes registered in place of Microsoft Defender).
+        foreach ($ms in @($secResult['manualSteps'])) { if ($ms) { $report.remainingTasks = @(@($report.remainingTasks) + "Security ($($ms.product)): $($ms.reason) $($ms.step)") } }
     }
     $officeDetails = Get-WddOfficeDetails $Manifest $State $Snapshot
     if ($officeDetails) { $report.officeDetails = $officeDetails }
@@ -50855,8 +51226,43 @@ function Read-WdiShortcut {
     }
     $shell = New-Object -ComObject WScript.Shell
     $s = $shell.CreateShortcut($Path)
-    return @{ target = [string] $s.TargetPath; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation }
+    $target = [string] $s.TargetPath
+    # After deployment 6: as SYSTEM a per-user shortcut resolves into SYSTEM's profile; the path stored in the link is the real one.
+    if ($target -match '(?i)\\\\(System32|SysWOW64|Sysnative)\\\\config\\\\systemprofile\\\\') {
+        $stored = Get-WdiLinkInfoPath ([IO.File]::ReadAllBytes($Path))
+        if ($stored -and $stored -notmatch '(?i)\\\\(System32|SysWOW64|Sysnative)\\\\config\\\\systemprofile\\\\') { $target = $stored }
+    }
+    return @{ target = $target; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation }
 }
+
+&lt;#
+    After deployment 6: the absolute target path stored in the .lnk file itself (MS-SHLLINK LinkInfo:
+    LocalBasePath + CommonPathSuffix, the Unicode fields when present), or ''. Read-only parsing of the
+    file's bytes. Run as SYSTEM, WScript.Shell resolves a per-user shortcut's item ID list (a known
+    folder such as Local AppData) against SYSTEM's own profile and reports
+    C:\\Windows\\System32\\config\\systemprofile\\...; the path the installer stored in the link is the
+    user's. Nothing is rewritten: this is what the shortcut file itself says.
+#&gt;
+function Get-WdiLinkInfoPath {
+    param([byte[]] $Bytes)
+    try {
+        if ($null -eq $Bytes -or $Bytes.Length -lt 80 -or [BitConverter]::ToUInt32($Bytes, 0) -ne 0x4C) { return '' }
+        $flags = [BitConverter]::ToUInt32($Bytes, 20)
+        $o = 76
+        if ($flags -band 0x1) { $o += 2 + [BitConverter]::ToUInt16($Bytes, 76) }
+        if (-not ($flags -band 0x2) -or $o + 28 -gt $Bytes.Length) { return '' }
+        $size = [int] [BitConverter]::ToUInt32($Bytes, $o); $hdr = [BitConverter]::ToUInt32($Bytes, $o + 4); $liFlags = [BitConverter]::ToUInt32($Bytes, $o + 8)
+        if (-not ($liFlags -band 0x1) -or $size -lt 28 -or $o + $size -gt $Bytes.Length) { return '' }
+        $end = $o + $size
+        $ansi = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e -lt $end -and $Bytes[$e] -ne 0) { $e++ }; [Text.Encoding]::Default.GetString($Bytes, $At, $e - $At) }
+        $uni = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e + 1 -lt $end -and ($Bytes[$e] -ne 0 -or $Bytes[$e + 1] -ne 0)) { $e += 2 }; [Text.Encoding]::Unicode.GetString($Bytes, $At, $e - $At) }
+        if ($hdr -ge 0x24 -and $size -ge 36) { $path = (&amp; $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 28))) + (&amp; $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 32))) }
+        else { $path = (&amp; $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 16))) + (&amp; $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 24))) }
+        if ($path -match '^[A-Za-z]:\\\\' -and $path.Length -le 400) { return $path }
+        return ''
+    } catch { return '' }
+}
+
 
 &lt;# File publisher (version resource CompanyName) of a target; '' when unknown. #&gt;
 function Get-WdiPublisher {
@@ -51162,7 +51568,11 @@ if ($MyInvocation.InvocationName -ne '.' -and $OutputDirectory -ne '__dot_source
 #Requires -Version 5.1
 &lt;#
 .SYNOPSIS
-    Windows Deployment Builder - Start Menu Organizer 1.0.0.
+    Windows Deployment Builder - Start Menu Organizer 1.0.1.
+
+    1.0.1 (after deployment 6): run as SYSTEM, a per-user shortcut whose target WScript.Shell resolves
+    into SYSTEM's profile is read from the path stored in the link (LinkInfo); only a link whose stored
+    path is itself in SYSTEM's profile is a "SYSTEM-profile target".
 
 .DESCRIPTION
     Cleans and organizes the Start menu shortcuts (.lnk/.url) and their folders of the all-users
@@ -51205,7 +51615,7 @@ param(
     [string] $InputRoot
 )
 
-$script:WsmVersion = '1.0.0'
+$script:WsmVersion = '1.0.1'
 $script:WsmScriptPath = $PSCommandPath
 $script:WsmScriptRoot = $PSScriptRoot
 $script:WsmShell = $null
@@ -51330,6 +51740,13 @@ function Read-WsmShortcutFile {
     if (-not $script:WsmShell) { $script:WsmShell = New-Object -ComObject WScript.Shell }
     $s = $script:WsmShell.CreateShortcut($Path)
     $target = [string] $s.TargetPath
+    $targetSource = 'shell'
+    # After deployment 6: a target in SYSTEM's profile is how a per-user shortcut reads when the reader
+    # runs as SYSTEM; the path stored in the link (LinkInfo) is the real one, when it is outside SYSTEM's profile.
+    if ($target -match '(?i)\\\\(System32|SysWOW64|Sysnative)\\\\config\\\\systemprofile\\\\') {
+        $stored = Get-WsmLinkInfoPath ([IO.File]::ReadAllBytes($Path))
+        if ($stored -and $stored -notmatch '(?i)\\\\(System32|SysWOW64|Sysnative)\\\\config\\\\systemprofile\\\\') { $target = $stored; $targetSource = 'linkInfo' }
+    }
     if (-not $target) {
         # A .lnk to a web address keeps it in its item ID list (TargetPath is empty): read the URL text from the file bytes.
         $bytes = [IO.File]::ReadAllBytes($Path)
@@ -51339,8 +51756,37 @@ function Read-WsmShortcutFile {
             if ($text -match '(?i)\\bhttps?://[^\\x00-\\x20"&lt;&gt;]+') { $target = $Matches[0]; break }
         }
     }
-    return @{ target = $target; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation; description = [string] $s.Description }
+    return @{ target = $target; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation; description = [string] $s.Description; targetSource = $targetSource }
 }
+
+&lt;#
+    After deployment 6: the absolute target path stored in the .lnk file itself (MS-SHLLINK LinkInfo:
+    LocalBasePath + CommonPathSuffix, the Unicode fields when present), or ''. Read-only parsing of the
+    file's bytes. Run as SYSTEM, WScript.Shell resolves a per-user shortcut's item ID list (a known
+    folder such as Local AppData) against SYSTEM's own profile and reports
+    C:\\Windows\\System32\\config\\systemprofile\\...; the path the installer stored in the link is the
+    user's. Nothing is rewritten: this is what the shortcut file itself says.
+#&gt;
+function Get-WsmLinkInfoPath {
+    param([byte[]] $Bytes)
+    try {
+        if ($null -eq $Bytes -or $Bytes.Length -lt 80 -or [BitConverter]::ToUInt32($Bytes, 0) -ne 0x4C) { return '' }
+        $flags = [BitConverter]::ToUInt32($Bytes, 20)
+        $o = 76
+        if ($flags -band 0x1) { $o += 2 + [BitConverter]::ToUInt16($Bytes, 76) }
+        if (-not ($flags -band 0x2) -or $o + 28 -gt $Bytes.Length) { return '' }
+        $size = [int] [BitConverter]::ToUInt32($Bytes, $o); $hdr = [BitConverter]::ToUInt32($Bytes, $o + 4); $liFlags = [BitConverter]::ToUInt32($Bytes, $o + 8)
+        if (-not ($liFlags -band 0x1) -or $size -lt 28 -or $o + $size -gt $Bytes.Length) { return '' }
+        $end = $o + $size
+        $ansi = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e -lt $end -and $Bytes[$e] -ne 0) { $e++ }; [Text.Encoding]::Default.GetString($Bytes, $At, $e - $At) }
+        $uni = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e + 1 -lt $end -and ($Bytes[$e] -ne 0 -or $Bytes[$e + 1] -ne 0)) { $e += 2 }; [Text.Encoding]::Unicode.GetString($Bytes, $At, $e - $At) }
+        if ($hdr -ge 0x24 -and $size -ge 36) { $path = (&amp; $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 28))) + (&amp; $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 32))) }
+        else { $path = (&amp; $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 16))) + (&amp; $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 24))) }
+        if ($path -match '^[A-Za-z]:\\\\' -and $path.Length -le 400) { return $path }
+        return ''
+    } catch { return '' }
+}
+
 
 &lt;# Packaged (AppX/MSIX/Store) apps: @( @{ name; appId } ). Fixture mode reads &lt;InputRoot&gt;\\packaged-apps.json. #&gt;
 function Get-WsmPackagedApps {
@@ -51735,7 +52181,7 @@ function New-WsmEntry {
     $e = [ordered]@{
         id = ''; name = [IO.Path]::GetFileNameWithoutExtension($File.name); fileName = $File.name; ext = $File.ext; type = $type; scope = $Root.scope
         path = $File.path; relativePath = $File.rel; folder = $folder; inPrograms = $inPrograms; attributes = $File.attributes
-        target = ''; arguments = ''; workingDirectory = ''; icon = ''; description = ''; targetExists = ''
+        target = ''; targetSource = 'shell'; arguments = ''; workingDirectory = ''; icon = ''; description = ''; targetExists = ''
         publisher = ''; appId = ''; folderAppId = ''; catalogId = ''; wingetId = ''; displayName = ''; category = ''; categorySource = ''; collection = ''
         kind = ''; action = 'keep'; destination = ''; newName = ''; reason = ''; rule = ''; result = ''; error = ''
         movable = $false; loose = $false; flattened = $false; renamed = $false; categorized = $false; localized = $false; readError = ''
@@ -51744,6 +52190,8 @@ function New-WsmEntry {
         try {
             $p = Read-WsmShortcutFile $File.path
             $e.target = [string] $p.target; $e.arguments = [string] $p.arguments; $e.workingDirectory = [string] $p.workingDirectory; $e.icon = [string] $p.icon; $e.description = [string] $p.description
+            # After deployment 6: where the target came from (shell = WScript.Shell, linkInfo = the path stored in the link, read as SYSTEM).
+            if ($p.ContainsKey('targetSource') -and $p.targetSource -eq 'linkInfo') { $e.targetSource = 'linkInfo' }
         } catch { $e.readError = $_.Exception.Message; $Errors.Add("Not read: $($File.path) ($($_.Exception.Message))") }
         $e.targetExists = $(if ($e.readError) { 'unknown' } else { Get-WsmTargetState $e.target $type })
     }
@@ -51900,7 +52348,7 @@ function Invoke-WsmClassify {
     if ($E.type -eq 'other') { $E.kind = 'other'; $E.action = 'skip'; $E.reason = 'Not a shortcut: never counted as an application, never changed.'; return }
     $prot = Test-WsmProtected $E $R
     if ($prot) { $E.kind = 'protected'; $E.action = 'protect'; $E.reason = $prot; $E.rule = 'protected'; return }
-    if ($E.target -and (Test-WsmRx $R.systemProfileRx $E.target)) { $E.kind = 'systemProfileTarget'; $E.action = 'keep'; $E.rule = 'systemProfile'; $E.reason = "Target is in the SYSTEM profile (installed as SYSTEM): kept as is and reported; never rewritten."; return }
+    if ($E.target -and (Test-WsmRx $R.systemProfileRx $E.target)) { $E.kind = 'systemProfileTarget'; $E.action = 'keep'; $E.rule = 'systemProfile'; $E.reason = "The path stored in the shortcut is in the SYSTEM profile (the application was installed as SYSTEM): kept as is and reported; never rewritten."; return }
     $app = $(if ($E.appId) { $R.apps[$E.appId] } else { $null })
     # Explicit variant classifications (alternate launch modes, app-specific documentation).
     foreach ($a in @($app, $FolderApp)) {
@@ -53130,7 +53578,7 @@ if ($MyInvocation.InvocationName -ne '.') {
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\scripts\\start-menu\\start-menu-config.json">
 {
   "schemaVersion": 1,
-  "organizerVersion": "1.0.0",
+  "organizerVersion": "1.0.1",
   "mode": "Flatten",
   "options": {
     "removeUninstallers": true,
@@ -53170,8 +53618,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     "sumatrapdf",
     "notepadpp",
     "teracopy",
-    "everything",
-    "bitwarden"
+    "everything"
   ],
   "backupRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder\\\\StartMenu\\\\Backups",
   "reportRoot": "C:\\\\ProgramData\\\\WindowsDeploymentBuilder\\\\reports\\\\start-menu",
@@ -65618,30 +66065,6 @@ if ($script:WdhMain) {
         "verify": {}
       },
       {
-        "key": "winget:bitwarden.bitwarden",
-        "operationId": "app:winget:bitwarden.bitwarden",
-        "name": "Bitwarden",
-        "names": [
-          "Bitwarden"
-        ],
-        "source": "winget",
-        "packageIdentifier": "Bitwarden.Bitwarden",
-        "method": "winget",
-        "kind": "automatic",
-        "required": true,
-        "scope": "either",
-        "version": "",
-        "shortcut": "",
-        "signIn": true,
-        "instructions": "",
-        "url": "",
-        "verify": {
-          "appx": [
-            "8bitSolutionsLLC.bitwardendesktop"
-          ]
-        }
-      },
-      {
         "key": "winget:videolan.vlc",
         "operationId": "app:winget:videolan.vlc",
         "name": "VLC media player",
@@ -66227,12 +66650,12 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
   "format": "windows-deployment-builder/engine-release",
   "formatVersion": 1,
   "component": "application-engine",
-  "version": "1.11.0",
-  "releaseTag": "app-engine-1.11.0",
+  "version": "1.12.0",
+  "releaseTag": "app-engine-1.12.0",
   "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-  "sourceCommit": "bf702c397ee24dffc50738f5a5bf6d674b7d7d93",
+  "sourceCommit": "facfb789c0888d7f54bc390fb75bc9c2bfa3770f",
   "configSchemaVersion": 1,
-  "createdUtc": "2026-12-04T05:38:34Z",
+  "createdUtc": "2026-12-05T21:55:48Z",
   "signer": {
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
@@ -66242,9 +66665,9 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
     {
       "name": "ApplicationEngine.ps1",
       "packagePath": "scripts/applications/ApplicationEngine.ps1",
-      "size": 343676,
-      "sha256": "7BCC5D946886933566BAF0298744AB3616979918386438D9C5175AE2FCAE3F40",
-      "textSha256": "861E0FFABDA6B33EFEF58894076FB134D3E59FC1E151EAB2D4D1960EAEF3B817",
+      "size": 352482,
+      "sha256": "43B7CDF4D8E1AD6D8261DA199D88C980EE25EC10364047AD7E62FFAAA7FDDBFC",
+      "textSha256": "5F4F23276EFC2E30C31ADD77CD0FF74139BBC7CC6A4F63D7312A49AEB3539DB8",
       "required": true
     },
     {
@@ -66278,8 +66701,8 @@ footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 -----BEGIN SSH SIGNATURE-----
 U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg64S6CDs0oGXLfVtw5PyPreI9bL
 YW/Z4D8sKOW2tFUbgAAAASd2RiLWVuZ2luZS1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABT
-AAAAC3NzaC1lZDI1NTE5AAAAQJ4i//yM4HVsgmBgj1Tbz/Rcz/evYkQN2wYD8uMp3cT1N8
-zBdzXoSzwAvSgn/Wv2cKV2ZcGvpMjSJ+5Z0W52MwY=
+AAAAC3NzaC1lZDI1NTE5AAAAQJMA84tWOFNTBDE1wcvxaDnp66TLRGZrtVjf7ntbElTzzv
+b7F8L0IhczmNoC0lfA3uwlviLNOyo48xa+KgDC0A0=
 -----END SSH SIGNATURE-----
 		</File>
 		<File path="C:\\Windows\\Setup\\Scripts\\Deployment\\release\\allowed_signers">
@@ -66389,28 +66812,28 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "BE5BB4A8BC1E4270",
+  "packageId": "0CF1868796927985",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
     "orchestrator": "1.3.0",
     "windowsUpdateEngine": "2.4.0",
-    "applicationEngine": "1.11.0",
+    "applicationEngine": "1.12.0",
     "healthEngine": "1.5.0"
   },
   "engineRelease": {
     "component": "application-engine",
-    "version": "1.11.0",
-    "releaseTag": "app-engine-1.11.0",
+    "version": "1.12.0",
+    "releaseTag": "app-engine-1.12.0",
     "sourceRepository": "https://github.com/jdepew88/windows-automation-pipeline",
-    "sourceCommit": "bf702c397ee24dffc50738f5a5bf6d674b7d7d93",
-    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/bf702c397ee24dffc50738f5a5bf6d674b7d7d93/src/engine/applications/scripts",
-    "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.11.0",
+    "sourceCommit": "facfb789c0888d7f54bc390fb75bc9c2bfa3770f",
+    "sourceUrl": "https://github.com/jdepew88/windows-automation-pipeline/tree/facfb789c0888d7f54bc390fb75bc9c2bfa3770f/src/engine/applications/scripts",
+    "releaseUrl": "https://github.com/jdepew88/windows-automation-pipeline/releases/tag/app-engine-1.12.0",
     "configSchemaVersion": 1,
     "principal": "wdb-release",
     "namespace": "wdb-engine-release",
     "keyFingerprint": "SHA256:RafFVR+a722RY6AO6Y/Wc21KZ92/c/67AcusQIitkYs",
-    "manifestSha256": "317CC7C11DBA2F4F59808E83697C3E671384EF86C5C58A7B3A1B699CDB7B04FC",
+    "manifestSha256": "BF51214474DBB105F95606E0026B76D2CBD5F4AEA7A4C3AE060BADC4293A5912",
     "files": {
       "manifest": "release/wdb-engine-release.json",
       "signature": "release/wdb-engine-release.json.sig",
@@ -66637,19 +67060,6 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
         "requiresAttention": false
       },
       {
-        "displayName": "Bitwarden",
-        "packageIdentifier": "Bitwarden.Bitwarden",
-        "source": "winget",
-        "method": "winget",
-        "version": "",
-        "scope": "",
-        "resolution": "verified",
-        "origins": [
-          "core"
-        ],
-        "requiresAttention": false
-      },
-      {
         "displayName": "VLC media player",
         "packageIdentifier": "VideoLAN.VLC",
         "source": "winget",
@@ -66852,7 +67262,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   },
   "startMenu": {
     "enabled": true,
-    "version": "1.0.0",
+    "version": "1.0.1",
     "mode": "Flatten",
     "script": "scripts/start-menu/Organize-StartMenu.ps1",
     "rules": "scripts/start-menu/start-menu-rules.json",
@@ -67090,9 +67500,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/finalization/Complete-Deployment.ps1",
       "role": "orchestrator",
-      "size": 157247,
-      "sha256": "E7E73A7B563337D234FC76E109E015F6F39060F16A1B12BD867DA480B84425FC",
-      "textSha256": "DF6BE34398BA7A0E737FDD2EAAAC4D091E16A0AD7B57991CEB59FC895CE65508",
+      "size": 164715,
+      "sha256": "AD631C1B7F4CFD93FD1883642632E875BE573A24C87C656DF3F47EEBB001F6AF",
+      "textSha256": "811C8F6ABB485B2AE575B99BCEF0D224841FC424438B800BAEB37369BEF87CD8",
       "embedded": "Deployment\\\\scripts\\\\finalization\\\\Complete-Deployment.ps1"
     },
     {
@@ -67122,17 +67532,17 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/common/DeploymentInventory.ps1",
       "role": "orchestrator",
-      "size": 26050,
-      "sha256": "2C7A3479414843783B3B7B1617F610067A1E59F386DB98B16D99937DC26BE2B9",
-      "textSha256": "BAB93E22178F839BAFDF150BE6D9ECD127709E15B1FC8EC2BD26D4222C7EE0B0",
+      "size": 28726,
+      "sha256": "373AB0501BB0A3EF9B70E04DC8E37313E806BC9CFD08BF56CB324E53B20D8DD2",
+      "textSha256": "B3F4085D5D34D43E2832122804F50A7CB321AFB1A2E6FD488FCAD47E10700FE5",
       "embedded": "Deployment\\\\scripts\\\\common\\\\DeploymentInventory.ps1"
     },
     {
       "path": "scripts/start-menu/Organize-StartMenu.ps1",
       "role": "orchestrator",
-      "size": 111846,
-      "sha256": "6002D4828FB530A76E53CAA78E08AEB366C67D48DD79C343104609D25131DFA6",
-      "textSha256": "D1D764DD8B93A38001CD3E632D887B6935E744DFAD81B56686AAA880D2337839",
+      "size": 115284,
+      "sha256": "77F9D51ECC78D29B211F03DF1313FF2DFC9AC63AE6EDF570FEA42C50455B0040",
+      "textSha256": "7F05A4762BDBF255AD13276A5F8C8B3A8B6FBE797FE47D6D5C10986D17413F0C",
       "embedded": "Deployment\\\\scripts\\\\start-menu\\\\Organize-StartMenu.ps1"
     },
     {
@@ -67146,9 +67556,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/start-menu/start-menu-config.json",
       "role": "configuration",
-      "size": 67169,
-      "sha256": "D05252CE599E3D5628DF500A96B8886277CF59BF0A9E245ACB348DB32DDD7A66",
-      "textSha256": "0BE245C8046F91DB06B2BE48A8A68D9CE130606F1006F1974E8D847DF4C3A3DE",
+      "size": 67151,
+      "sha256": "A746C3EBF4EC909F61E4D54B288160883C4505DF7461693E1BDECB7CDA60AA1D",
+      "textSha256": "564E64004B1BF185C58A579FB7DC1D3C650DA8BE3CECAF02A99B9B7269CD969F",
       "embedded": "Deployment\\\\scripts\\\\start-menu\\\\start-menu-config.json"
     },
     {
@@ -67250,9 +67660,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/health/health-config.json",
       "role": "configuration",
-      "size": 14639,
-      "sha256": "7515E634547648BFC0518985CC0A1941A8222DEE71B90931F2D1CB488166B49E",
-      "textSha256": "47FADD0F5E7A7E7EB386027197727795A4D6C2BEEFAFD0DC3402B027B0AC5C9A",
+      "size": 13997,
+      "sha256": "DC666A5EE049AC7495D49FA061740F0A0A83DF2CDD2F13B87AB35683CDA2A9CC",
+      "textSha256": "7BE5C29B060B631A526D908F65CEF237C1811C6D81A979C70BC33AF5AEC5876E",
       "embedded": "Deployment\\\\scripts\\\\health\\\\health-config.json"
     },
     {
@@ -67266,9 +67676,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/ApplicationEngine.ps1",
       "role": "engine",
-      "size": 343676,
-      "sha256": "7BCC5D946886933566BAF0298744AB3616979918386438D9C5175AE2FCAE3F40",
-      "textSha256": "861E0FFABDA6B33EFEF58894076FB134D3E59FC1E151EAB2D4D1960EAEF3B817",
+      "size": 352482,
+      "sha256": "43B7CDF4D8E1AD6D8261DA199D88C980EE25EC10364047AD7E62FFAAA7FDDBFC",
+      "textSha256": "5F4F23276EFC2E30C31ADD77CD0FF74139BBC7CC6A4F63D7312A49AEB3539DB8",
       "embedded": "Applications\\\\ApplicationEngine.ps1"
     },
     {
@@ -67290,33 +67700,33 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/applications/applications-config.json",
       "role": "configuration",
-      "size": 6142,
-      "sha256": "858E0C1ADC0FF499A52533844977FCC5D9830F0376A41B4E67C8FE5434EB3427",
-      "textSha256": "4A4DB796356DE16CDA93A62C18E09FAEDACB77144CA859E8D0E060836382D832",
+      "size": 5658,
+      "sha256": "385E3DA73FCC3247F8DB4B7798C0805E0DF255FF4AE025E9D96D5AC9C1E1091C",
+      "textSha256": "DCE70EBF882C471A4E192231E5F8A4E54C2E7D88B7A59BA19C17BE7D59F51C46",
       "embedded": "Applications\\\\applications-config.json"
     },
     {
       "path": "scripts/applications/winget-packages.json",
       "role": "configuration",
-      "size": 1067,
-      "sha256": "821D2AE9A2B1568F335B20DD451F6B9ADE885C4B7BC158C0BCCD5D16CF74B605",
-      "textSha256": "9AD6D0F326E886AB3E13AEDA63EE7F50751D9340554969D77D9420D6BF08D7FC",
+      "size": 990,
+      "sha256": "74B506EE3842654ACB8F28624893FE426F4EB632F3C7F40E069E19E53B93875A",
+      "textSha256": "2B91338D35881B23B71D2E087EF284BAB2FEEEBC7D59C991F1C904722103C403",
       "embedded": "Applications\\\\winget-packages.json"
     },
     {
       "path": "release/wdb-engine-release.json",
       "role": "release",
       "size": 1916,
-      "sha256": "317CC7C11DBA2F4F59808E83697C3E671384EF86C5C58A7B3A1B699CDB7B04FC",
-      "textSha256": "317CC7C11DBA2F4F59808E83697C3E671384EF86C5C58A7B3A1B699CDB7B04FC",
+      "sha256": "BF51214474DBB105F95606E0026B76D2CBD5F4AEA7A4C3AE060BADC4293A5912",
+      "textSha256": "BF51214474DBB105F95606E0026B76D2CBD5F4AEA7A4C3AE060BADC4293A5912",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json"
     },
     {
       "path": "release/wdb-engine-release.json.sig",
       "role": "release",
       "size": 313,
-      "sha256": "AA8D75EE25D9357C153A65AEE109BA2895183919CCCFECDB3CE34A1F15D5B9C0",
-      "textSha256": "AA8D75EE25D9357C153A65AEE109BA2895183919CCCFECDB3CE34A1F15D5B9C0",
+      "sha256": "75A58A83C2DEF35816539B3A40DC083C3D89C0A4BE55BA1572117E382D261FEC",
+      "textSha256": "75A58A83C2DEF35816539B3A40DC083C3D89C0A4BE55BA1572117E382D261FEC",
       "embedded": "Deployment\\\\release\\\\wdb-engine-release.json.sig"
     },
     {

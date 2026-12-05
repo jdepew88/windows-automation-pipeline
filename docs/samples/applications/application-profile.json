@@ -53,13 +53,6 @@
           "scope": ""
         },
         {
-          "packageIdentifier": "Bitwarden.Bitwarden",
-          "source": "winget",
-          "displayName": "Bitwarden",
-          "version": "",
-          "scope": ""
-        },
-        {
           "packageIdentifier": "9NKSQGP7F2NH",
           "source": "msstore",
           "displayName": "WhatsApp",
