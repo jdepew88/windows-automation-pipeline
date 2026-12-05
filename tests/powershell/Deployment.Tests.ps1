@@ -999,6 +999,64 @@ Test-Scenario 'Windows Update re-check that cannot search is a follow-up, never 
     Assert-True (@((Read-WddJson $script:Paths.ReportJson).remainingTasks) -match '^Windows Update: Windows Update could not be searched again').Count 'reported'
 }
 
+Test-Scenario 'Windows Update re-check (deployment 6): only Defender definition updates after the security software never start another update cycle' {
+    Initialize-Embedded | Out-Null
+    Set-EngineResult 'windowsUpdate' 'Succeeded'
+    Set-EngineResult 'applications' 'Succeeded'
+    $script:SimOffered = @(@{ id = 'd1'; title = 'Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.0.2)'; kbs = @('KB2267602'); optional = $false; driver = $false; definition = $true })
+    $n = $script:Installers.Count
+    Assert-Equal (Invoke-WddMonitor $script:Paths) 'Completed:Succeeded' 'finished, no follow-up'
+    Assert-Equal $script:Installers.Count $n 'the Windows Update stage is not launched again'
+    Assert-Equal $script:SimOfferedCalls 1 'one read-only search'
+    $r = Read-WddJson $script:Paths.ReportJson
+    Assert-Equal "$($r.updateRecheck.status) $(@($r.updateRecheck.remaining).Count) $(@($r.updateRecheck.definitionUpdates).Count) $($r.updateRecheck.relaunches)" 'DefinitionUpdatesOnly 0 1 0' 'reported as definitions only'
+    Assert-True (-not (@($r.remainingTasks) -match '^Windows Update:').Count) 'no follow-up task'
+    Assert-True ((Get-Content -LiteralPath $script:Paths.ReportText -Raw) -match 'DefinitionUpdatesOnly: Windows Update was searched again after the stages finished: only Microsoft Defender security intelligence') 'text report'
+}
+
+Test-Scenario 'Windows Update re-check (deployment 6): an untilFinalization stage whose final verification completed is reported, never run again' {
+    Initialize-Embedded | Out-Null
+    Set-EngineResult 'windowsUpdate' 'Succeeded' @{ lifecycleMode = 'untilFinalization'; finalVerification = 'Completed' }
+    Set-EngineResult 'applications' 'Succeeded'
+    $script:SimOffered = @(
+        @{ id = 'u1'; title = '2026-12 Cumulative Update for Windows 11'; kbs = @('KB5099998'); optional = $false; driver = $false; definition = $false },
+        @{ id = 'd1'; title = 'Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.0.2)'; kbs = @('KB2267602'); optional = $false; driver = $false })
+    $n = $script:Installers.Count
+    Assert-Equal (Invoke-WddMonitor $script:Paths) 'Completed:CompletedWithFollowUp' 'finished with a follow-up'
+    Assert-Equal $script:Installers.Count $n 'never relaunched'
+    $r = Read-WddJson $script:Paths.ReportJson
+    Assert-Equal "$($r.updateRecheck.status) $(@($r.updateRecheck.remaining).Count) $($r.updateRecheck.relaunches)" 'Remaining 1 0' 'report only'
+    Assert-True ($r.updateRecheck.message -like '*completed its final verification*not run again (report only)*') $r.updateRecheck.message
+    Assert-True (@($r.remainingTasks) -match '^Windows Update: KB5099998 2026-12 Cumulative Update for Windows 11 is still offered').Count 'the cumulative update is a follow-up'
+    Assert-True (-not (@($r.remainingTasks) -match 'KB2267602').Count) 'the definition update is not'
+}
+
+Test-Scenario 'report (update engine 2.5.0): every run of the Windows Update stage, every installed update with its run, pass and search, the verification parts and the time' {
+    Initialize-Embedded | Out-Null
+    $inst = @(
+        @{ id = 'a'; title = 'Missing chipset driver (simulated)'; kbs = @(); kind = 'Driver'; pass = 'M'; run = 1; search = 1; driver = $true; atUtc = '2026-12-01T10:00:00Z' },
+        @{ id = 'b'; title = 'Windows Malicious Software Removal Tool x64 (simulated)'; kbs = @('KB890830'); kind = 'Update'; pass = 'B'; run = 1; search = 2; atUtc = '2026-12-01T10:30:00Z' },
+        @{ id = 'c'; title = 'Security Intelligence Update for Microsoft Defender Antivirus (simulated)'; kbs = @('KB2267602'); kind = 'Update'; pass = 'B'; run = 2; search = 12; atUtc = '2026-12-01T13:00:00Z' })
+    $runs = @(@{ run = 1; status = 'Succeeded'; installed = 2; reboots = 3; trigger = @{ kind = 'first' } }, @{ run = 2; status = 'Succeeded'; installed = 1; reboots = 0; trigger = @{ kind = 'continuation'; previousRun = 1 } })
+    $vs = @{ wuaVerification = 'Succeeded'; settingsRefresh = 'Unconfirmed'; remainingApplicable = 0; pendingRestart = $false; fullyVerified = $false; text = 'WUA verification succeeded (simulated); Settings refresh unconfirmed (simulated); remaining applicable updates: 0; restart pending: no. Not fully verified: see the parts above.' }
+    $tm = @{ total = @{ searching = 180; downloading = 600; installing = 1500; waitingForLock = 900; waitingForServicing = 0; confirmationWait = 240; verification = 6; settingsRefresh = 360; restarts = 1800; monitoringIdle = 3200; initialDelay = 60; networkWait = 30; wallClock = 9000 } }
+    Set-EngineResult 'windowsUpdate' 'Succeeded' @{ installed = $inst; skipped = @(); failed = @(); run = 2; runs = $runs; verificationStatus = $vs; timings = $tm; reboots = 3
+        settingsRefresh = @{ status = 'Unconfirmed'; available = $true; requested = $true; completed = $false; waitedSeconds = 180; message = 'simulated' } }
+    Set-EngineResult 'applications' 'Succeeded'
+    Invoke-WddMonitor $script:Paths | Out-Null
+    $r = Read-WddJson $script:Paths.ReportJson
+    Assert-Equal "$($r.windowsUpdate.installed) $($r.windowsUpdate.reboots) $(@($r.windowsUpdate.runs).Count) $(@($r.windowsUpdate.installedUpdates).Count)" '3 3 2 3' 'cumulative in the JSON report'
+    Assert-Equal "$($r.windowsUpdate.installedUpdates[2].run) $($r.windowsUpdate.installedUpdates[2].pass) $($r.windowsUpdate.installedUpdates[2].search)" '2 B 12' 'run, pass and search of each update'
+    Assert-Equal $r.windowsUpdate.verificationStatus.settingsRefresh 'Unconfirmed' 'verification parts'
+    $text = Get-Content -LiteralPath $script:Paths.ReportText -Raw
+    Assert-True ($text -match 'Runs: 2 \(run 1: Succeeded, installed 2, restarts 3; run 2: Succeeded, installed 1, restarts 0, started again\)') 'runs line'
+    Assert-True ($text -match 'INSTALLED  Missing chipset driver \(simulated\) \[run 1, pass M, search 1\]') 'a driver without a KB'
+    Assert-True ($text -match 'INSTALLED  KB2267602 Security Intelligence Update for Microsoft Defender Antivirus \(simulated\) \[run 2, pass B, search 12\]') 'the update of the relaunched run'
+    Assert-True ($text -match 'Settings refresh: Unconfirmed; available True, requested True, completed False, waited 180 s') 'Settings refresh state'
+    Assert-True ($text -match 'Verification: WUA verification succeeded \(simulated\); Settings refresh unconfirmed') 'verification line'
+    Assert-True ($text -match 'Time \(min, all runs\): searching 3\.0, downloading 10\.0, installing 25\.0, install lock 15\.0, Windows servicing 0\.0, confirmation and verification 4\.1, Settings refresh 6\.0, restarts 30\.0, idle monitoring 53\.3, start delay and network 1\.5, wall clock 150\.0') 'time line'
+}
+
 Test-Scenario 'progress window without elevation: SYSTEM tasks it cannot see are never reported missing; the monitor''s own finding is shown' {
     Initialize-Embedded | Out-Null
     Set-EngineStatus 'windowsUpdate' 'Installing' 'Installing 2 update(s)'

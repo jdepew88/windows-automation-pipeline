@@ -38,6 +38,6 @@ test('the Windows Update recovery download is offered and contains engine 2.3.0,
       .sort(),
   );
   const engine = new TextDecoder().decode(entries.find((e) => e.path.endsWith('WindowsUpdateEngine.ps1'))!.data);
-  expect(engine).toContain("$script:EngineVersion = '2.4.0'");
+  expect(engine).toContain("$script:EngineVersion = '2.5.0'");
   expect(engine).toContain('return , $coll');
 });

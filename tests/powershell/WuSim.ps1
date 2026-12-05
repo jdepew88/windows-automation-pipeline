@@ -63,14 +63,26 @@ function Get-WduDeviceProblems { , @($(if ($script:Sim.ContainsKey('Devices')) {
 # Engine 2.1.0: Update Orchestrator boundary (Settings > Windows Update), simulated. A scan request
 # completes by advancing the last successful scan time and makes AppearsAfterRefresh updates visible.
 function Get-WduOrchestrator { if ($script:Sim.OrchestratorAvailable) { return 'sim-orchestrator' }; return $null }
-function Get-WduOrchestratorScanTime { param($Manager) if ($Manager -ne 'sim-orchestrator') { throw 'not the simulated orchestrator' }; $script:Sim.OrchestratorTime }
+function Get-WduOrchestratorScanTime {
+    param($Manager)
+    if ($Manager -ne 'sim-orchestrator') { throw 'not the simulated orchestrator' }
+    # Engine 2.5.0: a check Windows finishes only OrchestratorDelaySeconds after the request is not visible before then.
+    if ($script:Sim.ContainsKey('OrchestratorDoneAt') -and $script:Sim.OrchestratorDoneAt -and $script:Sim.Now -lt $script:Sim.OrchestratorDoneAt) { return $script:Sim.OrchestratorPrevious }
+    $script:Sim.OrchestratorTime
+}
 function Start-WduOrchestratorScan {
     param($Manager)
     if ($Manager -ne 'sim-orchestrator') { throw 'not the simulated orchestrator' }
     $script:Sim.OrchestratorScans++
     if ($script:Sim.OrchestratorRefuses) { throw 'Simulated refusal' }
     foreach ($u in @($script:Sim.Updates)) { if ($u.ContainsKey('AppearsAfterRefresh')) { $u.AppearsAfterRefresh = $false } }
-    if ($script:Sim.OrchestratorCompletes) { $script:Sim.OrchestratorTime = $script:Sim.Now.AddSeconds(30) }
+    if ($script:Sim.OrchestratorCompletes) {
+        if ($script:Sim.ContainsKey('OrchestratorDelaySeconds')) {
+            $script:Sim.OrchestratorPrevious = $script:Sim.OrchestratorTime
+            $script:Sim.OrchestratorDoneAt = $script:Sim.Now.AddSeconds($script:Sim.OrchestratorDelaySeconds)
+            $script:Sim.OrchestratorTime = $script:Sim.OrchestratorDoneAt
+        } else { $script:Sim.OrchestratorTime = $script:Sim.Now.AddSeconds(30) }
+    }
     # Windows' own installer starts after the check (an unmanaged computer installs by itself).
     if ($script:Sim.ContainsKey('BusyAfterScan')) { $script:Sim.Busy = $script:Sim.BusyAfterScan }
 }
@@ -79,6 +91,8 @@ function Test-WduOrchestratorScanning { param($Manager) $false }
 function Get-WduAvailableUpdates {
     param([hashtable] $Config)
     $script:Sim.Searches++
+    # Engine 2.5.0 timings: a search, download or installation may take simulated time.
+    if ($script:Sim.ContainsKey('SearchSeconds')) { $script:Sim.Now = $script:Sim.Now.AddSeconds($script:Sim.SearchSeconds) }
     if ($script:Sim.ScanThrows -gt 0) { $script:Sim.ScanThrows--; throw (New-Object System.Runtime.InteropServices.COMException('Simulated scan failure', [int] $script:Sim.ScanHResult)) }
     $list = @($script:Sim.Updates | Where-Object {
         -not $_.Installed -and -not $_.Gone -and $script:Sim.Boots -ge $_.AppearsAfterReboot -and ($Config.drivers -ne 'exclude' -or -not $_.IsDriver) -and
@@ -91,6 +105,7 @@ function Invoke-WduDownload {
     param([object[]] $Updates)
     $out = @{}
     $script:Sim.DownloadCalls += , @($Updates | ForEach-Object { $_.Kbs[0] })
+    if ($script:Sim.ContainsKey('DownloadSeconds')) { $script:Sim.Now = $script:Sim.Now.AddSeconds($script:Sim.DownloadSeconds) }
     foreach ($u in $Updates) {
         if (-not $u.ContainsKey('DownloadCalls')) { $u.DownloadCalls = 0 }
         $u.DownloadCalls++
@@ -106,6 +121,7 @@ function Invoke-WduInstall {
     if ($script:Sim.InstallThrows) { throw 'Simulated unexpected engine error' }
     $out = @{ RebootRequired = $false; Results = @{} }
     $script:Sim.InstallBatches += , @($Updates | ForEach-Object { $_.Kbs[0] })
+    if ($script:Sim.ContainsKey('InstallSeconds')) { $script:Sim.Now = $script:Sim.Now.AddSeconds($script:Sim.InstallSeconds) }
     # Engine 2.0.0: the adapter's own call failed (what engines 1.0-1.3 did on every call: 0x80131508 at the Updates setter).
     if ($script:Sim.EngineException -gt 0) {
         $script:Sim.EngineException--
@@ -193,4 +209,33 @@ function Invoke-Boots {
 }
 
 function Get-Result { param([hashtable] $Config) Get-Content -LiteralPath (Join-Path $Config.dataRoot 'Updates\result.json') -Raw | ConvertFrom-Json }
+
+<# Engine 2.5.0: the deployment identity the engine reads (<dataRoot>\state\deployment.json), simulated. #>
+function Set-SimDeployment {
+    param([hashtable] $Config, [string] $PackageId = 'SIMPACKAGE0001', [string] $InitializedUtc = '2026-10-19T11:00:00.0000000Z', [string] $StageMessage = '')
+    $d = Join-Path $Config.dataRoot 'state'
+    New-Item -ItemType Directory -Path $d -Force | Out-Null
+    $o = [ordered]@{ packageId = $PackageId; initializedUtc = $InitializedUtc; stages = [ordered]@{ windowsUpdate = [ordered]@{ message = $StageMessage } } }
+    Set-Content -LiteralPath (Join-Path $d 'deployment.json') -Value ($o | ConvertTo-Json -Depth 5)
+}
+
+<#
+    Engine 2.5.0: what Install-UpdateEngine.ps1 does to the files when a stage is launched again (step
+    2): state.json is kept as previous-state.json, state/result/status are archived, the done marker,
+    the ready marker and the restart request are removed. No task is registered (simulated).
+#>
+function Invoke-SimReinstall {
+    param([hashtable] $Config)
+    $dir = Join-Path $Config.dataRoot 'Updates'
+    $stamp = $script:Sim.Now.ToString('yyyyMMddHHmmss')
+    foreach ($name in 'state.json', 'result.json', 'status.json') {
+        $p = Join-Path $dir $name
+        if (Test-Path -LiteralPath $p) {
+            if ($name -eq 'state.json') { Copy-Item -LiteralPath $p -Destination (Join-Path $dir 'previous-state.json') -Force }
+            Move-Item -LiteralPath $p -Destination (Join-Path $dir "$name.$stamp.bak") -Force
+        }
+    }
+    foreach ($f in 'windows-update.done', 'windows-update.ready.json', 'restart-requests\windowsUpdate.json') { $q = Join-Path (Join-Path $Config.dataRoot 'state') $f; if (Test-Path -LiteralPath $q) { Remove-Item -LiteralPath $q -Force } }
+    $script:Sim.TaskRemoved = $false
+}
 function Test-Marker { param([hashtable] $Config) Test-Path -LiteralPath (Join-Path $Config.dataRoot 'state\windows-update.done') }

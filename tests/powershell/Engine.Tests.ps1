@@ -312,7 +312,7 @@ $tests['engine 2.3.0: waits while servicing is busy (Windows Update installer, t
     $r = Get-Result $c
     Assert-Equal "$($r.servicingWaits.waits) $($r.servicingWaits.waitedSeconds)" '1 120' 'servicing wait recorded'
     Assert-True ([string] $r.servicingWaits.lastReason -like '*MSI*') 'reason recorded'
-    Assert-Equal $r.engineVersion '2.4.0' 'engine version'
+    Assert-Equal $r.engineVersion '2.5.0' 'engine version'
 }
 
 $tests['engine 2.3.0: servicing still busy after servicingWaitMinutes: not final, no attempt used, installed at the next start'] = {
@@ -773,7 +773,7 @@ $tests['engine 2.1.0 standard mode: every category installed (previews and optio
     $r = Get-Result $c
     Assert-Equal (@($r.installed | ForEach-Object { $_.kbs[0] } | Sort-Object) -join ',') 'DRV0001,DRV0002,KB2267602,KB5990001,KB5990002,KB5990003,KB5990004,KB5990005,KB890830' 'everything but the firmware'
     Assert-True (@($r.skipped | Where-Object { $_.kbs[0] -eq 'DRV0003' -and $_.reason -eq 'firmware (never installed automatically)' -and $_.class -eq 'firmware' }).Count -eq 1) 'firmware excluded and reported'
-    Assert-Equal "$($r.policy.previewUpdates) $($r.engineVersion)" 'True 2.4.0' 'policy and version recorded'
+    Assert-Equal "$($r.policy.previewUpdates) $($r.engineVersion)" 'True 2.5.0' 'policy and version recorded'
     Assert-Equal (@($r.installed | Where-Object { $_.preview } | ForEach-Object { $_.class } | Sort-Object) -join ',') 'dotnetPreview,windowsPreview' 'previews marked in the installed list'
     Assert-Equal $r.updateState 'UpToDateUnderPolicy' 'the firmware stays offered: up to date under the selected policy'
     Assert-Equal "$($r.summary.installed) $($r.summary.excluded) $($r.summary.previewsExcluded) $($r.summary.remaining)" '9 1 0 0' 'summary counts'
@@ -845,7 +845,7 @@ $tests['engine 2.1.0 Settings refresh: after the last pass the Update Orchestrat
     Assert-Equal $script:Sim.Busy 0 'the installer was idle before the next search'
 }
 
-$tests['engine 2.1.0 Settings refresh makes a new update applicable: it is installed, a second refresh follows, then verification (bounded)'] = {
+$tests['engine 2.1.0 Settings refresh makes a new update applicable: it is installed, the check after it is confirmed, then verification (bounded)'] = {
     $late = New-SimUpdate KB5990009 -Title '2026-11 Cumulative Update for .NET Framework (KB5990009)'
     $late.AppearsAfterRefresh = $true
     Reset-Sim @((New-SimUpdate KB5990002), $late)
@@ -853,8 +853,11 @@ $tests['engine 2.1.0 Settings refresh makes a new update applicable: it is insta
     Assert-Equal (Invoke-WduMain $c) 'Finished:Succeeded' 'outcome'
     $r = Get-Result $c
     Assert-Equal (@($r.installed | ForEach-Object { $_.kbs[0] } | Sort-Object) -join ',') 'KB5990002,KB5990009' 'the update found by the refresh was installed'
-    Assert-Equal "$($script:Sim.OrchestratorScans) $($r.settingsRefresh.attempt)" '2 2' 'two refreshes at most'
+    # Engine 2.5.0: the request without waiting (first empty search) made it applicable before the
+    # bounded check; the installation needed one more request, and one bounded check confirmed it.
+    Assert-Equal "$($script:Sim.OrchestratorScans) $($r.settingsRefresh.attempt) $($r.settingsRefresh.status)" '2 1 Confirmed' 'requests and checks stay bounded'
     Assert-Equal $r.updateState 'UpToDate' 'up to date'
+    Assert-Equal "$($r.verificationStatus.wuaVerification) $($r.verificationStatus.settingsRefresh) $($r.verificationStatus.fullyVerified)" 'Succeeded Confirmed True' 'fully verified'
 }
 
 $tests['engine 2.1.0 Settings refresh unavailable or refused: honest message, the WUA verification still decides, never a failure'] = {

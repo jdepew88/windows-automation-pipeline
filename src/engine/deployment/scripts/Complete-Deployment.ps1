@@ -984,6 +984,11 @@ function New-WddReport {
         # failures), readiness, passes, restarts, drivers with their devices and the final verification.
         if ($r) {
             foreach ($k in 'engineVersion', 'category', 'technicianAction', 'stopReason', 'readiness', 'passes', 'restarts', 'failedByCategory', 'drivers', 'verification', 'notAttempted', 'updateState', 'updateStateText', 'summary', 'settingsRefresh', 'ledger', 'startedUtc', 'finishedUtc') { if ($r.ContainsKey($k)) { $wuReport[$k] = $r[$k] } }
+            # Update engine 2.5.0: the cumulative record over every run of the stage (relaunches
+            # included), every installed update with its run, pass and search, the parts of the
+            # verification and where the time went.
+            foreach ($k in 'run', 'runs', 'runStartedUtc', 'verificationStatus', 'timings', 'earlierRunFailures') { if ($r.ContainsKey($k)) { $wuReport[$k] = $r[$k] } }
+            $wuReport.installedUpdates = @(@($r['installed']) | Where-Object { $_ -is [System.Collections.IDictionary] } | ForEach-Object { [ordered]@{ title = [string] $_['title']; kbs = @($_['kbs']); kind = [string] $_['kind']; pass = [string] $_['pass']; run = $(if ($_['run']) { [int] $_['run'] } else { 1 }); search = $_['search']; atUtc = [string] $_['atUtc']; driver = [bool] $_['driver'] } })
             $wuReport.engineExceptions = @(@($r['engineExceptions']) | Where-Object { $_ } | ForEach-Object { [ordered]@{ operation = $_['operation']; type = $_['type']; hresult = $_['hresult']; message = $_['message']; line = $_['line']; statement = $_['statement']; updates = @($_['updates']) } })
             if ($r['technicianAction']) { $remaining += "Windows Update: $($r['technicianAction'])" }
             if ($r['verification'] -and $r['verification']['devicesWithProblems']) { $wuReport.devicesAfterUpdates = @($r['verification']['devicesWithProblems']).Count }
@@ -1270,6 +1275,10 @@ function Format-WddReport {
         $w = $Report.windowsUpdate
         $l.Add("  Result: $($w.status) ($($w.state)). $($w.reason)")
         $l.Add("  Installed: $($w.installed)  Skipped by policy: $($w.skipped)  Restarts: $($w.reboots)")
+        # Update engine 2.5.0: every run of the stage and every update installed during the deployment.
+        if ($w.Contains('runs') -and @($w.runs).Count -gt 1) { $l.Add("  Runs: $(@($w.runs).Count) (" + ((@($w.runs) | ForEach-Object { "run $($_['run']): $($_['status']), installed $($_['installed']), restarts $($_['reboots'])$(if ($_['trigger'] -and [string] $_['trigger']['kind'] -eq 'continuation') { ', started again' })" }) -join '; ') + ')') }
+        if ($w.Contains('installedUpdates')) { foreach ($u in @($w.installedUpdates)) { $kb = (@($u.kbs) | Where-Object { $_ }) -join ', '; $l.Add("  INSTALLED  $(if ($kb) { "$kb " })$($u.title) [run $($u.run), pass $($u.pass)$(if ($null -ne $u.search -and "$($u.search)") { ", search $($u.search)" })]") } }
+        if ($w.Contains('earlierRunFailures')) { foreach ($f in @($w.earlierRunFailures)) { $l.Add("  EARLIER FAILURE  $((@($f['kbs']) -join ', ')) $($f['title']) (run $($f['run']), $($f['lastHResult'])); not offered as applicable in the last run") } }
         # Update engine 2.2.0: the reconciled ledger (every offered update in one group); older results: the two counters, named.
         if ($w.Contains('ledger') -and $w.ledger) {
             $lg = $w.ledger; $in = $lg['installed']
@@ -1289,7 +1298,12 @@ function Format-WddReport {
         # Engine 2.1.0: the truthful final state and the Settings refresh (never claimed as seen in Settings).
         if ($w.Contains('updateState') -and $w.updateState) { $l.Add("  Update state: $($w.updateState). $($w.updateStateText)") }
         if ($w.Contains('summary') -and $w.summary) { $sm = $w.summary; $l.Add("  Counts: installed $($sm['installed']), superseded $($sm['superseded']), not applicable $($sm['notApplicable']), excluded by policy $($sm['excluded']) (previews $($sm['previewsExcluded'])), download failed $($sm['downloadFailed']), install failed $($sm['installFailed']), remaining $($sm['remaining'])") }
-        if ($w.Contains('settingsRefresh') -and $w.settingsRefresh) { $sr = $w.settingsRefresh; $l.Add("  Settings refresh: available $($sr['available']), requested $($sr['requested']), completed $($sr['completed']); Settings page display not verified. $($sr['message'])") }
+        if ($w.Contains('settingsRefresh') -and $w.settingsRefresh) { $sr = $w.settingsRefresh; $l.Add("  Settings refresh: $(if ($sr['status']) { "$($sr['status']); " })available $($sr['available']), requested $($sr['requested']), completed $($sr['completed'])$(if ($null -ne $sr['waitedSeconds']) { ", waited $($sr['waitedSeconds']) s" }); Settings page display not verified. $($sr['message'])") }
+        if ($w.Contains('verificationStatus') -and $w.verificationStatus) { $l.Add("  Verification: $($w.verificationStatus['text'])") }
+        if ($w.Contains('timings') -and $w.timings -and $w.timings['total']) {
+            $tt = $w.timings['total']; $min = { param($v) if ($null -eq $v) { '-' } else { '{0:0.0}' -f ([double] $v / 60) } }
+            $l.Add("  Time (min, all runs): searching $(& $min $tt['searching']), downloading $(& $min $tt['downloading']), installing $(& $min $tt['installing']), install lock $(& $min $tt['waitingForLock']), Windows servicing $(& $min $tt['waitingForServicing']), confirmation and verification $(& $min ([double] $tt['confirmationWait'] + [double] $tt['verification'])), Settings refresh $(& $min $tt['settingsRefresh']), restarts $(& $min $tt['restarts']), idle monitoring $(& $min $tt['monitoringIdle']), start delay and network $(& $min ([double] $tt['initialDelay'] + [double] $tt['networkWait'])), wall clock $(& $min $tt['wallClock'])")
+        }
         if ($w.Contains('requiresInteraction')) { foreach ($f in @($w.requiresInteraction)) { $l.Add("  PERSON  $((@($f.kbs) -join ', ')) $($f.title): needs a person to install it") } }
     } else { $l.Add('  Not part of this deployment.') }
     $l.Add('')

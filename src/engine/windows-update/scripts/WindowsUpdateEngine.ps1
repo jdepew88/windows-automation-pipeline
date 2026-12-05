@@ -145,6 +145,36 @@
         WaitingForRestart; it continues after the restart. Without restartOwner it restarts itself.
       - Searches and downloads never hold the install lock; only each installation batch does, so
         the application engine can install in between.
+
+    Engine 2.5.0 (deployment 6: cumulative record, bounded Settings refresh, timings):
+      - Cumulative record: a run started again in the same deployment (the orchestrator's re-check,
+        Resume-Deployment -RestartStage, the recovery tool's stage restart) continues the record of
+        the earlier runs instead of starting from zero. Install-UpdateEngine.ps1 still archives
+        state.json/result.json/status.json (*.bak) and also keeps state.json as previous-state.json;
+        the new run imports it when both belong to the same deployment (packageId and
+        initializedUtc of <dataRoot>\state\deployment.json, read-only). installed[], restarts[],
+        passes[], searches[], the offered updates and the ledger are then cumulative; every record
+        carries its run number; result.json adds run, runs[] (one summary per run), runStartedUtc,
+        earlierRunFailures[] and counts.installedThisRun. reboots and starts in result.json and
+        status.json are cumulative; the reboot limit still counts the current run. Without a
+        deployment identity (a manual installation, tests) nothing is carried over. A continuation
+        run skips initialDelaySeconds (the session is long settled).
+      - Settings refresh: the Update Orchestrator scan is requested without waiting at the first
+        empty search of the final verification, so it runs while the confirmation search runs; the
+        bounded check afterwards (settingsRefreshMinutes, now 3; polled every
+        settingsRefreshPollSeconds) waits only for what is left. A last successful orchestrator scan
+        that is newer than the last installation (and not older than settingsRefreshFreshMinutes) is
+        AlreadyCurrent: no request, no wait. settingsRefresh.status is Confirmed, AlreadyCurrent,
+        Unconfirmed, Refused or NotAvailable. Deployment 6 waited 12.9 and 15.0 minutes here.
+      - result.json verificationStatus separates what is known: the WUA verification (final search),
+        the Settings refresh, remaining applicable updates and a pending restart; fullyVerified is
+        true only when all four are good. An "up to date" updateStateText says when Settings did not
+        confirm a check.
+      - Timings (result.json timings, seconds): per run and in total, time spent searching,
+        downloading, installing, waiting for the install lock, waiting for Windows servicing,
+        confirmation waits, verification, the Settings refresh, restarts (request to resume), idle
+        monitoring, the initial delay and the network wait; per pass (download, install, lock and
+        servicing seconds in passes[]) and per search (durationSeconds in searches[]).
 #>
 [CmdletBinding()]
 param(
@@ -156,7 +186,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '2.4.0'
+$script:EngineVersion = '2.5.0'
 # Engine 2.4.0: when this run began, and whether it did active work (searching or installing).
 $script:WduRunStart = $null
 $script:WduActiveRun = $false
@@ -404,7 +434,10 @@ $script:ConfigDefaults = @{
     # Engine 2.1.0: $null = follow optionalUpdates (a configuration written before schema 10).
     previewUpdates       = $null
     settingsRefresh      = $true
-    settingsRefreshMinutes = 15
+    # Engine 2.5.0: a bounded check (was 15 minutes of waiting); the request is made earlier, without waiting.
+    settingsRefreshMinutes = 3
+    settingsRefreshPollSeconds = 10
+    settingsRefreshFreshMinutes = 180    # an orchestrator scan newer than the last installation and this recent needs no new request
     microsoftUpdate      = $false
     maxReboots           = 10
     maxAttemptsPerUpdate = 3
@@ -448,6 +481,8 @@ $script:ConfigDefaults = @{
     searchReason                = ''                     # forces the reason of every search record (Retry Windows Update: recovery)
     restartRequestWaitMinutes   = 120                    # a restart request not honoured in this boot after this long ends the wait
     restartRequestFinalizeWaitMinutes = 30               # the same while the deployment finalizes (0 = at once)
+    # Engine 2.5.0
+    carryOverRuns               = $true                  # a run started again in the same deployment continues the earlier record
 }
 
 function Get-WduConfig {
@@ -524,8 +559,10 @@ function Set-WduStatus {
     if ($script:WduPhase -ne $Phase -or -not $script:WduPhaseSince) { $script:WduPhase = $Phase; $script:WduPhaseSince = (Get-WduNow).ToString('o') }
     $o.phaseSinceUtc = $script:WduPhaseSince
     if ($State) {
-        $o.starts = $State.starts
-        $o.reboots = $State.reboots
+        # Engine 2.5.0: cumulative over the runs of this deployment (the current run apart).
+        $o.starts = [int] $State['priorStarts'] + [int] $State.starts
+        $o.reboots = [int] $State['priorReboots'] + [int] $State.reboots
+        $o.run = [Math]::Max(1, [int] $State['run'])
         $o.installed = @($State.installed).Count
         # Engine 2.2.0: separate, named counters (never "x / y" of different sets).
         $o.discovered = @($State.offered.Keys).Count
@@ -617,6 +654,20 @@ function New-WduState {
         devices         = $null   # latest device report { atUtc, inventoryAvailable, count, stillMissing[] }
         deviceSignature = ''      # devices that need a driver, as of the last search
         driverDecisions = @{}     # driver update id -> { title, hardwareID, device, need, decision }
+        # Engine 2.5.0: the runs of this deployment (cumulative record) and timings
+        run             = 1       # this run's number in the deployment (2 and more: continued after a relaunch)
+        deploymentId    = ''      # packageId|initializedUtc of <dataRoot>\state\deployment.json ('' = none)
+        history         = @()     # summaries of the earlier runs of this deployment
+        priorReboots    = 0       # restarts of the earlier runs
+        priorStarts     = 0
+        deploymentFirstStartUtc = $null
+        runTrigger      = $null   # why this run started { kind first|continuation, message }
+        runInstalledStart = 0     # installed[] entries carried over from earlier runs
+        timings         = @{}     # seconds of this run by activity (Add-WduTime)
+        idleSinceUtc    = $null   # Monitoring began (idle until the next active run)
+        settingsRequest = $null   # an Update Orchestrator scan requested without waiting { requestedUtc, before, when }
+        settingsRequests = 0      # scan requests made in this run (bounded)
+        finishedUtc     = $null   # when this run wrote its final result
     }
 }
 
@@ -634,8 +685,9 @@ function Read-WduState {
     if ($null -eq $s.attempts) { $s.attempts = @{} }
     if ($null -eq $s.offered -or $s.offered -isnot [hashtable]) { $s.offered = @{} }
     $s.installed = @($s.installed | Where-Object { $_ })
-    foreach ($k in 'passes', 'engineExceptions', 'restarts', 'searches') { $s[$k] = @($s[$k] | Where-Object { $_ }) }
+    foreach ($k in 'passes', 'engineExceptions', 'restarts', 'searches', 'history') { $s[$k] = @($s[$k] | Where-Object { $_ }) }
     if ($s.driverDecisions -isnot [hashtable]) { $s.driverDecisions = @{} }
+    if ($s.timings -isnot [hashtable]) { $s.timings = @{} }
     return $s
 }
 
@@ -1729,7 +1781,7 @@ function Start-WduSearchRecord {
     $ids = @(@($State.searches) | Where-Object { $_ -is [System.Collections.IDictionary] } | ForEach-Object { [int] $_['id'] })
     $id = 1 + $(if ($ids.Count) { [int] ($ids | Measure-Object -Maximum).Maximum } else { 0 })
     $rec = [ordered]@{ id = $id; reason = $Reason; startedUtc = (Get-WduNow).ToString('o'); completedUtc = $null; found = 0; eligible = 0; installed = 0; drivers = 0
-        optional = 0; previews = 0; excludedByPolicy = 0; failed = 0; restartRequired = $false; error = ''; boot = (Get-WdbBootTime) }
+        optional = 0; previews = 0; excludedByPolicy = 0; failed = 0; restartRequired = $false; error = ''; boot = (Get-WdbBootTime); run = (Get-WduRunNumber $State); durationSeconds = $null }
     $keep = [Math]::Max(10, [int] $Config.maxSearchRecords)
     $State.searches = @(@(@($State.searches) | Where-Object { $_ }) + @($rec) | Select-Object -Last $keep)
     $State.lastSearchUtc = $rec.startedUtc
@@ -1742,6 +1794,8 @@ function Complete-WduSearchRecord {
     if (-not $Record) { return }
     $now = (Get-WduNow).ToString('o')
     $Record.completedUtc = $now
+    # Engine 2.5.0: how long the search took (timings.searching, searches[].durationSeconds).
+    try { $d = Get-WduSecondsSince (ConvertTo-WduDate $Record['startedUtc']); $Record.durationSeconds = [Math]::Round($d, 1); Add-WduTime $State 'searching' $d } catch { }
     if ($ErrorText) { $Record.error = $ErrorText; return }
     $Record.found = @($Updates | Where-Object { $_ }).Count
     if ($Plan) {
@@ -1863,6 +1917,8 @@ function Enter-WduMonitoring {
     $now = Get-WduNow
     if (-not $State.monitoring) { $State.monitoringSinceUtc = $now.ToString('o') }
     $State.monitoring = $true
+    # Engine 2.5.0: idle until the next active run (timings.monitoringIdle).
+    if (-not $State['idleSinceUtc']) { $State.idleSinceUtc = $now.ToString('o') }
     $State.nextSearchUtc = $now.AddHours([double] $Config.recheckIntervalHours).ToString('o')
     $State.nextSearchReason = ''
     $State.pass = ''
@@ -1888,7 +1944,8 @@ function Request-WduOrchestratorRestart {
     $req = [ordered]@{ owner = 'windowsUpdate'; reason = $Reason; requestedUtc = (Get-WduNow).ToString('o'); bootTimeUtc = (Get-WdbBootTime); resume = 'search' }
     $State.pendingRestart = $req
     $State.nextSearchReason = 'afterRestart'
-    $State.restarts = @(@($State.restarts) + @([ordered]@{ atUtc = $req.requestedUtc; reason = $Reason; pass = $State.pass; number = [int] $State.reboots + 1; requestedFrom = 'orchestrator' }))
+    # Engine 2.5.0: numbered over the deployment, with its run and the boot it was requested in (restart timing).
+    $State.restarts = @(@($State.restarts) + @([ordered]@{ atUtc = $req.requestedUtc; reason = $Reason; pass = $State.pass; number = [int] $State['priorReboots'] + [int] $State.reboots + 1; requestedFrom = 'orchestrator'; run = (Get-WduRunNumber $State); boot = $req.bootTimeUtc }))
     if ($script:WduSearch) { $script:WduSearch.restartRequired = $true }
     Save-WduState $State $Paths
     try {
@@ -1906,6 +1963,252 @@ function Request-WduOrchestratorRestart {
 }
 
 # ------------------------------------------------------------------------------------------------
+# Engine 2.5.0: cumulative record across the runs of one deployment, timings, verification status
+# ------------------------------------------------------------------------------------------------
+
+# Activities timed in every run (seconds), in report order.
+$script:WduTimingKeys = @('initialDelay', 'networkWait', 'searching', 'downloading', 'waitingForLock', 'waitingForServicing', 'installing', 'retryWait', 'confirmationWait', 'verification', 'settingsRefresh', 'restarts', 'monitoringIdle')
+
+<# The run a record (installed, pass, restart, search) belongs to; records written before 2.5.0 belong to run 1. #>
+function Get-WduRecordRun { param($Record) if ($Record -is [System.Collections.IDictionary] -and $Record['run']) { return [int] $Record['run'] }; return 1 }
+
+function Get-WduRunNumber { param($State) return [Math]::Max(1, [int] $State['run']) }
+
+function Get-WduSecondsSince { param([DateTime] $Since) return [Math]::Max(0, ((Get-WduNow) - $Since).TotalSeconds) }
+
+<# Adds seconds to an activity of this run; with -PassKey also to the record of the current pass. #>
+function Add-WduTime {
+    param([hashtable] $State, [string] $Key, [double] $Seconds, [string] $PassKey = '')
+    if ($Seconds -le 0) { return }
+    if ($State['timings'] -isnot [hashtable]) { $State.timings = @{} }
+    $State.timings[$Key] = [Math]::Round([double] $State.timings[$Key] + $Seconds, 1)
+    if ($PassKey -and $State['pass']) {
+        $run = Get-WduRunNumber $State
+        $p = @(@($State.passes) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['pass'] -eq [string] $State.pass -and (Get-WduRecordRun $_) -eq $run } | Select-Object -Last 1)
+        if ($p.Count) { $p[0][$PassKey] = [Math]::Round([double] $p[0][$PassKey] + $Seconds, 1) }
+    }
+}
+
+<# The timings of one run in report order, with the wall clock and what no activity accounts for. #>
+function ConvertTo-WduTimingRecord {
+    param($Timings, [string] $StartedUtc, [string] $FinishedUtc)
+    $o = [ordered]@{}
+    $sum = 0.0
+    foreach ($k in $script:WduTimingKeys) {
+        $v = [Math]::Round([double] $(if ($Timings -is [System.Collections.IDictionary]) { $Timings[$k] } else { 0 }), 1)
+        $o[$k] = $v; $sum += $v
+    }
+    $wall = $null
+    try { if ($StartedUtc -and $FinishedUtc) { $wall = [Math]::Round(((ConvertTo-WduDate $FinishedUtc) - (ConvertTo-WduDate $StartedUtc)).TotalSeconds, 1) } } catch { }
+    $o.wallClock = $wall
+    $o.unaccounted = $(if ($null -ne $wall) { [Math]::Round([Math]::Max(0, $wall - $sum), 1) } else { $null })
+    return $o
+}
+
+<#
+    result.json timings: this run, every run and the total (seconds by activity, wall clock and what
+    no activity accounts for), per pass (download, install, install lock, servicing) and the searches.
+#>
+function Get-WduTimingsView {
+    param([hashtable] $State, $Current)
+    $keys = @($script:WduTimingKeys) + 'wallClock'
+    $total = [ordered]@{}
+    foreach ($k in $keys) { $total[$k] = 0.0 }
+    $perRun = @()
+    foreach ($r in @(@(@($State['history']) | Where-Object { $_ }) + @($Current))) {
+        $t = $r['timings']
+        $rec = [ordered]@{ run = $r['run']; status = $r['status'] }
+        foreach ($k in $keys + 'unaccounted') {
+            $v = $(if ($t -is [System.Collections.IDictionary]) { $t[$k] } else { $null })
+            $rec[$k] = $v
+            if ($k -ne 'unaccounted' -and $null -ne $v) { $total[$k] = [Math]::Round([double] $total[$k] + [double] $v, 1) }
+        }
+        $perRun += $rec
+    }
+    $sum = 0.0
+    foreach ($k in $script:WduTimingKeys) { $sum += [double] $total[$k] }
+    $total.unaccounted = [Math]::Round([Math]::Max(0, [double] $total.wallClock - $sum), 1)
+    $perPass = @(@($State.passes) | Where-Object { $_ -is [System.Collections.IDictionary] -and [string] $_['pass'] -ne 'D' } | ForEach-Object {
+        [ordered]@{ run = (Get-WduRecordRun $_); pass = [string] $_['pass']; updates = @($_['updates']).Count; downloadSeconds = [double] $_['downloadSeconds']; installSeconds = [double] $_['installSeconds']; lockWaitSeconds = [double] $_['lockWaitSeconds']; servicingWaitSeconds = [double] $_['servicingWaitSeconds'] } })
+    $durations = @(@($State.searches) | Where-Object { $_ -is [System.Collections.IDictionary] -and $null -ne $_['durationSeconds'] } | ForEach-Object { [double] $_['durationSeconds'] })
+    [ordered]@{
+        unit = 'seconds'
+        note = 'Measured by the engine: searching, downloading and installing are the Windows Update calls; waitingForLock is the install lock shared with the application engine; waitingForServicing is Windows installing by itself or a Windows Installer (MSI) installation; restarts run from the request to the engine resuming after the restart; monitoringIdle is the time between searches while the deployment works on other stages.'
+        thisRun = $Current['timings']
+        total = $total
+        perRun = @($perRun)
+        perPass = @($perPass)
+        searches = [ordered]@{ count = @(@($State.searches) | Where-Object { $_ }).Count; timed = $durations.Count; totalSeconds = [Math]::Round([double] ($durations | Measure-Object -Sum).Sum, 1); longestSeconds = $(if ($durations.Count) { [Math]::Round([double] ($durations | Measure-Object -Maximum).Maximum, 1) } else { 0 }) }
+    }
+}
+
+<# The last time this engine installed an update (all runs of the deployment), or $null. #>
+function Get-WduLastInstallUtc {
+    param([hashtable] $State)
+    $last = $null
+    foreach ($i in @($State.installed | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['atUtc'] })) {
+        try { $t = ConvertTo-WduDate $i['atUtc']; if (-not $last -or $t -gt $last) { $last = $t } } catch { }
+    }
+    return $last
+}
+
+<#
+    A summary of one run for runs[] (result.json) and the history carried to the next run: when it
+    ran, its final status (Interrupted when it never finished), why it started, what it installed,
+    restarts, searches, what was given up, the Settings refresh and its timings.
+#>
+function New-WduRunSummary {
+    param([hashtable] $State, [string] $Status, [string] $FinishedUtc)
+    $run = Get-WduRunNumber $State
+    $mine = @(@($State.installed) | Where-Object { $_ -is [System.Collections.IDictionary] -and (Get-WduRecordRun $_) -eq $run })
+    $failed = @()
+    foreach ($id in @($State.attempts.Keys)) {
+        $a = $State.attempts[$id]
+        if ($a -isnot [System.Collections.IDictionary]) { continue }
+        if (-not ($a['gaveUp'] -or $a['interaction']) -or [string] $a['lastResult'] -in 'Succeeded', 'SucceededWithErrors') { continue }
+        $failed += [ordered]@{ id = [string] $id; title = [string] $a['title']; kbs = @($a['kbs']); attempts = [int] $a['count']; lastResult = [string] $a['lastResult']; lastHResult = [string] $a['lastHResult']; category = [string] $a['lastCategory']; needsPerson = [bool] $a['interaction'] }
+    }
+    $sr = $State['settingsRefresh']
+    [ordered]@{
+        run = $run
+        startedUtc = $State.firstStartUtc
+        finishedUtc = $FinishedUtc
+        status = $(if ($Status) { $Status } else { 'Interrupted' })
+        trigger = $State['runTrigger']
+        starts = [int] $State.starts
+        reboots = [int] $State.reboots
+        installed = $mine.Count
+        drivers = @($mine | Where-Object { $_['driver'] }).Count
+        installedUpdates = @($mine | ForEach-Object { "$((@($_['kbs']) -join ',')) $($_['title'])".Trim() })
+        failed = @($failed)
+        searches = @(@($State.searches) | Where-Object { $_ -is [System.Collections.IDictionary] -and (Get-WduRecordRun $_) -eq $run }).Count
+        finalization = $(if ($State['finalization'] -is [System.Collections.IDictionary]) { [string] $State.finalization['status'] } else { '' })
+        settingsRefresh = $(if ($sr -is [System.Collections.IDictionary]) { $(if ($sr['status']) { [string] $sr['status'] } elseif ($sr['completed']) { 'Confirmed' } elseif ($sr['requested']) { 'Unconfirmed' } else { 'NotAvailable' }) } else { '' })
+        timings = (ConvertTo-WduTimingRecord $State['timings'] ([string] $State.firstStartUtc) $FinishedUtc)
+    }
+}
+
+<# The deployment this run belongs to (<dataRoot>\state\deployment.json, read-only): Id = packageId|initializedUtc ('' = none), and the stage's launch message. #>
+function Get-WduDeploymentInfo {
+    param([hashtable] $Config)
+    $out = @{ Id = ''; StageMessage = '' }
+    $f = Join-Path (Join-Path $Config.dataRoot 'state') 'deployment.json'
+    if (-not (Test-Path -LiteralPath $f)) { return $out }
+    $d = $null
+    try { $d = Read-WduJson $f } catch { return $out }
+    if ($d -isnot [hashtable] -or -not $d['packageId']) { return $out }
+    $out.Id = "$($d['packageId'])|$($d['initializedUtc'])"
+    try { if ($d['stages'] -is [hashtable] -and $d.stages['windowsUpdate'] -is [hashtable]) { $out.StageMessage = [string] $d.stages.windowsUpdate['message'] } } catch { }
+    return $out
+}
+
+<#
+    Engine 2.5.0: at the first start of a run, continues the record of an earlier run of the same
+    deployment (Install-UpdateEngine.ps1 keeps its state as previous-state.json). Carried over:
+    installed updates, offered updates and driver decisions (the ledger), the attempts of installed
+    updates, restarts, passes and searches (each tagged with its run), the restart and start counts
+    and the summaries of the earlier runs. Not carried over: attempts of failed updates (a new run
+    tries them again; the earlier failures stay in the run summaries), readiness, engine exceptions,
+    finalization, the reboot limit. The file is consumed once (the *.bak archive keeps a copy).
+    Returns $true when the record was continued.
+#>
+function Import-WduPreviousRun {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State)
+    $info = Get-WduDeploymentInfo $Config
+    $State.deploymentId = $info.Id
+    $State.runTrigger = [ordered]@{ kind = 'first'; message = '' }
+    $file = Join-Path $Paths.Root 'previous-state.json'
+    if (-not (Test-Path -LiteralPath $file)) { return $false }
+    try {
+        $prev = $null
+        try { $prev = Read-WduJson $file } catch { Write-WduLog "The earlier run's state (previous-state.json) is unreadable ($($_.Exception.Message)); this run starts a new record." 'WARN'; return $false }
+        if ($prev -isnot [hashtable] -or -not $prev['firstStartUtc']) { return $false }
+        if (-not $Config['carryOverRuns']) { Write-WduLog 'carryOverRuns is off: this run starts a new record (the earlier one stays in the *.bak archive).'; return $false }
+        if (-not $info.Id -or [string] $prev['deploymentId'] -ne $info.Id) {
+            Write-WduLog "The earlier Windows Update record belongs to $(if (-not $info.Id) { 'no known deployment' } else { 'another deployment' }); this run starts a new record (the earlier one stays in the *.bak archive)."
+            return $false
+        }
+        $fresh = New-WduState
+        foreach ($k in @($fresh.Keys)) { if (-not $prev.ContainsKey($k) -or $null -eq $prev[$k]) { $prev[$k] = $fresh[$k] } }
+        if ($prev.attempts -isnot [hashtable]) { $prev.attempts = @{} }
+        $prevRun = Get-WduRunNumber $prev
+        $prevFinished = $(foreach ($k in 'finishedUtc', 'lastHeartbeatUtc', 'lastProgressUtc', 'lastSearchUtc') { if ($prev[$k]) { [string] $prev[$k]; break } })
+        $tag = { param($List, [int] $N) , @(@($List) | Where-Object { $_ -is [System.Collections.IDictionary] } | ForEach-Object { if (-not $_['run']) { $_['run'] = $N }; $_ }) }
+        $State.run = $prevRun + 1
+        $State.history = @(@(@($prev['history']) | Where-Object { $_ }) + @(New-WduRunSummary $prev ([string] $prev['final']) ([string] $prevFinished)))
+        $list = & $tag $prev['installed'] $prevRun; $State.installed = @($list)
+        $State.runInstalledStart = @($State.installed).Count
+        $list = & $tag $prev['restarts'] $prevRun; $State.restarts = @($list)
+        $list = & $tag $prev['passes'] $prevRun; $State.passes = @($list)
+        $list = & $tag $prev['searches'] $prevRun; $State.searches = @($list)
+        if ($prev['offered'] -is [hashtable]) { $State.offered = $prev.offered }
+        if ($prev['driverDecisions'] -is [hashtable]) { $State.driverDecisions = $prev.driverDecisions }
+        foreach ($id in @($prev.attempts.Keys)) {
+            $a = $prev.attempts[$id]
+            if ($a -is [hashtable] -and [string] $a['lastResult'] -in 'Succeeded', 'SucceededWithErrors') { $State.attempts[$id] = $a }
+        }
+        $State.priorReboots = [int] $prev['priorReboots'] + [int] $prev['reboots']
+        $State.priorStarts = [int] $prev['priorStarts'] + [int] $prev['starts']
+        $State.deploymentFirstStartUtc = $(if ($prev['deploymentFirstStartUtc']) { $prev['deploymentFirstStartUtc'] } else { $prev['firstStartUtc'] })
+        $State.lastSuccessfulSearchUtc = $prev['lastSuccessfulSearchUtc']
+        $State.runTrigger = [ordered]@{ kind = 'continuation'; previousRun = $prevRun; previousStatus = $(if ($prev['final']) { [string] $prev['final'] } else { 'Interrupted' }); message = $(if ($info.StageMessage) { $info.StageMessage } else { 'The Windows Update stage was started again.' }) }
+        Write-WduLog ("Continuing this deployment's Windows Update record: run {0} (earlier runs: {1}; installed so far {2}, restarts so far {3}). Started again: {4}" -f $State.run, @($State.history).Count, @($State.installed).Count, $State.priorReboots, $State.runTrigger.message)
+        return $true
+    } finally {
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    }
+}
+
+<# A restart this engine asked for has happened (a new boot): when it resumed, and how long it took (request to resume). #>
+function Complete-WduRestartTiming {
+    param([hashtable] $State, [string] $Boot)
+    $list = @(@($State.restarts) | Where-Object { $_ -is [System.Collections.IDictionary] })
+    if (-not $list.Count) { return }
+    $last = $list[-1]
+    if ($last['resumedUtc'] -or -not $last['boot'] -or (Test-WduSameBoot ([string] $last['boot']) $Boot)) { return }
+    $last['resumedUtc'] = (Get-WduNow).ToString('o')
+    try {
+        $s = Get-WduSecondsSince (ConvertTo-WduDate $last['atUtc'])
+        $last['seconds'] = [Math]::Round($s, 1)
+        Add-WduTime $State 'restarts' $s
+    } catch { }
+}
+
+<#
+    Engine 2.5.0: what the final verification established, kept apart (contract: never "fully
+    updated" when one part is missing): the WUA verification (the engine's final search), the
+    Settings refresh, remaining applicable updates and a pending restart.
+#>
+function Get-WduVerificationStatus {
+    param([hashtable] $Config, [string] $Status, [System.Collections.IDictionary] $Result)
+    $v = $(if ($Result.Contains('verification')) { $Result['verification'] } else { $null })
+    $sm = $Result['summary']
+    $sr = $Result['settingsRefresh']
+    $wua = $(if ($v) { 'Succeeded' } elseif ($Status -in 'Failed', 'Offline') { 'Incomplete' } else { 'NotRun' })
+    $srs = $(if (-not $Config['settingsRefresh']) { 'Disabled' } elseif ($sr -isnot [System.Collections.IDictionary]) { 'NotRequested' } elseif ($sr['status']) { [string] $sr['status'] } elseif ($sr['completed']) { 'Confirmed' } elseif ($sr['requested']) { 'Unconfirmed' } else { 'NotAvailable' })
+    # Given up or needing a person, of another kind (a retry's selection), and applicable but not installed.
+    $remaining = $(if ($sm -is [System.Collections.IDictionary]) { [int] $sm['remaining'] + [int] $sm['notSelected'] } else { 0 })
+    $remaining += $(if ($v -and $v['ledger'] -is [System.Collections.IDictionary]) { [int] $v['ledger']['remaining'] } elseif ($sm -is [System.Collections.IDictionary]) { [int] $sm['notAttempted'] } else { 0 })
+    $pending = [bool] (($sm -is [System.Collections.IDictionary] -and $sm['awaitingRestart']) -or $Result.Contains('restartRequired'))
+    $settingsOk = $srs -in 'Confirmed', 'AlreadyCurrent'
+    $full = ($wua -eq 'Succeeded' -and $remaining -eq 0 -and -not $pending -and $settingsOk -and $Status -eq 'Succeeded')
+    $srText = switch ($srs) {
+        'Confirmed' { 'Settings refresh confirmed (Windows Update completed a check after the request)' }
+        'AlreadyCurrent' { 'Settings refresh not needed (Windows Update had already checked after the last installation)' }
+        'Unconfirmed' { 'Settings refresh unconfirmed (requested; Windows did not report a completed check within the bounded wait)' }
+        'Refused' { 'Settings refresh refused by Windows' }
+        'NotAvailable' { 'Settings refresh not available on this Windows version' }
+        'Disabled' { 'Settings refresh turned off' }
+        default { 'Settings refresh not requested (the final verification did not reach it)' }
+    }
+    $text = "$(if ($wua -eq 'Succeeded') { 'WUA verification succeeded (the final search through the Windows Update Agent)' } else { "WUA verification $($wua.ToLowerInvariant()) (no final search result)" }); $srText; remaining applicable updates: $remaining; restart pending: $(if ($pending) { 'yes' } else { 'no' })."
+    $text += $(if ($full) { ' Fully verified.' } else { ' Not fully verified: see the parts above.' })
+    [ordered]@{ wuaVerification = $wua; wuaVerifiedUtc = $(if ($v) { $v['atUtc'] } else { $null }); settingsRefresh = $srs
+        settingsLastCheckUtc = $(if ($sr -is [System.Collections.IDictionary]) { $(if ($sr['lastSuccessfulScanAfter']) { $sr['lastSuccessfulScanAfter'] } else { $sr['lastSuccessfulScanBefore'] }) } else { $null })
+        remainingApplicable = $remaining; pendingRestart = $pending; fullyVerified = $full; text = $text }
+}
+
+# ------------------------------------------------------------------------------------------------
 # Outcomes
 # ------------------------------------------------------------------------------------------------
 
@@ -1919,10 +2222,14 @@ function Complete-Wdu {
         reason        = $Reason
         engineVersion = $script:EngineVersion
         computer      = $env:COMPUTERNAME
-        startedUtc    = $State.firstStartUtc
+        # Engine 2.5.0: cumulative over the runs of this deployment (the first run's start, every
+        # start and restart, every installed update with its run); runStartedUtc is this run's start.
+        startedUtc    = $(if ($State['deploymentFirstStartUtc']) { $State.deploymentFirstStartUtc } else { $State.firstStartUtc })
         finishedUtc   = $now
-        starts        = $State.starts
-        reboots       = $State.reboots
+        starts        = [int] $State['priorStarts'] + [int] $State.starts
+        reboots       = [int] $State['priorReboots'] + [int] $State.reboots
+        run           = (Get-WduRunNumber $State)
+        runStartedUtc = $State.firstStartUtc
         installed     = @($State.installed)
         failed        = @(if ($Plan) { @($Plan.GaveUp) + @(if ($Plan.ContainsKey('AfterRestart')) { $Plan.AfterRestart }) })
         skipped       = @(if ($Plan) { $Plan.Skipped })
@@ -1972,6 +2279,11 @@ function Complete-Wdu {
         $result.updateStateText = "A restart is still required to finish installing updates ($($Plan.RestartRequired['reason'])); the engine did not restart the computer."
         $result.summary.awaitingRestart = $true
     }
+    # Engine 2.5.0: the parts of the verification apart; "up to date" never hides an unconfirmed Settings refresh.
+    $result.verificationStatus = Get-WduVerificationStatus $Config $Status $result
+    if ($result.updateState -in 'UpToDate', 'UpToDateUnderPolicy', 'PreviewUpdatesExcluded' -and $result.verificationStatus.settingsRefresh -notin 'Confirmed', 'AlreadyCurrent', 'Disabled') {
+        $result.updateStateText += " Settings > Windows Update did not confirm a check after the last installation (Settings refresh: $($result.verificationStatus.settingsRefresh)), so it may show an older ""Last checked"" time; the WDB search through the Windows Update Agent is the verification."
+    }
     # Engine 2.4.0: lifecycle, search records, device report, ready marker, finalization.
     if (-not $State['readyMarker']) {
         Write-WduReadyMarker $Config $Paths $State "Windows Update stage finished ($Status) before its readiness passes completed: $Reason" -Degraded:($Status -notin 'Succeeded', 'CompletedWithFollowUp', 'CompletedWithFailures')
@@ -1995,6 +2307,20 @@ function Complete-Wdu {
     $result.policy.lifecycle = [string] $Config.lifecycle
     $result.policy.recheckIntervalHours = $Config['recheckIntervalHours']
     $result.policy.restartOwner = [string] $Config['restartOwner']
+    # Engine 2.5.0: every run of this deployment (earlier ones carried over), what failed in an earlier
+    # run and was not installed since, and where the time went.
+    $run = Get-WduRunNumber $State
+    $State.finishedUtc = $now
+    $current = New-WduRunSummary $State $Status $now
+    $result.runs = @(@(@($State['history']) | Where-Object { $_ }) + @($current))
+    $result.counts.runs = @($result.runs).Count
+    $result.counts.installedThisRun = [int] $current.installed
+    $installedIds = @{}
+    foreach ($i in @($State.installed | Where-Object { $_ -is [System.Collections.IDictionary] })) { $installedIds[[string] $i['id']] = $true }
+    $nowFailed = @{}
+    foreach ($f in @($result.failed) + @($result.requiresInteraction)) { if ($f -is [System.Collections.IDictionary] -and $f['id']) { $nowFailed[[string] $f['id']] = $true } }
+    $result.earlierRunFailures = @(foreach ($h in @($State['history'])) { foreach ($f in @($h['failed'])) { if ($f -is [System.Collections.IDictionary] -and -not $installedIds.ContainsKey([string] $f['id']) -and -not $nowFailed.ContainsKey([string] $f['id'])) { $o = [ordered]@{ run = $h['run'] }; foreach ($k in $f.Keys) { $o[$k] = $f[$k] }; $o } } })
+    $result.timings = Get-WduTimingsView $State $current
     Write-WduJson $Paths.Result $result
     $State.final = $Status
     Save-WduState $State $Paths
@@ -2004,7 +2330,10 @@ function Complete-Wdu {
     }
     $level = switch ($Status) { 'Succeeded' { 'INFO' } 'CompletedWithFailures' { 'WARN' } 'CompletedWithFollowUp' { 'WARN' } default { 'ERROR' } }
     Write-WduLog ("UPDATE STATE: {0}. {1}" -f $result.updateState, $result.updateStateText)
-    Write-WduLog ("FINISHED: {0}. {1} Installed {2} (optional {3}, drivers {4}), failed {5}, need a person {6}, skipped {7}, reboots {8}." -f $Status, $Reason, @($result.installed).Count, $result.counts.installedOptional, $result.counts.installedDrivers, @($result.failed).Count, @($result.requiresInteraction).Count, @($result.skipped).Count, $State.reboots) $level
+    Write-WduLog ("FINISHED: {0}. {1} Installed {2} (optional {3}, drivers {4}), failed {5}, need a person {6}, skipped {7}, reboots {8}.{9}" -f $Status, $Reason, @($result.installed).Count, $result.counts.installedOptional, $result.counts.installedDrivers, @($result.failed).Count, @($result.requiresInteraction).Count, @($result.skipped).Count, $result.reboots, $(if ($run -gt 1) { " Over $run runs of this deployment; this run installed $($result.counts.installedThisRun) and restarted $($State.reboots) time(s)." } else { '' })) $level
+    Write-WduLog ("VERIFICATION: {0}" -f $result.verificationStatus.text)
+    $tt = $result.timings.thisRun
+    Write-WduLog ("TIME (this run, s): searching {0}, downloading {1}, installing {2}, install lock {3}, servicing {4}, confirmation {5}, verification {6}, Settings refresh {7}, restarts {8}, monitoring {9}, wall clock {10}." -f $tt.searching, $tt.downloading, $tt.installing, $tt.waitingForLock, $tt.waitingForServicing, $tt.confirmationWait, $tt.verification, $tt.settingsRefresh, $tt.restarts, $tt.monitoringIdle, $tt.wallClock)
     foreach ($f in $result.failed) { Write-WduLog ("  FAILED   {0} {1} ({2} attempts, last {3} {4}) [{5}]" -f ($f.kbs -join ','), $f.title, $f.attempts, $f.lastResult, (Get-WduHResultText ([string] $f.lastHResult)), $f['category']) 'WARN' }
     foreach ($x in @($State.engineExceptions)) { Write-WduLog ("  ENGINE   {0}" -f (Format-WduException $x)) 'WARN' }
     foreach ($f in $result.requiresInteraction) { Write-WduLog ("  PERSON   {0} {1}: {2}" -f ($f.kbs -join ','), $f.title, $f.reason) 'WARN' }
@@ -2067,7 +2396,9 @@ function Request-WduReboot {
     # Engine 2.4.0: the deployment orchestrator owns restarts (schema 16 packages, untilFinalization).
     if ([string] $Config['restartOwner'] -eq 'orchestrator') { return Request-WduOrchestratorRestart $Config $Paths $State $Reason }
     # Never restart while an application is being installed.
+    $t0 = Get-WduNow
     $lock = Enter-WduInstallLockFair $Config ([int] $Config.lockWaitMinutes * 60)
+    Add-WduTime $State 'waitingForLock' (Get-WduSecondsSince $t0)
     if (-not $lock) {
         Write-WduLog "Restart deferred ($Reason): another installation holds the install lock. Trying again at the next start." 'WARN'
         Set-WduStatus 'RebootDeferred' $Reason $State
@@ -2075,7 +2406,7 @@ function Request-WduReboot {
     }
     try {
         $State.reboots = [int] $State.reboots + 1
-        $State.restarts = @(@($State.restarts) + @([ordered]@{ atUtc = (Get-WduNow).ToString('o'); reason = $Reason; pass = $State.pass; number = $State.reboots }))
+        $State.restarts = @(@($State.restarts) + @([ordered]@{ atUtc = (Get-WduNow).ToString('o'); reason = $Reason; pass = $State.pass; number = [int] $State['priorReboots'] + [int] $State.reboots; run = (Get-WduRunNumber $State); boot = (Get-WdbBootTime) }))
         $State.nextSearchReason = 'afterRestart'
         if ($script:WduSearch) { $script:WduSearch.restartRequired = $true }
         Save-WduState $State $Paths
@@ -2137,7 +2468,8 @@ function Invoke-WduReadiness {
     }
     $pending = [bool] (Test-WduRebootPending)
     if ($null -eq $r['rebootPendingAtStart']) { $r.rebootPendingAtStart = $pending }
-    if ($pending -and $Config.readinessRestart -and -not $r['restartDone'] -and @($State.installed).Count -eq 0) {
+    # Engine 2.5.0: "before installing anything" in this run (updates of earlier runs do not count).
+    if ($pending -and $Config.readinessRestart -and -not $r['restartDone'] -and (@($State.installed).Count - [int] $State['runInstalledStart']) -le 0) {
         $r.restartDone = $true
         Save-WduState $State $Paths
         Write-WduLog 'Readiness: Windows already has a restart pending; restarting once before installing anything.'
@@ -2311,55 +2643,149 @@ function Test-WduSettingsRefreshDue {
     return ($n -lt 2 -and @($State.installed).Count -gt [int] $State['installedAtRefresh'])
 }
 
+<#
+    Engine 2.5.0: whether the Update Orchestrator's last successful scan already reflects this
+    deployment: newer than the last installation by this engine (all runs), not before the
+    deployment's first start, and not older than settingsRefreshFreshMinutes. Settings then shows a
+    "Last checked" time after everything WDB installed, so no new request is needed.
+#>
+function Test-WduSettingsCurrent {
+    param([hashtable] $Config, [hashtable] $State, $ScanTime)
+    if ($ScanTime -isnot [DateTime]) { return $false }
+    $fresh = [double] $Config['settingsRefreshFreshMinutes']
+    if ($fresh -gt 0 -and ((Get-WduNow) - $ScanTime).TotalMinutes -gt $fresh) { return $false }
+    $last = Get-WduLastInstallUtc $State
+    if ($last -and $ScanTime -le $last) { return $false }
+    $start = $(if ($State['deploymentFirstStartUtc']) { $State.deploymentFirstStartUtc } else { $State['firstStartUtc'] })
+    try { if ($start -and $ScanTime -lt (ConvertTo-WduDate $start)) { return $false } } catch { }
+    return $true
+}
+
+<#
+    Engine 2.5.0: asks the Update Orchestrator to scan WITHOUT waiting (at the first empty search of
+    the final verification), so the scan runs while the engine's confirmation search runs. Nothing is
+    requested when the orchestrator's last scan is already current, when a request made after the
+    last installation is still pending, or after 4 requests in this run. Invoke-WduSettingsRefresh
+    later checks the result, bounded.
+#>
+function Request-WduSettingsRefresh {
+    param([hashtable] $Config, [hashtable] $State, [string] $When)
+    if (-not $Config['settingsRefresh'] -or [int] $State['settingsRequests'] -ge 4) { return }
+    $m = Get-WduOrchestrator
+    if (-not $m) { return }
+    $before = Get-WduOrchestratorScanTime $m
+    if (Test-WduSettingsCurrent $Config $State $before) { return }
+    $pending = $State['settingsRequest']
+    $last = Get-WduLastInstallUtc $State
+    if ($pending -is [System.Collections.IDictionary] -and $pending['requestedUtc']) {
+        $at = $(try { ConvertTo-WduDate $pending['requestedUtc'] } catch { $null })
+        # A request made after the last installation (or in the same instant, after it) is still pending.
+        if ($at -and (-not $last -or $at -ge $last)) { return }
+    }
+    $State.settingsRequests = 1 + [int] $State['settingsRequests']
+    try {
+        Start-WduOrchestratorScan $m
+        $State.settingsRequest = [ordered]@{ requestedUtc = (Get-WduNow).ToString('o'); before = $(if ($before) { $before.ToString('o') } else { $null }); when = $When }
+        Write-WduLog "Settings refresh requested without waiting ($When); its result is checked after the confirmation search (at most $($Config.settingsRefreshMinutes) min)."
+    } catch {
+        $State.settingsRequest = [ordered]@{ requestedUtc = $null; before = $(if ($before) { $before.ToString('o') } else { $null }); when = $When; refused = "$($_.Exception.Message)" }
+        Write-WduLog "Settings refresh request refused by Windows ($When): $($_.Exception.Message)" 'WARN'
+    }
+}
+
+<#
+    Engine 2.5.0: the bounded Settings refresh check before the last search. Confirmed when the
+    orchestrator's last successful scan time advanced past the time before the request (an earlier
+    request without waiting, or one made now); AlreadyCurrent when it was already newer than the last
+    installation (no request, no wait); otherwise it polls every settingsRefreshPollSeconds for at
+    most settingsRefreshMinutes and reports Unconfirmed (Windows may still finish the check later;
+    the engine's own final search is the verification). Refused and NotAvailable are reported as such.
+#>
 function Invoke-WduSettingsRefresh {
     param([hashtable] $Config, [hashtable] $State)
+    $t0 = Get-WduNow
     $State.settingsRefreshes = 1 + [int] $State['settingsRefreshes']
     $State.installedAtRefresh = @($State.installed).Count
     $rec = [ordered]@{
-        api = 'Windows.Management.Update.WindowsUpdateManager (Update Orchestrator)'; available = $false; requested = $false; completed = $false
+        api = 'Windows.Management.Update.WindowsUpdateManager (Update Orchestrator)'; status = ''; available = $false; requested = $false; completed = $false
         requestedUtc = $null; completedUtc = $null; lastSuccessfulScanBefore = $null; lastSuccessfulScanAfter = $null
-        settingsDisplayVerified = $false; attempt = [int] $State.settingsRefreshes; message = ''
+        settingsDisplayVerified = $false; attempt = [int] $State.settingsRefreshes; requestedWithoutWaiting = $false; waitedSeconds = 0
+        boundSeconds = [Math]::Max(1, [int] ([double] $Config.settingsRefreshMinutes * 60)); message = ''
     }
-    Set-WduStatus 'RefreshingSettings' 'Asking Windows Update (Settings) to check for updates.' $State
+    Set-WduStatus 'RefreshingSettings' 'Checking that Windows Update (Settings) has checked for updates (bounded).' $State
     # Saved before the wait: a restart or a stop during it never repeats the request (bounded at two).
     if ($script:WduStatePaths) { Save-WduState $State $script:WduStatePaths }
+    $pending = $State['settingsRequest']
+    $State.settingsRequest = $null
     $m = Get-WduOrchestrator
     if (-not $m) {
+        $rec.status = 'NotAvailable'
         $why = $(if ($script:WduOrchestratorError -and $script:WduOrchestratorError -ne 'missing') { "Windows Update's orchestrator API could not be used ($($script:WduOrchestratorError))." } else { 'Not available on this Windows version (Windows.Management.Update needs Windows 11 24H2 or later).' })
         $rec.message = "$why The engine's own final search is the verification; Settings may show an older ""Last checked"" time until Windows checks by itself."
     } else {
         $rec.available = $true
-        $before = Get-WduOrchestratorScanTime $m
-        if ($before) { $rec.lastSuccessfulScanBefore = $before.ToString('o') }
-        try {
-            Start-WduOrchestratorScan $m
-            $rec.requested = $true
-            $rec.requestedUtc = (Get-WduNow).ToString('o')
-        } catch { $rec.message = "Windows refused the scan request: $($_.Exception.Message)" }
+        $now = Get-WduOrchestratorScanTime $m
+        $last = Get-WduLastInstallUtc $State
+        $usable = ($pending -is [System.Collections.IDictionary] -and $pending['requestedUtc'] -and -not $pending['refused'])
+        if ($usable) {
+            $at = $(try { ConvertTo-WduDate $pending['requestedUtc'] } catch { $null })
+            if (-not $at -or ($last -and $at -lt $last)) { $usable = $false }
+        }
+        $baseline = $null
+        if ($usable) {
+            $rec.requested = $true; $rec.requestedWithoutWaiting = $true; $rec.requestedUtc = [string] $pending['requestedUtc']
+            if ($pending['before']) { $baseline = ConvertTo-WduDate $pending['before']; $rec.lastSuccessfulScanBefore = $baseline.ToString('o') }
+        } elseif (Test-WduSettingsCurrent $Config $State $now) {
+            $rec.status = 'AlreadyCurrent'; $rec.completed = $true
+            $rec.lastSuccessfulScanBefore = $now.ToString('o'); $rec.lastSuccessfulScanAfter = $now.ToString('o')
+            $rec.message = "Windows Update (the Update Orchestrator that Settings uses) last checked for updates at $($now.ToString('o')), after the last installation; no new check was needed. Whether the Settings page shows it is not observed by the engine."
+        } else {
+            if ($now) { $baseline = $now; $rec.lastSuccessfulScanBefore = $now.ToString('o') }
+            try {
+                Start-WduOrchestratorScan $m
+                $rec.requested = $true
+                $rec.requestedUtc = (Get-WduNow).ToString('o')
+                $State.settingsRequests = 1 + [int] $State['settingsRequests']
+            } catch { $rec.status = 'Refused'; $rec.message = "Windows refused the scan request: $($_.Exception.Message)" }
+        }
+        if ($pending -is [System.Collections.IDictionary] -and $pending['refused'] -and -not $rec.requested -and -not $rec.status) {
+            $rec.status = 'Refused'; $rec.message = "Windows refused the scan request: $($pending['refused'])"
+        }
         if ($rec.requested) {
-            $polls = [Math]::Max(1, [int] $Config.settingsRefreshMinutes * 6)
-            for ($i = 0; $i -lt $polls; $i++) {
-                Wait-Wdu 10
+            $poll = [Math]::Max(1, [int] $Config.settingsRefreshPollSeconds)
+            $waited = 0
+            while ($true) {
                 $after = Get-WduOrchestratorScanTime $m
-                if ($after -and (-not $before -or $after -gt $before) -and -not (Test-WduOrchestratorScanning $m)) {
-                    $rec.completed = $true
+                if ($after -and (-not $baseline -or $after -gt $baseline)) {
+                    $rec.status = 'Confirmed'; $rec.completed = $true
                     $rec.completedUtc = (Get-WduNow).ToString('o')
                     $rec.lastSuccessfulScanAfter = $after.ToString('o')
+                    $rec.scanningAtCompletion = [bool] (Test-WduOrchestratorScanning $m)
                     break
                 }
+                if ($waited -ge $rec.boundSeconds) { break }
+                Wait-Wdu $poll
+                $waited += $poll
             }
-            $rec.message = $(if ($rec.completed) { 'Windows Update (the Update Orchestrator that Settings uses) completed a check for updates; its last successful check time advanced. Whether the Settings page shows it is not observed by the engine.' }
-                             else { "Requested, but Windows did not report a completed check within $($Config.settingsRefreshMinutes) minutes. The engine's own final search is the verification." })
+            $rec.waitedSeconds = $waited
+            if ($rec.completed) {
+                $rec.message = "Windows Update (the Update Orchestrator that Settings uses) completed a check for updates; its last successful check time advanced$(if ($rec.requestedWithoutWaiting) { ' (requested earlier, without waiting)' }). Whether the Settings page shows it is not observed by the engine."
+            } else {
+                $rec.status = 'Unconfirmed'
+                $rec.message = "Requested at $($rec.requestedUtc), but Windows did not report a completed check within $($Config.settingsRefreshMinutes) minutes (bounded wait; Windows may still finish it later). The engine's own final search is the verification."
+            }
         }
     }
     if ($rec.requested) {
         $busyPolls = 0
-        while ((Test-WduInstallerBusy) -and $busyPolls -lt 120) { $busyPolls++; Set-WduStatus 'WaitingForInstaller' 'Windows Update is installing on its own after the check; waiting before searching again.' $State; Wait-Wdu 30 }
+        $maxBusy = [Math]::Max(1, [int] $Config.servicingWaitMinutes * 2)
+        while ((Test-WduInstallerBusy) -and $busyPolls -lt $maxBusy) { $busyPolls++; Set-WduStatus 'WaitingForInstaller' 'Windows Update is installing on its own after the check; waiting before searching again.' $State; Wait-Wdu 30 }
         if ($busyPolls) { $rec.waitedForWindowsInstallerSeconds = $busyPolls * 30 }
     }
     $State.settingsRefresh = $rec
-    Write-WduLog ("Settings refresh {0}: available {1}, requested {2}, completed {3}. {4}" -f $rec.attempt, $rec.available, $rec.requested, $rec.completed, $rec.message) $(if ($rec.completed -or -not $rec.available) { 'INFO' } else { 'WARN' })
-    Add-WdbActivity $Config.dataRoot 'windowsUpdate' $(if ($rec.completed) { 'Windows Update check for Settings completed; searching once more.' } elseif ($rec.available) { 'Windows Update check for Settings requested; searching once more.' } else { 'Settings refresh not available on this Windows version; final search follows.' }) 'info'
+    Add-WduTime $State 'settingsRefresh' (Get-WduSecondsSince $t0)
+    Write-WduLog ("Settings refresh {0}: available {1}, requested {2}, completed {3} ({4}; waited {5} s). {6}" -f $rec.attempt, $rec.available, $rec.requested, $rec.completed, $rec.status, $rec.waitedSeconds, $rec.message) $(if ($rec.completed -or -not $rec.available) { 'INFO' } else { 'WARN' })
+    Add-WdbActivity $Config.dataRoot 'windowsUpdate' $(switch ($rec.status) { 'Confirmed' { 'Windows Update check for Settings completed; searching once more.' } 'AlreadyCurrent' { 'Windows Update (Settings) had already checked after the last installation; searching once more.' } 'NotAvailable' { 'Settings refresh not available on this Windows version; final search follows.' } default { "Windows Update check for Settings not confirmed within $($Config.settingsRefreshMinutes) min; searching once more (the search is the verification)." } }) 'info'
 }
 
 <#
@@ -2464,7 +2890,7 @@ function Invoke-WduRun {
             return 'WaitingForRestart'
         }
         $State.reboots = [int] $State.reboots + 1
-        Write-WduLog "The requested restart happened ($($State.pendingRestart['reason'])); continuing (restart $($State.reboots))."
+        Write-WduLog "The requested restart happened ($($State.pendingRestart['reason'])); continuing (restart $([int] $State['priorReboots'] + [int] $State.reboots))."
         $State.pendingRestart = $null
         $State.nextSearchReason = 'afterRestart'
         try {
@@ -2489,18 +2915,33 @@ function Invoke-WduRun {
         Save-WduState $State $Paths
     }
     $script:WduActiveRun = $true
+    # Engine 2.5.0: a restart this engine asked for is over (timings.restarts); idle monitoring ends.
+    Complete-WduRestartTiming $State $boot
+    if ($State['idleSinceUtc']) {
+        try { Add-WduTime $State 'monitoringIdle' (Get-WduSecondsSince (ConvertTo-WduDate $State.idleSinceUtc)) } catch { }
+        $State.idleSinceUtc = $null
+    }
 
     $first = -not $State.firstStartUtc
-    if ($first) { $State.firstStartUtc = (Get-WduNow).ToString('o') }
+    $continued = $false
+    if ($first) {
+        $State.firstStartUtc = (Get-WduNow).ToString('o')
+        # Engine 2.5.0: an earlier run of the same deployment (a relaunched stage) is continued.
+        try { $continued = Import-WduPreviousRun $Config $Paths $State } catch { Write-WduLog "The earlier run's record could not be carried over: $($_.Exception.Message)" 'WARN' }
+    }
     $State.starts = [int] $State.starts + 1
     Save-WduState $State $Paths
-    Write-WduLog "==== Engine $($script:EngineVersion) start $($State.starts) (reboots so far: $($State.reboots))$(if ($until) { ', lifecycle untilFinalization' }) ===="
+    Write-WduLog "==== Engine $($script:EngineVersion) start $([int] $State['priorStarts'] + [int] $State.starts) (reboots so far: $([int] $State['priorReboots'] + [int] $State.reboots))$(if ((Get-WduRunNumber $State) -gt 1) { ", run $(Get-WduRunNumber $State) of this deployment" })$(if ($until) { ', lifecycle untilFinalization' }) ===="
     Set-WduStatus 'Starting' "Start $($State.starts)" $State
     if ($first) {
         Write-WduEvent 1000 'Windows Update automation started.'
         Write-WduLog ("Policy: drivers={0}, feature updates={1}, optional={2}, Microsoft Update={3}, lifecycle={7} (searches every {8} h while monitoring); limits: {4} reboots, {5} attempts/update, {6} h." -f $Config.drivers, $Config.featureUpdates, $Config.optionalUpdates, $Config.microsoftUpdate, $Config.maxReboots, $Config.maxAttemptsPerUpdate, $Config.maxRuntimeHours, $Config.lifecycle, $Config.recheckIntervalHours)
-        # Lets the first sign-in settle. Not readiness: readiness is checked below.
-        Wait-Wdu ([int] $Config.initialDelaySeconds)
+        # Lets the first sign-in settle. Not readiness: readiness is checked below. Engine 2.5.0: not
+        # when an earlier run of this deployment is continued (the session settled long ago).
+        if (-not $continued) {
+            Wait-Wdu ([int] $Config.initialDelaySeconds)
+            Add-WduTime $State 'initialDelay' ([double] $Config.initialDelaySeconds)
+        }
     }
 
     if (Test-WduDeadline $Config $State) {
@@ -2512,11 +2953,13 @@ function Invoke-WduRun {
     Set-WduStatus 'WaitingForNetwork' '' $State
     $deadline = (Get-WduNow).AddMinutes([double] $Config.networkWaitMinutes)
     $online = $false
+    $t0 = Get-WduNow
     while ($true) {
         if (Test-WduNetwork) { $online = $true; break }
         if ((Get-WduNow) -ge $deadline) { break }
         Wait-Wdu 15
     }
+    Add-WduTime $State 'networkWait' (Get-WduSecondsSince $t0)
     if (-not $online) {
         $State.offlineStarts = [int] $State.offlineStarts + 1
         Save-WduState $State $Paths
@@ -2549,13 +2992,16 @@ function Invoke-WduRun {
         if ($i -eq 0) { Write-WduLog 'Windows Update installer is busy; waiting (max 30 min).' }
         Set-WduStatus 'WaitingForInstaller' 'Windows is already installing updates (for example its own automatic updates); waiting for it to finish.' $State
         Wait-Wdu 30
+        Add-WduTime $State 'waitingForServicing' 30
         if ($State.readiness) { $State.readiness.installerBusySeconds = [int] $State.readiness['installerBusySeconds'] + 30 }
     }
 
     $emptyScans = 0
     $scanFailures = 0
-    # Engine 2.4.0: why the next search runs (search records, contract section 2.4).
-    if (-not $reason) { $reason = $(if (@($State.searches).Count -eq 0) { 'initial' } elseif ($State.lastSearchBoot -and -not (Test-WduSameBoot ([string] $State.lastSearchBoot) $boot)) { 'afterRestart' } else { 'scheduled' }) }
+    # Engine 2.4.0: why the next search runs (search records, contract section 2.4). Engine 2.5.0: the
+    # first search of a continued run is its initial search.
+    $runNo = Get-WduRunNumber $State
+    if (-not $reason) { $reason = $(if (@(@($State.searches) | Where-Object { $_ -is [System.Collections.IDictionary] -and (Get-WduRecordRun $_) -eq $runNo }).Count -eq 0) { 'initial' } elseif ($State.lastSearchBoot -and -not (Test-WduSameBoot ([string] $State.lastSearchBoot) $boot)) { 'afterRestart' } else { 'scheduled' }) }
     $State.nextSearchReason = ''
     for ($pass = 1; $pass -le 50; $pass++) {
         if (Test-WduDeadline $Config $State) { return Complete-Wdu $Config $Paths $State 'Failed' "Runtime limit ($($Config.maxRuntimeHours) h) reached." }
@@ -2594,7 +3040,7 @@ function Invoke-WduRun {
                 if ($stop) { return Stop-WduForEngineException $Config $Paths $State @{ Install = @(); Later = @() } }
             }
             Save-WduState $State $Paths
-            if ($scanFailures -lt $limit) { Wait-Wdu $delay; continue }
+            if ($scanFailures -lt $limit) { Wait-Wdu $delay; Add-WduTime $State 'retryWait' $delay; continue }
             if ($cat -ne 'EngineException' -and $Config.resetComponentsOnce -and -not $State.componentReset -and (Test-WduResetWarranted @([string] $info['hresult']) @($cat))) {
                 Write-WduLog "Resetting Windows Update components once: repeated search failures point at the update data store ($($info['hresult']))." 'WARN'
                 Set-WduStatus 'ResettingComponents' 'Search failures (update data store)' $State
@@ -2674,6 +3120,7 @@ function Invoke-WduRun {
                 Set-WduStatus 'WaitingForRetry' "Retrying $(Get-WduLabel $next.Update) in $wait s." $State
                 Write-WduLog "Waiting $wait s before retrying $(Get-WduLabel $next.Update)."
                 Wait-Wdu $wait
+                Add-WduTime $State 'retryWait' $wait
                 $emptyScans = 0
                 continue
             }
@@ -2682,15 +3129,20 @@ function Invoke-WduRun {
             # Engine 2.4.0: untilFinalization keeps the stage open (Monitoring) until the final search.
             if ($until -and -not (Test-WduFinalizing $State)) { return Enter-WduMonitoring $Config $Paths $State $plan }
             $emptyScans++
+            # Engine 2.5.0: the Update Orchestrator scan (Settings) is requested now, without waiting, so
+            # it runs during the confirmation search; Invoke-WduSettingsRefresh checks it, bounded.
+            if ($emptyScans -eq 1 -and (Test-WduSettingsRefreshDue $Config $State)) { Request-WduSettingsRefresh $Config $State 'nothing left to install; before the confirmation search' }
             if ($emptyScans -le [int] $Config.confirmationScans) {
                 Write-WduLog "Nothing to install; confirmation scan $emptyScans/$($Config.confirmationScans) after $($Config.confirmationDelaySeconds) s."
                 Set-WduStatus 'Confirming' "$(Get-WduPassName 'D'): confirmation search $emptyScans" $State
                 Wait-Wdu ([int] $Config.confirmationDelaySeconds)
+                Add-WduTime $State 'confirmationWait' ([double] $Config.confirmationDelaySeconds)
                 continue
             }
             # Engine 2.1.0: once nothing selected remains, ask the Update Orchestrator (what Settings >
             # Windows Update shows) to check for updates, then search again: whatever that check makes
-            # applicable is installed before the final verification. At most twice per run.
+            # applicable is installed before the final verification. At most twice per run. Engine
+            # 2.5.0: a bounded check of the request made without waiting (or AlreadyCurrent).
             if (Test-WduSettingsRefreshDue $Config $State) {
                 $script:WduStatePaths = $Paths
                 Invoke-WduSettingsRefresh $Config $State
@@ -2702,8 +3154,10 @@ function Invoke-WduRun {
             # Pass D: final verification.
             Set-WduStatus 'Verifying' "$(Get-WduPassName 'D'): checking installed updates and devices." $State
             $State.pass = 'D'
+            $t0 = Get-WduNow
             $plan.Verification = Get-WduVerification $State $updates $Config
-            $State.passes = @(@($State.passes) + @([ordered]@{ pass = 'D'; name = (Get-WduPassName 'D'); startedUtc = (Get-WduNow).ToString('o'); updates = @() }))
+            Add-WduTime $State 'verification' (Get-WduSecondsSince $t0)
+            $State.passes = @(@($State.passes) + @([ordered]@{ pass = 'D'; name = (Get-WduPassName 'D'); startedUtc = (Get-WduNow).ToString('o'); updates = @(); run = (Get-WduRunNumber $State) }))
             $v = $plan.Verification
             Write-WduLog ("Verification: {0} still offered, {1} installed update(s) offered again, {2} no longer offered, {3} device(s) with problems, restart pending: {4}." -f $v.remainingOffered, @($v.installedStillOffered).Count, @($v.noLongerOffered).Count, @($v.devicesWithProblems).Count, $v.rebootPending)
             if (@($plan.GaveUp).Count -gt 0) {
@@ -2718,7 +3172,7 @@ function Invoke-WduRun {
 
         if ($State.pass -ne $plan.Pass) {
             $State.pass = $plan.Pass
-            $State.passes = @(@($State.passes) + @([ordered]@{ pass = $plan.Pass; name = (Get-WduPassName $plan.Pass); startedUtc = (Get-WduNow).ToString('o'); updates = @($plan.Install | ForEach-Object { Get-WduLabel $_ }) }))
+            $State.passes = @(@($State.passes) + @([ordered]@{ pass = $plan.Pass; name = (Get-WduPassName $plan.Pass); startedUtc = (Get-WduNow).ToString('o'); updates = @($plan.Install | ForEach-Object { Get-WduLabel $_ }); run = (Get-WduRunNumber $State); downloadSeconds = 0; installSeconds = 0; lockWaitSeconds = 0; servicingWaitSeconds = 0 }))
             Write-WduLog "Starting $(Get-WduPassName $plan.Pass) with $(@($plan.Install).Count) update(s)."
             Add-WdbActivity $Config.dataRoot 'windowsUpdate' "$(Get-WduPassName $plan.Pass): $(@($plan.Install).Count) update(s)." 'info'
         }
@@ -2749,7 +3203,9 @@ function Invoke-WduRun {
             $size = $(if ($u.ContainsKey('SizeBytes') -and [int64] $u.SizeBytes -gt 0) { " ($([Math]::Round([double] $u.SizeBytes / 1MB, 1)) MB)" } else { '' })
             Set-WduStatus 'Downloading' "$(Get-WduPassName $plan.Pass): downloading $label$size, update $i of $(@($plan.Install).Count), attempt $($a.count) of $max. Progress unavailable." $State
             # One update per call: a failed download never holds back the others.
+            $t0 = Get-WduNow
             $r = (Invoke-WduDownload @($u))[$u.Id]
+            Add-WduTime $State 'downloading' (Get-WduSecondsSince $t0) 'downloadSeconds'
             if ($r -and $r.Result -in 'Succeeded', 'SucceededWithErrors') { $ready += $u; continue }
             if ($r -and $r['Source'] -eq 'engine' -and (Get-WduCategory (Format-WduHResult $r.HResult) 'download' 'engine' $r['ExceptionInfo']) -eq 'EngineException') {
                 # An exception in the engine's own call: not this update's failure; its attempt is not used up.
@@ -2779,12 +3235,16 @@ function Invoke-WduRun {
         for ($q = 0; $q -lt $queue.Count -and -not $stopForEngine; $q++) {
             $batch = @($queue[$q])
             # Engine 2.3.0: never start an installation Windows would refuse (0x80240016).
+            $t0 = Get-WduNow
             $servicing = Wait-WduServicingIdle $Config $State "installing $(@($batch).Count) update(s)"
+            Add-WduTime $State 'waitingForServicing' (Get-WduSecondsSince $t0) 'servicingWaitSeconds'
             $lock = $null
             if ($servicing -eq 'Idle') {
                 # Coordination: no update installation while an application is being installed.
                 Set-WduStatus 'WaitingForLock' "Waiting for the install lock before installing $(@($batch).Count) update(s)." $State
+                $t0 = Get-WduNow
                 $lock = Enter-WduInstallLockFair $Config ([int] $Config.lockWaitMinutes * 60)
+                Add-WduTime $State 'waitingForLock' (Get-WduSecondsSince $t0) 'lockWaitSeconds'
                 if (-not $lock) { $lockMissed = $true }
             }
             if (-not $lock) {
@@ -2801,7 +3261,9 @@ function Invoke-WduRun {
                 $labels = @($batch | ForEach-Object { Get-WduLabel $_ })
                 $script:Activity.current = ($labels -join '; ')
                 Set-WduStatus 'Installing' "$(Get-WduPassName $plan.Pass): installing $(@($batch).Count) update(s): $($labels -join '; ')" $State
+                $t0 = Get-WduNow
                 $in = Invoke-WduInstall $batch
+                Add-WduTime $State 'installing' (Get-WduSecondsSince $t0) 'installSeconds'
                 if ($in.RebootRequired) { $rebootRequired = $true }
                 if ($in.ContainsKey('CallFailed') -and $in.CallFailed) {
                     $first0 = $in.Results[$batch[0].Id]
@@ -2832,7 +3294,7 @@ function Invoke-WduRun {
                     $a = $State.attempts[$u.Id]
                     if ($r -and $r.Result -in 'Succeeded', 'SucceededWithErrors') {
                         $a.lastResult = $r.Result; $a.lastHResult = Format-WduHResult $r.HResult; $a.lastCategory = ''
-                        $irec = @{ id = $u.Id; title = $u.Title; kbs = @($u.Kbs); kind = (Get-WduKind $u); optional = [bool] $u.IsOptional; driver = [bool] $u.IsDriver; result = $r.Result; atUtc = (Get-WduNow).ToString('o'); pass = $plan.Pass; class = [string] $u['Class']; preview = [bool] $u['IsPreview'] }
+                        $irec = @{ id = $u.Id; title = $u.Title; kbs = @($u.Kbs); kind = (Get-WduKind $u); optional = [bool] $u.IsOptional; driver = [bool] $u.IsDriver; result = $r.Result; atUtc = (Get-WduNow).ToString('o'); pass = $plan.Pass; class = [string] $u['Class']; preview = [bool] $u['IsPreview']; run = (Get-WduRunNumber $State); search = $(if ($rec) { $rec['id'] } else { $null }) }
                         if ($u.ContainsKey('Driver') -and $u.Driver) { $irec.device = $u.Driver }
                         if ($u['Match'] -is [System.Collections.IDictionary]) { $irec.match = Get-WduMatchRecord $u }
                         $State.installed += $irec
