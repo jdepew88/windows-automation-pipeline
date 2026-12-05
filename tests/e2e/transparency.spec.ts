@@ -31,9 +31,9 @@ test('Advanced: Review Install lists each application once with its exact WinGet
   const card = page.getByTestId('review-install');
   await expect(card.locator('h3')).toHaveText('Review Install');
   const items = page.getByTestId('review-install-list').locator('> li');
-  // The owner default: Core Essentials (9 applications).
-  await expect(items).toHaveCount(9);
-  await expect(card).toContainText('9 applications will be installed');
+  // The owner default: Core Essentials (8 applications).
+  await expect(items).toHaveCount(8);
+  await expect(card).toContainText('8 applications will be installed');
   const chrome = items.filter({ hasText: 'Google Chrome' });
   await chrome.locator('summary').click();
   await expect(chrome).toContainText('Google.Chrome');

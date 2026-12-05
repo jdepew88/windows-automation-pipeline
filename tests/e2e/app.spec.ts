@@ -289,10 +289,10 @@ test('application provisioning: Core Essentials by default; RustDesk, found in t
   await page.getByTestId('app-search').fill('rustdesk');
   await expect(appBox(page, 'rustdesk')).not.toBeChecked();
   await appBox(page, 'rustdesk').check();
-  await expect(page.getByTestId('app-count')).toHaveText('9 to install, 1 manual');
+  await expect(page.getByTestId('app-count')).toHaveText('8 to install, 1 manual');
   await expect(page.locator('[data-app="rustdesk"]')).toContainText('Manual follow-up');
   await expect(page.getByTestId('app-manual-list')).toContainText('RustDesk');
-  await expect(page.getByTestId('summary')).toContainText('9 package(s) via WinGet from Core Essentials, 1 manual follow-up');
+  await expect(page.getByTestId('summary')).toContainText('8 package(s) via WinGet from Core Essentials, 1 manual follow-up');
   await expect(preview(page)).toContainText('Applications\\Install-ApplicationEngine.ps1');
 });
 
