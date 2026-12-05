@@ -250,7 +250,7 @@ Test-HealthScenario 'package: health engine, plan and template embedded and stag
     Assert-Equal $script:Manifest.paths.healthTool 'C:\ProgramData\WindowsDeploymentBuilder\Package\scripts\health\DeploymentHealth.ps1' 'manifest: tool path'
     $cfg = Get-HealthConfig
     $keys = @($cfg.applications.items | ForEach-Object { $_.key })
-    # Core Essentials (nine apps since the 2026-11-26 profile rebuild) + Git, Apple Devices and Rufus.
+    # Core Essentials (eight apps since profiles revision 4) + Bitwarden (chosen explicitly), Git, Apple Devices and Rufus.
     Assert-Equal $keys.Count 12 'twelve selected applications, not the catalog'
     Assert-True ($keys -notcontains 'catalog:rustdesk') 'the removed RustDesk is not expected'
     Assert-Equal (@($cfg.applications.items | Where-Object { -not $_.required }) | ForEach-Object { $_.key }) 'winget:videolan.vlc' 'VLC is optional'
