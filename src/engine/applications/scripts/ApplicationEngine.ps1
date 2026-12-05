@@ -110,6 +110,16 @@
         successful installer is checked again a few times (registration can lag behind the
         installer's exit), then once more at the end of the queue before it is called unverified.
         The exit code alone is still never proof.
+
+    Engine 1.12.0 (after physical deployment 6):
+      - While the stage waits for Windows Update, finished downloads are collected and the next ones
+        started every few seconds (before: once a minute, so a finished download kept its slot for
+        up to a minute and short downloads were recorded as about 60 s).
+      - prefetchOnly (main run only): installers of the security stage are downloaded and verified
+        ahead, after every download of the main queue has started, and are never installed by the
+        main run. The security run (data folder <dataRoot>\Security) takes such a verified download
+        from the main cache instead of downloading it after its release; its SHA-256 is checked
+        again against WinGet's manifest, and winget install checks it once more.
     Modes:
       Run    (default) Full engine.
       Plan   Read-only dry run: WinGet check, installed/available state and the exact command for
@@ -138,7 +148,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:EngineVersion = '1.11.0'
+$script:EngineVersion = '1.12.0'
 # Engine 1.11.0: the package being worked on (status.json currentPackage) and the time of the last status change of any package.
 $script:WdaCurrentPackage = $null
 $script:WdaLastProgressUtc = ''
@@ -355,10 +365,12 @@ function Get-WdaConfig {
         additionalSoftware    = @()
         manual                = @()
         deselected            = @()
+        # Engine 1.12.0: installers downloaded ahead for the security stage (never installed by this run).
+        prefetchOnly          = @()
         coordination          = @{ policy = 'updatesFirst'; windowsUpdate = @{ enabled = $false } }
     }
     foreach ($k in @($defaults.Keys)) { if (-not $raw.ContainsKey($k) -or $null -eq $raw[$k]) { $raw[$k] = $defaults[$k] } }
-    foreach ($k in 'packages', 'unresolved', 'additionalSoftware', 'manual', 'deselected') { $raw[$k] = @($raw[$k] | Where-Object { $_ }) }
+    foreach ($k in 'packages', 'unresolved', 'additionalSoftware', 'manual', 'deselected', 'prefetchOnly') { $raw[$k] = @($raw[$k] | Where-Object { $_ }) }
     # Engine 1.9.0: where the engine keeps its state and which task runs it are data too, so they are
     # validated: a local folder only (never a network share or a path with ..), plain task names.
     Assert-WdaConfigLocation $raw
@@ -2203,7 +2215,8 @@ function Initialize-WdaDownloadCache {
     param([hashtable] $Paths, [hashtable] $State)
     if (-not (Test-Path -LiteralPath $Paths.Cache)) { New-Item -ItemType Directory -Path $Paths.Cache -Force | Out-Null }
     $keep = @{}
-    foreach ($e in @($State.packages.Values)) {
+    # Engine 1.12.0: the security stage's installers downloaded ahead (status Pending: never installed here) are kept the same way.
+    foreach ($e in @($State.packages.Values) + @(Get-WdaPrefetchEntries $State)) {
         if ($e -isnot [hashtable] -or $e['download'] -isnot [System.Collections.IDictionary]) { continue }
         $dl = Get-WdaDownload $e
         if ($dl.status -eq 'Downloading') { $dl.status = ''; $dl.message = 'The previous download was interrupted; it starts again.' }
@@ -2377,9 +2390,107 @@ function Test-WdaInstalledFast {
 
 # --- The pipeline ---------------------------------------------------------------------------------
 
+<#
+    Engine 1.12.0: the security stage's installers downloaded ahead by the main run (configuration
+    "prefetchOnly"; the security run's own configuration has none). One entry per package in
+    $State.prefetch, keyed 'prefetch:<source>:<id>', with status Pending (never installed here) and
+    the usual download record. Only WinGet-source packages with a valid identifier, version and scope.
+    Without -Config: the entries already in the state (cache reconciliation). Callers collect with @().
+#>
+function Get-WdaPrefetchEntries {
+    param([hashtable] $State, [hashtable] $Config = $null)
+    if ($State['prefetch'] -isnot [System.Collections.IDictionary]) { $State['prefetch'] = @{} }
+    # Unrolled output: callers collect it with @().
+    if (-not $Config) { return @($State.prefetch.Values | Where-Object { $_ -is [hashtable] }) }
+    $list = @()
+    foreach ($p in @($Config['prefetchOnly'])) {
+        if ($p -isnot [System.Collections.IDictionary]) { continue }
+        $spec = @{ packageIdentifier = [string] $p['packageIdentifier']; source = [string] $p['source']; version = [string] $p['version']; scope = [string] $p['scope']; method = 'winget' }
+        if ($spec.source -ne 'winget' -or (Test-WdaPackageSpec $spec)) { continue }
+        $pk = Get-WdaKey $spec.source $spec.packageIdentifier
+        $k = "prefetch:$pk"
+        $e = $State.prefetch[$k]
+        if ($e -isnot [hashtable]) { $e = @{ key = $k; status = 'Pending'; events = @() }; $State.prefetch[$k] = $e }
+        $e['packageKey'] = $pk; $e['packageIdentifier'] = $spec.packageIdentifier; $e['source'] = 'winget'; $e['version'] = $spec.version; $e['scope'] = $spec.scope
+        $e['interaction'] = 'silent'; $e['method'] = 'winget'
+        $e['name'] = $(if ($p['displayName']) { Protect-WdaText ([string] $p['displayName']) 100 } else { $spec.packageIdentifier })
+        $list += , $e
+    }
+    return $list
+}
+
+<# Engine 1.12.0: a download job's entry: a package of the queue, or a prefetch entry. #>
+function Get-WdaDownloadEntry {
+    param([hashtable] $State, [string] $Key)
+    $e = $State.packages[$Key]
+    if (-not $e -and $Key.StartsWith('prefetch:') -and $State['prefetch'] -is [System.Collections.IDictionary]) { $e = $State.prefetch[$Key] }
+    return $e
+}
+
+<#
+    Engine 1.12.0: for the security run (data folder <dataRoot>\Security, task SecuritySoftware) the
+    main run's cache folder where it downloaded this package ahead; '' for any other run.
+#>
+function Get-WdaPrefetchSource {
+    param([hashtable] $Config, [string] $Key)
+    $root = [string] $Config.dataRoot
+    if ((Split-Path -Leaf $root) -ne 'Security' -or [string] $Config.taskName -ne 'SecuritySoftware') { return '' }
+    Join-Path (Join-Path (Join-Path (Split-Path -Parent $root) 'Applications') 'cache') (Get-WdaCacheName "prefetch:$Key")
+}
+
+<#
+    Engine 1.12.0 (security run): takes the verified download the main run made ahead for this package
+    (moved, never copied, so it exists once) and completes it like a download of its own: the SHA-256
+    is checked again against WinGet's manifest, and winget install checks it once more. Only a folder
+    with exactly one installer and its manifest, for this identifier (and the configured version, if
+    any), not a link. Returns $true when the package's download was settled this way.
+#>
+function Invoke-WdaPrefetchAdoption {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $P, [hashtable] $Entry, [string] $Partial, [string] $Final, [hashtable] $Settings)
+    $src = Get-WdaPrefetchSource $Config ([string] $P.key)
+    if (-not $src -or -not (Test-Path -LiteralPath $src -PathType Container)) { return $false }
+    try { if ((Get-Item -LiteralPath $src -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false } } catch { return $false }
+    $f = Find-WdaDownloadedFiles $src
+    if (-not $f) { return $false }
+    $man = Read-WdaInstallerManifest $f.Manifest
+    if (-not $man.Valid -or $man.PackageIdentifier -ne [string] $P.packageIdentifier -or ($P.version -and $man.PackageVersion -ne [string] $P.version)) { return $false }
+    $dl = Get-WdaDownload $Entry
+    try { Move-Item -LiteralPath $src -Destination $Partial -Force } catch { Write-WdaLog "  the installer downloaded ahead for $($Entry.name) could not be taken over ($($_.Exception.Message)); it is downloaded now." 'WARN'; return $false }
+    $dl.status = 'Downloading'; $dl.startedUtc = (Get-WdaNow).ToString('o'); $dl.attempts = [int] $dl.attempts + 1; $dl.message = ''; $dl.prefetched = $true
+    Add-WdaEvent $Entry 'Download not needed: the installer was downloaded ahead during the main deployment; its SHA-256 is checked again'
+    Write-WdaLog "  $($Entry.name): using the installer downloaded ahead during the main deployment."
+    Complete-WdaDownloadJob $Paths $Entry @{ Partial = $Partial; Final = $Final } @{ ExitCode = 0; Output = '' } $Settings
+    return $true
+}
+
+<# Engine 1.12.0 (main run): running downloads of the security stage's installers finish (bounded) before the stage stops its downloads. #>
+function Complete-WdaPrefetchDownloads {
+    param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State)
+    $keys = @($script:WdaDownloads.Keys | Where-Object { ([string] $_).StartsWith('prefetch:') })
+    if (-not $keys.Count) { return }
+    $s = Get-WdaDownloadSettings $Config
+    Write-WdaLog "Letting $($keys.Count) download(s) for the security software finish (at most $($s.downloadTimeoutMinutes) min); nothing is installed."
+    $until = (Get-WdaNow).AddMinutes($s.downloadTimeoutMinutes)
+    while ((Get-WdaNow) -lt $until) {
+        $left = 0
+        foreach ($k in $keys) {
+            if (-not $script:WdaDownloads.ContainsKey($k)) { continue }
+            $job = $script:WdaDownloads[$k]
+            $res = Get-WdaDownloadProcessResult $job.Handle
+            if ($null -eq $res) { $left++; continue }
+            $script:WdaDownloads.Remove($k)
+            $e = Get-WdaDownloadEntry $State $k
+            if ($e) { Complete-WdaDownloadJob $Paths $e $job $res $s } else { Remove-WdaCacheFolder $Paths $job.Partial }
+        }
+        if (-not $left) { break }
+        Update-WdaHeartbeat
+        Wait-Wda 5
+    }
+}
+
 function Get-WdaCachedBytes {
     param([hashtable] $State)
-    [double] (@($State.packages.Values | Where-Object { $_ -is [hashtable] -and $_['download'] -is [System.Collections.IDictionary] -and $_.download['status'] -eq 'Verified' } | ForEach-Object { [double] $_.download['bytes'] }) | Measure-Object -Sum).Sum
+    [double] (@(@($State.packages.Values) + @(Get-WdaPrefetchEntries $State) | Where-Object { $_ -is [hashtable] -and $_['download'] -is [System.Collections.IDictionary] -and $_.download['status'] -eq 'Verified' } | ForEach-Object { [double] $_.download['bytes'] }) | Measure-Object -Sum).Sum
 }
 
 <# A finished (or overdue) download: verified and moved into place, or failed (the package then installs online). #>
@@ -2459,7 +2570,7 @@ function Update-WdaDownloads {
             $res = @{ ExitCode = $null; Output = ''; TimedOut = $true }
         }
         $script:WdaDownloads.Remove($k)
-        $e = $State.packages[$k]
+        $e = Get-WdaDownloadEntry $State $k
         if ($e) { Complete-WdaDownloadJob $Paths $e $job $res $s; $changed++ } else { Remove-WdaCacheFolder $Paths $job.Partial }
     }
     $active = $script:WdaDownloads.Count
@@ -2468,26 +2579,33 @@ function Update-WdaDownloads {
     $blocked = ''
     # Engine 1.11.0: the installers that install next are downloaded first.
     $order = Get-WdaDownloadOrder $State $Queue
-    foreach ($p in @($order)) {
-        if ($active -ge $s.concurrentDownloads) { break }
-        $e = $State.packages[$p.key]
+    # Engine 1.12.0: then the security stage's installers (prefetchOnly, main run), once every download of the queue has started.
+    $ahead = @(Get-WdaPrefetchEntries $State $Config)
+    $queueWaits = $false
+    foreach ($p in @($order) + @($ahead)) {
+        $isAhead = ([string] $p.key).StartsWith('prefetch:')
+        if ($isAhead -and $queueWaits) { break }
+        $e = $(if ($isAhead) { $p } else { $State.packages[$p.key] })
         if (-not $e -or $e.status -ne 'Pending') { continue }
         $dl = Get-WdaDownload $e
         if ($dl.status) { continue }
+        if ($active -ge $s.concurrentDownloads) { $queueWaits = $true; break }
         # Already installed according to WinGet's own record: the pre-installation check confirms it; nothing to download.
         if ($script:WdaInstalledIndex -is [hashtable] -and $script:WdaInstalledIndex.ContainsKey($p.key) -and -not $e['interrupted'] -and [int] $e['attempts'] -eq 0) {
             $dl.status = 'NotApplicable'; $dl.plan = 'online'; $dl.planReason = 'already installed'; $changed++; continue
         }
         $why = Test-WdaDownloadEligible $p $Config $State $Paths
         if ($why) { $dl.status = 'NotApplicable'; $dl.plan = 'online'; $dl.planReason = $why; $changed++; continue }
-        if ((Get-WdaCachedBytes $State) -ge $limit) { $blocked = "the download cache is full ($($s.maxCacheGB) GB); the next downloads start as installed packages leave it"; break }
+        if ((Get-WdaCachedBytes $State) -ge $limit) { $blocked = "the download cache is full ($($s.maxCacheGB) GB); the next downloads start as installed packages leave it"; $queueWaits = $true; break }
         $free = Get-WdaFreeBytes $Paths.Cache
-        if ($null -ne $free -and $free -lt $reserve) { $blocked = "less than $($s.reserveFreeGB) GB free on the cache drive; downloads wait for installed packages to leave the cache"; break }
+        if ($null -ne $free -and $free -lt $reserve) { $blocked = "less than $($s.reserveFreeGB) GB free on the cache drive; downloads wait for installed packages to leave the cache"; $queueWaits = $true; break }
         if (-not (Test-Path -LiteralPath $Paths.Cache)) { New-Item -ItemType Directory -Path $Paths.Cache -Force | Out-Null }
         $name = Get-WdaCacheName $p.key
         $final = Join-Path $Paths.Cache $name
         $partial = Join-Path $Paths.Cache "$name.partial"
         Remove-WdaCacheFolder $Paths $partial
+        # Engine 1.12.0 (security run): the installer the main run downloaded ahead, when there is one.
+        if (-not $isAhead -and (Invoke-WdaPrefetchAdoption $Config $Paths $p $e $partial $final $s)) { $changed++; continue }
         $log = Join-Path $Paths.PackageLogs (($p.key -replace '[^A-Za-z0-9._+-]', '_') + '.log')
         try {
             $h = Start-WdaDownloadProcess (Get-WdaDownloadArguments $p $partial) $log
@@ -2498,6 +2616,7 @@ function Update-WdaDownloads {
         $script:WdaDownloads[$p.key] = @{ Handle = $h; Started = (Get-WdaNow); Partial = $partial; Final = $final }
         $dl.status = 'Downloading'; $dl.startedUtc = (Get-WdaNow).ToString('o'); $dl.attempts = [int] $dl.attempts + 1; $dl.message = ''
         Add-WdaEvent $e "Download started (winget download $($p.source):$($p.packageIdentifier))"
+        if ($isAhead) { Write-WdaLog "  downloading $($e.name) ahead for the security stage (installed only by that stage, after the main deployment)" }
         $active++; $changed++
     }
     if ([string] $State['downloadBlocked'] -ne $blocked) {
@@ -2556,7 +2675,8 @@ function Complete-WdaActiveDownloads {
             $res = Get-WdaDownloadProcessResult $job.Handle
             if ($null -eq $res) { continue }
             $script:WdaDownloads.Remove($k)
-            if ($State.packages[$k]) { Complete-WdaDownloadJob $Paths $State.packages[$k] $job $res $s }
+            $e = Get-WdaDownloadEntry $State $k
+            if ($e) { Complete-WdaDownloadJob $Paths $e $job $res $s }
         }
         if ($script:WdaDownloads.Count) { Wait-Wda 5 }
     }
@@ -2569,7 +2689,8 @@ function Stop-WdaDownloads {
         $job = $script:WdaDownloads[$k]
         Stop-WdaDownloadProcess $job.Handle
         Remove-WdaCacheFolder $Paths $job.Partial
-        if ($State -and $State.packages[$k]) { $dl = Get-WdaDownload $State.packages[$k]; if ($dl.status -eq 'Downloading') { $dl.status = ''; $dl.message = 'Stopped with the engine; it starts again at the next run.' } }
+        $e = $(if ($State) { Get-WdaDownloadEntry $State $k } else { $null })
+        if ($e) { $dl = Get-WdaDownload $e; if ($dl.status -eq 'Downloading') { $dl.status = ''; $dl.message = 'Stopped with the engine; it starts again at the next run.' } }
         $script:WdaDownloads.Remove($k)
     }
 }
@@ -3346,6 +3467,8 @@ function Complete-Wda {
     param([hashtable] $Config, [hashtable] $Paths, [hashtable] $State, [string] $Status, [string] $Reason, [object[]] $Queue = @(), [switch] $Quiet, [switch] $KeepTask)
     $now = (Get-WdaNow).ToString('o')
     # Engine 1.8.0: nothing downloads after the stage has finished, and no runtime phase stays open.
+    # Engine 1.12.0: a running download for the security stage finishes first (bounded; nothing is installed).
+    try { Complete-WdaPrefetchDownloads $Config $Paths $State } catch { Write-WdaLog "Downloads for the security software: $($_.Exception.Message)" 'WARN' }
     Stop-WdaDownloads $Paths $State
     if ($State['runtime'] -is [System.Collections.IDictionary]) { Close-WdaRuntimeSegment $State }
     # Engine 1.6.0: per-operation verification fields (packages and Additional Software).
@@ -4840,7 +4963,8 @@ function Invoke-WdaRun {
         Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State
         # Engine 1.8.0: installers are downloaded and verified while Windows Update works (nothing is installed).
         if ($prefetch -and (Update-WdaDownloads $Config $Paths $State $queue) -gt 0) { Save-WdaState $State $Paths; Set-WdaStatus 'WaitingForUpdates' $gate.Reason $State }
-        Wait-Wda 60
+        # Engine 1.12.0: the download pump runs every few seconds during the wait (a finished download frees its slot at once).
+        if ($prefetch -and $script:WdaPumpContext) { Wait-WdaPumping 60 } else { Wait-Wda 60 }
         $State.gate.waitedSeconds = [int] $State.gate['waitedSeconds'] + 60
     }
 

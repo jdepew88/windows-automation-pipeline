@@ -181,6 +181,11 @@ describe('installation priority and security software last', () => {
     expect(sec).toMatchObject({ dataRoot: 'C:\\ProgramData\\WindowsDeploymentBuilder\\Security', taskName: 'SecuritySoftware', mutexName: 'Global\\WindowsDeploymentBuilder-SecuritySoftware' });
     expect(sec.coordination.windowsUpdate.enabled).toBe(false);
     expect(sec.manual).toEqual([]);
+    // Engine 1.12.0 (after deployment 6): the main run downloads Malwarebytes ahead, never installs it; the security run has no prefetch list.
+    expect(applicationsConfig(p, sel).prefetchOnly).toEqual([{ packageIdentifier: 'Malwarebytes.Malwarebytes', source: 'winget', version: '', scope: '', displayName: 'Malwarebytes' }]);
+    expect(sec).not.toHaveProperty('prefetchOnly');
+    const off = named((x) => { withApp('malwarebytes')(x); x.applications.downloadFirst.enabled = false; });
+    expect(applicationsConfig(off, resolveSelection(off.applications.selection))).not.toHaveProperty('prefetchOnly');
     const { manifest } = buildManifest(p);
     const stage = manifest.stages.find((s) => s.id === 'security') as Record<string, unknown>;
     expect(stage).toMatchObject({ context: 'user', launcher: 'scripts/security/Install-ApplicationEngine.ps1', engineFrom: 'scripts/applications', releasedBy: 'monitor' });

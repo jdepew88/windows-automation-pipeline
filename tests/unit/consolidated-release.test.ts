@@ -218,7 +218,7 @@ describe('Get Help and Get Started reach the existing cleanup engine', () => {
 
 describe('progress reporting and the profile round trip', () => {
   it('application engine 1.7.0 ships the breakdown and the heartbeat', () => {
-    expect(APP_ENGINE_VERSION).toBe('1.11.0');
+    expect(APP_ENGINE_VERSION).toBe('1.12.0');
     const engine = packageFiles(named()).find((f) => f.path.endsWith('ApplicationEngine.ps1'))!.content;
     expect(engine).toMatch(/function Get-WdaBreakdown/);
     expect(engine).toMatch(/function Update-WdaHeartbeat/);
