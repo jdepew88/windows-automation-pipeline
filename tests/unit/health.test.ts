@@ -96,6 +96,8 @@ describe('verification plan (health-config.json)', () => {
       'explorer.hideFrequentFolders:ShowFrequent=0:user',
       'privacy.disableSearchHistory:IsDeviceSearchHistoryEnabled=0:user',
       'privacy.disableActivityHistory:PublishUserActivities=0:machine',
+      // Schema 19: best effort, checked as written.
+      'start.suppressNewAppLabels:Start_NotifyNewApps=0:user',
       'system.disableFastStartup:HiberbootEnabled=0:machine',
     ]);
     const xml = generateOk(ownerDefaults());

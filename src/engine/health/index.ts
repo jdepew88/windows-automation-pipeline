@@ -100,6 +100,8 @@ export function customizationAdapters(p: Profile): CustomizationAdapter[] {
   // Schema 14: every recent-activity surface the profile turns off, read back from the deployment
   // user's own settings (written to the Default User profile it was created from) and from the policies.
   for (const r of recentActivityChecks(p)) out.push({ ...r, method: 'registry', effect: r.effect ?? 'signIn', windows: r.windows ?? 'Windows 10/11' });
+  // Schema 19: best effort only; the preference is checked as written, the label itself cannot be verified.
+  if (p.start.suppressNewAppLabels) out.push({ id: 'start.suppressNewAppLabels', label: 'Best effort: "New" app labels preference off (the label itself is not verifiable)', scope: 'user', windows: 'Windows 10/11', method: 'registry', registry: { path: ADV, name: 'Start_NotifyNewApps', expected: 0 }, effect: 'signIn', reversible: 'Delete the Start_NotifyNewApps value' });
   // Schema 19: the BitLocker startup policy as written (a policy only: the report never reads or stores recovery keys).
   if (p.setup.bitLockerWithoutTpm) {
     out.push({ id: 'setup.bitLockerWithoutTpm.advancedStartup', label: 'Policy: BitLocker additional authentication at startup configured', scope: 'machine', windows: 'Windows 10/11 Pro, Enterprise, Education', method: 'registry', registry: { path: 'SOFTWARE\\Policies\\Microsoft\\FVE', name: 'UseAdvancedStartup', expected: 1 }, effect: 'immediate', reversible: 'Group Policy: Require additional authentication at startup › Not configured' });

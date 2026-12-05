@@ -289,7 +289,7 @@ describe('variations', () => {
       p.security.disableInsiderBuilds = false;
       Object.assign(p.start, { hideRecentFiles: false, hideRecentlyAddedApps: false });
       // Schema 14 owner defaults that write commands.
-      Object.assign(p.start, { hideMostUsedApps: false, allAppsView: 'windowsDefault' });
+      Object.assign(p.start, { hideMostUsedApps: false, suppressNewAppLabels: false, allAppsView: 'windowsDefault' });
       Object.assign(p.explorer, { hideRecentInHome: false, hideFrequentFolders: false });
       Object.assign(p.privacy, { disableSearchHistory: false, disableActivityHistory: false });
       Object.assign(p.system, { removePrintToPdf: false, removeOneNotePrinter: false });

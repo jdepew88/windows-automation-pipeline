@@ -72,7 +72,6 @@ export function recentActivityChecks(p: Profile): RecentActivityCheck[] {
     out.push({ id: 'start.hideRecentlyAddedApps.policy', label: 'Policy: Recently added list removed from Start', scope: 'machine', registry: { path: `${POL}\\Explorer`, name: 'HideRecentlyAddedApps', expected: 1 }, reversible: 'Delete the HideRecentlyAddedApps policy value' });
   }
   if (p.start.hideRecommendations) user('start.hideRecommendations', 'Start recommendations and tips off', ADV, 'Start_IrisRecommendations', 'Settings › Personalization › Start', 'Windows 11 22H2+');
-  if (p.start.suppressNewAppLabels) user('start.suppressNewAppLabels', 'Best effort: "New" app labels preference off (the label itself is not verifiable)', ADV, 'Start_NotifyNewApps', 'Delete the Start_NotifyNewApps value');
   if (p.start.hideMostUsedApps) user('start.hideMostUsedApps', 'App-launch tracking off (no most used apps)', ADV, 'Start_TrackProgs', 'Settings › Privacy & security › General');
   if (p.explorer.hideRecentInHome) user('explorer.hideRecentInHome', 'Recent files hidden in File Explorer', EXP, 'ShowRecent', 'File Explorer › Options › Privacy');
   if (p.explorer.hideFrequentFolders) user('explorer.hideFrequentFolders', 'Frequent folders hidden in Quick access', EXP, 'ShowFrequent', 'File Explorer › Options › Privacy');

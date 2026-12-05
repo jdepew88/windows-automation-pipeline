@@ -1,0 +1,46 @@
+# After deployment 6: performance and security refinements (profile schema 19)
+
+| Component | Version |
+| --- | --- |
+| Profile schema | **19** |
+| Application engine (signed, `app-engine-1.12.0`) | **1.12.0** |
+| Windows Update engine / Retry tool | **2.5.0** / **1.3.0** |
+| Start Menu Organizer | **1.0.1** |
+| Built-in application profiles | revision **4** (Bitwarden Desktop no longer a Core default) |
+
+Everything here is tested against **simulated** Windows and deployment-6 evidence only. No physical
+installation has run this build.
+
+## What changed and why (measured from deployment 6)
+
+- **Windows Update report is cumulative.** The post-security re-check relaunched the stage and the new run
+  started a fresh record, so the final report said "Installed 1, Restarts 0" instead of 14 and 3. A relaunched
+  stage now continues the same record; every update is listed with its run, pass and search.
+- **No full update cycle after Malwarebytes.** Definition updates alone never relaunch the stage, and a stage
+  whose final verification completed is reported, not relaunched (saved about 20 minutes).
+- **Settings refresh no longer waits 15 minutes.** The scan is requested early and confirmed within at most
+  3 minutes; skipped when Windows already checked after the last install. The result separates: update agent
+  verified, Settings refresh confirmed/unconfirmed, remaining updates, pending restart. "Fully verified" only
+  when all four are good.
+- **Timings:** result.json splits installing, downloading, searching, Settings refresh, install-lock waits,
+  restarts and idle monitoring. No installer or download timeout was shortened.
+- **Bitwarden Desktop (23.5 min)** was its web installer downloading 146 MB inside `winget install` while
+  holding the install lock. Such packages now go last (catalog flag `installerDownloadsApp`), and the download
+  pump no longer idles 60 s while waiting for Windows Update. Bitwarden stays in the catalog but is not a
+  recommended default (the owner uses the browser extension).
+- **Malwarebytes (14 min)** was the 411 MB download starting only at release. The main run now prefetches and
+  verifies the installer; the security stage re-hashes and installs it, still absolutely last.
+- **Malwarebytes and Defender:** Defender protection is now read from Get-MpComputerStatus (active, passive,
+  off ...). Malwarebytes Premium and its trial register in Windows Security and switch Defender off; the only
+  documented control is Malwarebytes Settings > Security > "Always register Malwarebytes in the Windows
+  Security Center". WDB does not automate it; the report names the manual step when Defender is not active.
+- **SYSTEM-profile shortcut targets** were a reading artefact: per-user shortcuts read as SYSTEM resolve to the
+  systemprofile folder. The organizer and inventory now use the path stored in the shortcut; nothing on disk is
+  rewritten. Duplicates and uninstallers of per-user apps are cleaned again.
+- **"New" labels in Start:** best effort only (`Start_NotifyNewApps = 0`); Windows 11 has no documented
+  control. Labels clear when an app is opened or right-clicked, or after a few days.
+- **BitLocker without a compatible TPM:** new, off by default, Setup > Drive encryption. A Group Policy only;
+  nothing is encrypted. See [../bitlocker-without-tpm.md](../bitlocker-without-tpm.md).
+
+Details: [windows-update-findings.md](../deployment-6/windows-update-findings.md),
+[apps-security-findings.md](../deployment-6/apps-security-findings.md).
