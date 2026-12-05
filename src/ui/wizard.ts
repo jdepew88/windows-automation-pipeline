@@ -11,7 +11,7 @@ import { deploymentChecklist, effectiveApps, profilePreview, type ChecklistItem 
 import { addPackage, adoptCurrentProfiles, pruneDetached, removePackage, usesEarlierProfiles } from '../engine/applications/profiles';
 import { CATALOG } from '../engine/applications/catalog';
 import { SETTINGS_BY_PATH } from '../features';
-import { BYPASSES, targetsWindows11 } from '../features/setup';
+import { BITLOCKER_EXPLANATION, BYPASSES, editionLacksBitLocker, targetsWindows11 } from '../features/setup';
 import { NO_NETWORK_TITLE, NO_NETWORK_WARNING, networkReadiness, setConnection } from '../features/wifi';
 import { PACKAGE_DIR, PROFILE_FILE_NAME } from '../engine/deployment';
 import { USB_SECTION_TITLE } from '../engine/usb';
@@ -297,6 +297,19 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
                 ),
               )
             : null,
+          h(
+            'fieldset',
+            { class: 'wiz-bypass', 'data-testid': 'wiz-drive-encryption', id: 'wiz-drive-encryption' },
+            h('legend', { class: 'f-label' }, 'Drive encryption'),
+            h(
+              'label',
+              { class: 'check-row' },
+              h('input', { type: 'checkbox', 'data-testid': 'wiz-bitLockerWithoutTpm', 'data-path': 'setup.bitLockerWithoutTpm', checked: p.setup.bitLockerWithoutTpm, onchange: (e: Event) => mutate((q) => (q.setup.bitLockerWithoutTpm = (e.target as HTMLInputElement).checked)) }),
+              h('span', {}, 'Allow BitLocker without a compatible TPM'),
+            ),
+            h('p', { class: 'desc' }, BITLOCKER_EXPLANATION),
+            p.setup.bitLockerWithoutTpm && editionLacksBitLocker(p) ? h('p', { class: 'desc warn', 'data-testid': 'wiz-bitlocker-home' }, 'Windows Home has no BitLocker: choose Pro to use this.') : null,
+          ),
         ),
         h(
           'div',
@@ -1067,6 +1080,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['Local account', s.windowsSetup.localAccount],
             ['Microsoft account bypass', s.windowsSetup.microsoftAccountBypass],
             ['Network requirement bypass', s.windowsSetup.networkBypass],
+            ['BitLocker', h('span', { 'data-testid': 'review-bitlocker' }, s.windowsSetup.bitLocker)],
           ], [], 'review-setup'),
           section('Connectivity', 'wifi', { label: 'Edit', run: () => go('identity') }, [
             ['Connection', h('span', { class: `net-state net-${s.connectivity.readiness}`, 'data-testid': 'review-connectivity', 'data-readiness': s.connectivity.readiness }, icon(s.connectivity.readiness === 'offline' ? 'wifiOff' : s.connectivity.readiness === 'wifi' ? 'wifi' : 'globe'), s.connectivity.label)],
@@ -1132,6 +1146,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['Display scaling', s.personalization.displayScaling],
             ['Start Menu Organizer', h('span', { 'data-testid': 'review-start-menu' }, s.personalization.startMenuOrganizer)],
             ['Startup applications', h('span', { 'data-testid': 'review-startup' }, s.personalization.startupCleanup)],
+            ['"New" labels in Start', h('span', { 'data-testid': 'review-new-labels' }, s.personalization.newAppLabels)],
           ], [], 'review-personalization'),
           section('Deployment operations', 'sliders', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-system') }, [
             ['Prevent sleep', s.operations.preventSleep],

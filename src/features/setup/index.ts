@@ -17,6 +17,38 @@ export const BYPASSES = [
   ['setup.bypassSecureBootCheck', 'Bypass Secure Boot requirement', 'BypassSecureBootCheck'],
 ] as const;
 
+/**
+ * Schema 19: "Allow BitLocker without a compatible TPM". The supported Group Policy is Computer Configuration ›
+ * Administrative Templates › Windows Components › BitLocker Drive Encryption › Operating System Drives › Require
+ * additional authentication at startup (VolumeEncryption.admx, policy ConfigureAdvancedStartup, key
+ * HKLM\SOFTWARE\Policies\Microsoft\FVE). Enabled with the check box ticked, the Group Policy editor writes exactly
+ * these values; the four TPM options stay at their defaults ("Allow …" = 2), so TPM-based protectors remain
+ * permitted. A policy only: it encrypts nothing, adds no protector, collects no password and does not touch the TPM.
+ */
+export const BITLOCKER_POLICY_KEY = 'HKLM\\SOFTWARE\\Policies\\Microsoft\\FVE';
+export const BITLOCKER_NO_TPM_VALUES: ReadonlyArray<readonly [string, number]> = [
+  ['UseAdvancedStartup', 1],
+  ['EnableBDEWithNoTPM', 1],
+  ['UseTPM', 2],
+  ['UseTPMPIN', 2],
+  ['UseTPMKey', 2],
+  ['UseTPMKeyPIN', 2],
+];
+/** Editions without BitLocker Drive Encryption (Home has only device encryption). */
+export const editionLacksBitLocker = (p: Profile) => p.setup.editionMode === 'genericKey' && /^home/.test(p.setup.editionId);
+export const BITLOCKER_EXPLANATION =
+  'Bypassing the TPM requirement only lets Windows Setup continue; it does not let BitLocker run without a TPM. This separate policy does: after deployment you can turn BitLocker on yourself (Control Panel › BitLocker Drive Encryption) with a startup password or a USB startup key. WDB never starts encryption, never asks for or stores a password or recovery key, and never clears or changes the TPM, Secure Boot or existing BitLocker protectors. Requires Pro, Enterprise or Education.';
+
+/** The PowerShell written to the specialize pass: the policy values, unless a startup policy already exists. */
+export function bitLockerPolicyScript(): string {
+  const adds = BITLOCKER_NO_TPM_VALUES.map(([name, data]) => `  reg.exe add "${BITLOCKER_POLICY_KEY}" /v ${name} /t REG_DWORD /d ${data} /f;`).join('\n');
+  return [
+    "if ($null -eq (Get-ItemProperty -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\FVE' -Name UseAdvancedStartup -ErrorAction SilentlyContinue)) {",
+    adds,
+    "} else { 'WDB: an existing BitLocker startup-authentication policy was left unchanged.' }",
+  ].join('\n');
+}
+
 /** The enabled bypasses' LabConfig values, in order; none for a Windows 10 (x86-only) answer file. */
 export function enabledBypasses(p: Profile): string[] {
   if (!targetsWindows11(p)) return [];
@@ -179,6 +211,19 @@ export const settings: SettingDef[] = [
     }),
   ),
   {
+    path: 'setup.bitLockerWithoutTpm',
+    section: 'setup',
+    label: 'Allow BitLocker without a compatible TPM',
+    control: 'checkbox',
+    description: BITLOCKER_EXPLANATION,
+    applicability: 'Windows 10/11 Pro, Enterprise, Education (BitLocker editions); independent of the Windows 11 TPM bypass',
+    risk: 'Without a TPM, BitLocker cannot detect early-boot tampering; protect the startup password or USB key and keep the recovery password offline.',
+    stages: ['specialize'],
+    mapping: `specialize: ${BITLOCKER_POLICY_KEY} UseAdvancedStartup = 1, EnableBDEWithNoTPM = 1, UseTPM / UseTPMPIN / UseTPMKey / UseTPMKeyPIN = 2 (Group Policy "Require additional authentication at startup" with "Allow BitLocker without a compatible TPM"); written only when no startup policy exists`,
+    advanced: false,
+    verification: 'documented',
+  },
+  {
     path: 'setup.bypassNetworkCheck',
     section: 'setup',
     label: 'Bypass the OOBE network requirement (BypassNRO)',
@@ -323,6 +368,9 @@ export function validate(p: Profile, issues: Issue[]): void {
   if (new Set(s.processorArchitectures).size !== s.processorArchitectures.length) {
     issues.push({ severity: 'error', path: 'setup.processorArchitectures', message: 'Each processor architecture may be listed only once.' });
   }
+  if (s.bitLockerWithoutTpm && editionLacksBitLocker(p)) {
+    issues.push({ severity: 'warning', path: 'setup.bitLockerWithoutTpm', message: 'Windows Home has no BitLocker Drive Encryption: the policy is written but has no effect. Choose Pro, Enterprise or Education to use BitLocker without a TPM.' });
+  }
   if (s.timeZoneMode === 'explicit' && !lookup.timeZone(s.timeZone)) {
     issues.push({ severity: 'error', path: 'setup.timeZone', message: `Unknown time zone "${s.timeZone}".` });
   }
@@ -347,6 +395,9 @@ reg.exe ADD "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Accessibilit
   if (s.bypassNetworkCheck) {
     ctx.seq.specialize.append('reg.exe add "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OOBE" /v BypassNRO /t REG_DWORD /d 1 /f;');
   }
+
+  // Schema 19: BitLocker without a compatible TPM (a policy only; independent of the TPM bypass above).
+  if (s.bitLockerWithoutTpm) ctx.seq.specialize.append(bitLockerPolicyScript());
 
   // Product key (upstream ProductKeyModifier).
   const productKey = child(ctx.componentChild('windowsPE', 'Microsoft-Windows-Setup', 'UserData'), 'ProductKey')!;

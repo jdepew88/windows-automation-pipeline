@@ -11,7 +11,7 @@ import { HealthSchema } from './health';
  *
  * Bump {@link SCHEMA_VERSION} and add a migration in `migrations.ts` for any breaking change.
  */
-export const SCHEMA_VERSION = 18;
+export const SCHEMA_VERSION = 19;
 
 export const ScriptTypeSchema = z.enum(['ps1', 'cmd', 'reg', 'vbs']);
 export type ScriptType = z.infer<typeof ScriptTypeSchema>;
@@ -103,6 +103,12 @@ export const ProfileSchema = z
         bypassTpmCheck: bool,
         bypassCpuCheck: bool,
         bypassSecureBootCheck: bool,
+        /**
+         * Schema 19: the BitLocker Group Policy "Require additional authentication at startup" enabled with
+         * "Allow BitLocker without a compatible TPM" (HKLM\SOFTWARE\Policies\Microsoft\FVE). Independent of the TPM
+         * bypass; never encrypts, never touches the TPM or existing protectors.
+         */
+        bitLockerWithoutTpm: bool,
         bypassNetworkCheck: bool,
         processorArchitectures: z.array(ArchitectureSchema),
         timeZoneMode: z.enum(['implicit', 'explicit']),
@@ -410,6 +416,8 @@ export const ProfileSchema = z
         hideRecentlyAddedApps: bool,
         /** Schema 14: "Show most used apps" off for new users (Start_TrackProgs = 0; a preference, not a policy). */
         hideMostUsedApps: bool,
+        /** Schema 19: best effort against the "New" label on newly installed apps (Start_NotifyNewApps = 0); no documented Windows 11 control exists. */
+        suppressNewAppLabels: bool,
         /** Schema 14: the documented policy that removes the Recommended/Recent section (enforced; off by default). */
         hideRecommendedSection: bool,
         /**

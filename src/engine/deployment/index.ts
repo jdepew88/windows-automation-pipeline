@@ -1,3 +1,4 @@
+import bitLockerGuide from '../../../docs/bitlocker-without-tpm.md?raw';
 import commonSource from './scripts/DeploymentCommon.ps1?raw';
 import stageSource from './scripts/Stage-Deployment.ps1?raw';
 import initializeSource from './scripts/Initialize-Deployment.ps1?raw';
@@ -370,6 +371,8 @@ export function packageFiles(p: Profile): PackageFile[] {
   files.push({ path: 'docs/INSTALLATION.txt', content: crlf(installation(p)), role: 'documentation', description: 'Preparing the USB drive and installing', embedded: null });
   // Schema 12: how to open the monitor from another computer (no address or token in it: both are
   // shown on the installed computer only).
+  // Schema 19: the BitLocker-without-TPM guidance (recovery options; never any key) when that policy is chosen.
+  if (p.setup.bitLockerWithoutTpm) files.push({ path: 'docs/BITLOCKER-WITHOUT-TPM.md', content: crlf(bitLockerGuide), role: 'documentation', description: 'BitLocker without a TPM: what was configured, how to encrypt later, recovery options', embedded: null });
   if (monitorActive(p) && p.monitoring.lanAccess) files.push({ path: 'docs/REMOTE-MONITOR.html', content: crlf(remoteMonitorGuide(p)), role: 'documentation', description: 'Opening the read-only deployment monitor from another computer on the local network', embedded: null });
   return files;
 }
@@ -610,6 +613,11 @@ export function buildManifest(p: Profile) {
     // installed unattended): named in the security result instead of "nothing selected".
     ...(applicationsActive(p) && manualItems(resolveSelection(p.applications.selection)).some((x) => x.catalog?.conflictGroup === 'realtime-antivirus')
       ? { securityManual: manualItems(resolveSelection(p.applications.selection)).filter((x) => x.catalog?.conflictGroup === 'realtime-antivirus').map((x) => x.displayName) }
+      : {}),
+    // Schema 19: the BitLocker startup policy (only when chosen, so other manifests keep their shape). A policy
+    // only: WDB never encrypts, never adds protectors and never records recovery passwords.
+    ...(p.setup.bitLockerWithoutTpm
+      ? { driveEncryption: { allowWithoutTpm: true, policyKey: 'HKLM\\SOFTWARE\\Policies\\Microsoft\\FVE', encryptsDrive: false, guidance: 'docs\\BITLOCKER-WITHOUT-TPM.md' } }
       : {}),
     // Schema 17: only when the organizer is on, so other manifests keep their shape.
     ...(deploymentActive(p) && organizerActive(p)

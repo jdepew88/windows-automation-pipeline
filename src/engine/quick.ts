@@ -21,6 +21,13 @@ import { NETWORK_READINESS_LABEL, NO_NETWORK_TITLE, NO_NETWORK_WARNING, networkR
 import { officeActive } from './office';
 import { recentActivityExceptions, recentActivityState } from './recent-activity';
 import { organizerSummary } from './start-menu';
+import { editionLacksBitLocker } from '../features/setup';
+
+/** Schema 19: the BitLocker policy in words for the review and the reports. */
+export function bitLockerText(p: Profile): string {
+  if (!p.setup.bitLockerWithoutTpm) return 'Windows default: BitLocker requires a TPM';
+  return `Allowed without a compatible TPM (Group Policy); not encrypted by WDB: turn BitLocker on yourself after the deployment report checks out${editionLacksBitLocker(p) ? '. Windows Home has no BitLocker: no effect' : ''}`;
+}
 import { startupSummary } from './startup';
 /** Everyday Essentials in their documented installation order (tier 1, priority.ts). */
 export { ESSENTIAL_ORDER as EVERYDAY_ESSENTIAL_IDS } from './applications/priority';
@@ -431,6 +438,7 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
       microsoftAccountBypass: p.accounts.accountMode === 'interactiveMicrosoft' ? 'Off (Microsoft account chosen)' : p.accounts.hideOnlineAccountScreens || p.accounts.accountMode === 'interactiveLocal' ? 'On: online account screens hidden' : 'Off',
       networkBypass: p.setup.bypassNetworkCheck ? 'On (BypassNRO, where the build supports it)' : 'Off',
       disk: p.setup.diskMode === 'interactive' ? 'Chosen during Setup (interactive)' : p.setup.diskMode,
+      bitLocker: bitLockerText(p),
     },
     connectivity: {
       readiness,
@@ -462,6 +470,7 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
       recentActivity: recentActivityText(p),
       startMenuOrganizer: organizerSummary(p),
       startupCleanup: startupSummary(p),
+      newAppLabels: p.start.suppressNewAppLabels ? 'Best effort: the "highlight new apps" preference is off (Windows 11 may still show "New" until each app is opened)' : 'Windows default',
       displayScaling: !p.display.optimizeScaling
         ? 'Off: Windows chooses the scaling'
         : p.display.rule === 'fixed'
