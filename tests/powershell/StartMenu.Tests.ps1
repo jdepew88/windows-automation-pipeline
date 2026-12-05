@@ -772,6 +772,37 @@ Test-Scenario 'large Start menu (~500 generated shortcuts): one inventory, one p
     } finally { Remove-StartMenuFixture $b }
 }
 
+Test-Scenario 'after deployment 6: read as SYSTEM, a per-user shortcut that WScript.Shell resolves into the SYSTEM profile is read from the path stored in the link (organizer and inventory)' {
+    $dir = Join-Path $script:Work ('lnk-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+    $exe = Join-Path $dir 'Users\Alex\AppData\Local\Discord\Discord.exe'
+    [void] [IO.Directory]::CreateDirectory((Split-Path -Parent $exe))
+    [IO.File]::WriteAllText($exe, 'MZ')
+    $lnk = Join-Path $dir 'Discord.lnk'
+    $sh = New-Object -ComObject WScript.Shell
+    $l = $sh.CreateShortcut($lnk); $l.TargetPath = $exe; $l.Save()
+    $bytes = [IO.File]::ReadAllBytes($lnk)
+    Assert-Equal (Get-WsmLinkInfoPath $bytes) $exe 'the absolute path stored in the link (LinkInfo)'
+    $own = Read-WsmShortcutFile $lnk
+    Assert-Equal "$($own.target) $($own.targetSource)" "$exe shell" 'read as the user: the shell target, unchanged'
+    # Simulated SYSTEM reader: the item ID list resolves against SYSTEM's own profile.
+    $sysTarget = 'C:\WINDOWS\system32\config\systemprofile\AppData\Local\Discord\Discord.exe'
+    $fake = New-Object PSObject
+    $fake | Add-Member -MemberType ScriptMethod -Name CreateShortcut -Value { param($p) [pscustomobject]@{ TargetPath = $sysTarget; Arguments = ''; WorkingDirectory = ''; IconLocation = ''; Description = '' } }
+    $saved = $script:WsmShell
+    $script:WsmShell = $fake
+    try { $asSystem = Read-WsmShortcutFile $lnk } finally { $script:WsmShell = $saved }
+    Assert-Equal "$($asSystem.target) $($asSystem.targetSource)" "$exe linkInfo" 'read as SYSTEM: the stored path, not the SYSTEM profile'
+    Assert-Equal (Get-WsmLinkInfoPath ([byte[]] @(1, 2, 3))) '' 'not a shell link: nothing'
+    # A link whose stored path is itself in SYSTEM's profile stays a SYSTEM-profile target (fixture Ollama: see the scenario above).
+    # The inventory (DeploymentInventory.ps1, also run as SYSTEM) parses the link the same way.
+    $inv = (Resolve-Path (Join-Path $PSScriptRoot '..\..\src\engine\deployment\scripts\DeploymentInventory.ps1')).Path
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($inv, [ref] $null, [ref] $null)
+    $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-WdiLinkInfoPath' }, $true)
+    Assert-True $fn 'the inventory has the same reader'
+    . ([scriptblock]::Create($fn.Extent.Text))
+    Assert-Equal (Get-WdiLinkInfoPath $bytes) $exe 'inventory: the stored path'
+}
+
 Test-Scenario 'the script runs standalone: exit codes 10 (preview warnings) and 20 (refused); -WhatIf changes nothing; functions only when dot-sourced' {
     $fx = New-Fx
     try {

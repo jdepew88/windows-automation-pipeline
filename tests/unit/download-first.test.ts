@@ -13,7 +13,7 @@ import { profile } from './helpers';
 /** Application engine 1.8.0: download-first installation and active-work runtime accounting. */
 describe('engine 1.8.0: runtime recommendation', () => {
   it('recommends 2.5 min per package plus 1 h, rounded up, between 2 and 48 h', () => {
-    expect(APP_ENGINE_VERSION).toBe('1.11.0');
+    expect(APP_ENGINE_VERSION).toBe('1.12.0');
     expect(APP_LIMITS.maxRuntimeHours).toEqual([1, 48]);
     expect(recommendedApplicationRuntimeHours(0)).toBe(2);
     expect(recommendedApplicationRuntimeHours(20)).toBe(2);
@@ -50,7 +50,7 @@ describe('engine 1.8.0: download-first settings', () => {
   it('new profiles and the generated configuration carry the defaults', () => {
     expect(profile().applications.downloadFirst).toEqual(DOWNLOAD_FIRST_DEFAULTS);
     const c = applicationsConfig(profile());
-    expect(c.engineVersion).toBe('1.11.0');
+    expect(c.engineVersion).toBe('1.12.0');
     expect(c.downloadFirst).toEqual({ enabled: true, prefetchDuringUpdates: true, installFromCache: true, concurrentDownloads: 3, maxCacheGB: 20, reserveFreeGB: 15, downloadTimeoutMinutes: 30 });
     expect(applicationsConfig(profile((p) => (p.applications.downloadFirst.enabled = false))).downloadFirst.enabled).toBe(false);
   });

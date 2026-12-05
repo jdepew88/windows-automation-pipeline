@@ -83,7 +83,7 @@ export function writeSecurityFixture(dir: string): { packageId: string } {
  * Phase 9 fixture (<dir>/health): a new deployment as the owner defaults make it (account "owner",
  * Windows Update, the driver stage and verification on), Core Essentials (no manual entry since
  * Phase 10, so a perfect computer can be "Ready"), plus Git, an iPhone (Apple Devices from the
- * Microsoft Store) and the portable Rufus: twelve apps with the 2026-11-26 Core Essentials. VLC is marked
+ * Microsoft Store), the portable Rufus and Bitwarden (chosen explicitly since revision 4): twelve apps. VLC is marked
  * optional for delivery.
  */
 export function writeHealthFixture(dir: string): { packageId: string } {
@@ -95,6 +95,9 @@ export function writeHealthFixture(dir: string): { packageId: string } {
   p.applications.selection.devices.phone = 'iphone';
   p.applications.selection.added.push(catalogRef(catalogEntryById('rufus')!)!);
   p.applications.selection.added.push({ packageIdentifier: 'Git.Git', source: 'winget', displayName: 'Git', version: '', scope: '' });
+  // After deployment 6 Bitwarden is no longer a Core Essentials default (profiles revision 4); the health
+  // scenarios keep it as an explicitly chosen app (a sign-in app, and the application that fails in K).
+  p.applications.selection.added.push(catalogRef(catalogEntryById('bitwarden')!)!);
   p.health.optionalApps = ['winget:videolan.vlc'];
   p.health.customerNotes = 'Your files from the old computer are in Documents. Call us with any question.';
   const r = generate(p);

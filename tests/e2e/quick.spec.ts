@@ -136,8 +136,8 @@ test('Journey A: ordinary home user, defaults throughout, exact ZIP', async ({ p
   expect(zip.xml).toContain('VK7JG-NPHTM-C97JM-9MPGT-3V66T'); // Windows 11 Pro generic key
   expect(zip.manifest.windows.architectures).toEqual(['amd64']);
   expect(zip.manifest.updatePolicy.values).toEqual({ NoAutoUpdate: 0, AUOptions: 3 });
-  // Core Essentials (2026-11-26): Chrome, 7-Zip, VLC, Notepad++, Bitwarden, SumatraPDF, ImageGlass and the runtimes.
-  expect([...ids(zip.config.packages)].sort()).toEqual(['Google.Chrome', '7zip.7zip', 'VideoLAN.VLC', 'Notepad++.Notepad++', 'Bitwarden.Bitwarden', 'SumatraPDF.SumatraPDF', 'DuongDieuPhap.ImageGlass', 'Microsoft.VCRedist.2015+.x64', 'Microsoft.VCRedist.2015+.x86'].sort());
+  // Core Essentials (revision 4, after deployment 6): Chrome, 7-Zip, VLC, Notepad++, SumatraPDF, ImageGlass and the runtimes (Bitwarden is optional).
+  expect([...ids(zip.config.packages)].sort()).toEqual(['Google.Chrome', '7zip.7zip', 'VideoLAN.VLC', 'Notepad++.Notepad++', 'SumatraPDF.SumatraPDF', 'DuongDieuPhap.ImageGlass', 'Microsoft.VCRedist.2015+.x64', 'Microsoft.VCRedist.2015+.x86'].sort());
   expect(zip.config.manual).toEqual([]);
   expect(zip.xml).not.toMatch(/<File path="[^"]*(Wifi\.xml|Add-WifiProfile\.ps1)"/);
   // The acknowledgement is remembered for this session.

@@ -2812,7 +2812,7 @@ $tests['engine 1.9.0: the audit records where each installer came from, both SHA
     $textPath = Join-Path $c.dataRoot 'Applications\audit.txt'
     Assert-True ((Test-Path -LiteralPath $auditPath) -and (Test-Path -LiteralPath $textPath)) 'audit.json and audit.txt written'
     $a = Get-Content -LiteralPath $auditPath -Raw | ConvertFrom-Json
-    Assert-Equal "$($a.format) $($a.schemaVersion) $($a.engine.version)" 'windows-deployment-builder/application-audit 1 1.11.0' 'format, schema and engine version'
+    Assert-Equal "$($a.format) $($a.schemaVersion) $($a.engine.version)" 'windows-deployment-builder/application-audit 1 1.12.0' 'format, schema and engine version'
     $x = @($a.packages | Where-Object { $_.packageIdentifier -eq 'Vendor.App' })[0]
     Assert-Equal $x.download.installerUrl 'https://dl.example.invalid/app/setup.exe?token=[hidden]&lang=en' 'URL from the manifest, without user name, password or token'
     Assert-True ($x.download.fileName -like 'Vendor.App_1.2.3_*.exe') "downloaded file name ($($x.download.fileName))"
@@ -3174,6 +3174,77 @@ $tests['engine 1.9.0: text in the report is masked and cleaned: URL credentials,
     $x = @($r.additionalSoftware | Where-Object { $_.id -eq 'm1' })[0]
     if (-not $x) { $x = @($r.additional | Where-Object { $_.id -eq 'm1' })[0] }
     Assert-True ($x.message -match 'https://dl\.example\.invalid/setup\.exe\?sig=\[hidden\]' -and $x.message -notmatch 'abc123|user:pw') "manual entry message: $($x.message)"
+}
+
+# ------------------------------------------------------------------------------------------------
+# Engine 1.12.0 (after physical deployment 6): pump cadence while waiting for Windows Update and the
+# security stage's installer downloaded ahead by the main run.
+# ------------------------------------------------------------------------------------------------
+
+function Get-SimStateDownload { param([hashtable] $Config, [string] $Key) $j = Get-Content -LiteralPath (Join-Path $Config.dataRoot 'Applications\state.json') -Raw | ConvertFrom-Json; $j.packages.$Key.download }
+
+$tests['engine 1.12.0: while waiting for Windows Update the download pump runs every few seconds, so a finished download frees its slot at once'] = {
+    $pk = @(1..6 | ForEach-Object { $s = New-SimPackage "Vendor.Small$_"; $s.Download = @{ Type = 'inno'; Seconds = 10 }; $s })
+    Reset-Sim $pk
+    $script:Sim.WuTask = $true
+    $c = New-DlConfig $script:Sim.Packages -Download @{ concurrentDownloads = 2 } -Overrides @{ gatePollMinutes = 2 }
+    $c.coordination.policy = 'concurrent'; $c.coordination.windowsUpdate.enabled = $true
+    Set-SimWuState $c '{ "final": null, "starts": 1, "phase": "Searching", "lifecycle": "Searching" }'
+    Assert-Equal (Invoke-WdaMain $c) 'WaitingForUpdates' 'no ready marker: waits'
+    Assert-Equal "$($script:Sim.Downloads.Count) $($script:Sim.MaxActiveDownloads)" '6 2' 'all six downloaded during a two-minute wait, two at a time (a 60 s pump managed four)'
+    foreach ($s in $pk) {
+        $d = Get-SimStateDownload $c "winget:$($s.Id.ToLowerInvariant())"
+        Assert-Equal $d.status 'Verified' "$($s.Id) verified"
+        Assert-True ([double] $d.seconds -le 15) "$($s.Id): a 10 s download is recorded as at most 15 s, not about 60 s ($($d.seconds) s)"
+    }
+    Assert-Equal "$(@($pk | Where-Object { $_.InstallCalls }).Count)" '0' 'nothing installed before the gate opens'
+}
+
+$tests['engine 1.12.0: the main run downloads the security installer ahead (never installs it); the security run takes it over without downloading again'] = {
+    $git = New-SimPackage 'Git.Git'; $git.Download = @{ Type = 'inno'; Seconds = 10 }
+    $mb = New-SimPackage 'Malwarebytes.Malwarebytes'; $mb.Download = @{ Type = 'exe'; Seconds = 600 }
+    Reset-Sim @($git, $mb)
+    $ahead = @(@{ packageIdentifier = 'Malwarebytes.Malwarebytes'; source = 'winget'; version = ''; scope = ''; displayName = 'Malwarebytes' }, @{ packageIdentifier = 'bad id!'; source = 'winget' }, @{ packageIdentifier = '9NBLGGH4NNS1'; source = 'msstore' })
+    $c = New-DlConfig @($git) -Overrides @{ prefetchOnly = $ahead }
+    $o = Invoke-Logons $c
+    Assert-Equal $o[-1] 'Finished:Succeeded' 'main run finished'
+    Assert-Equal "$($git.InstallCalls) $($git.Reused) $($mb.InstallCalls)" '1 True 0' 'Git installed from its download; Malwarebytes never installed by the main run'
+    Assert-Equal (@($script:Sim.Downloads | ForEach-Object { $_.Id }) -join ',') 'Git.Git,Malwarebytes.Malwarebytes' 'the queue downloads first, then the security installer; invalid and Store entries are ignored'
+    $log = Get-Content -LiteralPath (Join-Path $c.dataRoot 'Applications\logs\engine.log') -Raw
+    Assert-True ($log -match 'Letting 1 download\(s\) for the security software finish') 'the running download finished before the stage ended (bounded wait)'
+    $dir = Join-Path $c.dataRoot 'Applications\cache\prefetch_winget_malwarebytes.malwarebytes'
+    Assert-Equal @(Get-ChildItem -LiteralPath $dir -File).Count 2 'kept in the main cache: installer and manifest'
+    Assert-Equal "$((Get-Pkg (Get-Result $c) 'Malwarebytes.Malwarebytes'))" '' 'not a package of the main result'
+    # The security run: <main data folder>\Security, task SecuritySoftware, only the security package.
+    $sc = New-DlConfig @($mb) -Overrides @{ taskName = 'SecuritySoftware'; restartOwner = 'orchestrator' }
+    $sc.dataRoot = Join-Path $c.dataRoot 'Security'
+    $o = Invoke-Logons $sc
+    Assert-Equal $o[-1] 'Finished:Succeeded' 'security run finished'
+    Assert-Equal "$(@($script:Sim.Downloads | Where-Object { $_.Id -eq 'Malwarebytes.Malwarebytes' }).Count) $($mb.InstallCalls) $($mb.Reused)" '1 1 True' 'no second download; winget install took the verified file'
+    Assert-False (Test-Path -LiteralPath $dir) 'moved out of the main cache (it exists once)'
+    $e = Get-Pkg (Get-Result $sc) 'Malwarebytes.Malwarebytes'
+    Assert-Equal "$($e.installMethod) $($e.download.status)" 'cache Removed' 'installed with the verified download'
+    $audit = Get-Content -LiteralPath (Join-Path $sc.dataRoot 'Applications\audit.txt') -Raw
+    Assert-True ($audit -match 'downloaded ahead during the main deployment') 'the audit says where the installer came from'
+    Assert-True ([double] $e.timing.downloadSeconds -lt 60) "no download time after the release ($($e.timing.downloadSeconds) s)"
+}
+
+$tests['engine 1.12.0: a prefetched folder for another package, or any run other than the security run, is never taken over'] = {
+    $mb = New-SimPackage 'Malwarebytes.Malwarebytes'; $mb.Download = @{ Type = 'exe'; Seconds = 5 }
+    Reset-Sim @($mb)
+    $c = New-DlConfig @($mb)
+    $src = Join-Path $c.dataRoot 'Applications\cache\prefetch_winget_malwarebytes.malwarebytes'
+    Assert-Equal (Get-WdaPrefetchSource $c 'winget:malwarebytes.malwarebytes') '' 'the main run never adopts'
+    $sc = New-DlConfig @($mb) -Overrides @{ taskName = 'SecuritySoftware' }
+    $sc.dataRoot = Join-Path $c.dataRoot 'Security'
+    Assert-Equal (Get-WdaPrefetchSource $sc 'winget:malwarebytes.malwarebytes') $src 'the security run looks in the main cache'
+    New-Item -ItemType Directory -Path $src -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $src 'Other.App_1.0_Machine_X64_exe_en-US.exe'), 'MZ')
+    [IO.File]::WriteAllText((Join-Path $src 'Other.App_1.0_Machine_X64_exe_en-US.yaml'), (New-SimManifest 'Other.App' (Get-SimDownloadSpec $mb) ('AB' * 32)))
+    $o = Invoke-Logons $sc
+    Assert-Equal $o[-1] 'Finished:Succeeded' 'installed'
+    Assert-Equal @($script:Sim.Downloads | Where-Object { $_.Id -eq 'Malwarebytes.Malwarebytes' }).Count 1 'a manifest for another identifier is ignored: downloaded normally'
+    Assert-True (Test-Path -LiteralPath $src) 'the foreign folder is left alone'
 }
 
 foreach ($name in $tests.Keys) {

@@ -154,7 +154,7 @@ describe('engine 1.11.0 configuration', () => {
   it('carries the ready marker, the restart owner and request folder, and each package tier and icon id', () => {
     const p = profile((x) => (x.applications.selection = add('steam', 'chrome', 'vcredist-x64')));
     const c = applicationsConfig(p);
-    expect(c.engineVersion).toBe('1.11.0');
+    expect(c.engineVersion).toBe('1.12.0');
     expect(c.coordination.windowsUpdate.readyMarker).toBe('C:\\ProgramData\\WindowsDeploymentBuilder\\state\\windows-update.ready.json');
     expect(c.restartOwner).toBe('orchestrator');
     expect(c).not.toHaveProperty('restartRequestsDir'); // derived from the data folder by the engine
@@ -170,7 +170,10 @@ describe('installation tiers (contracts §6)', () => {
   it('every entry has a tier 0-6 or the security stage; the categories map as specified', () => {
     for (const e of CATALOG) expect([0, 1, 2, 3, 4, 5, 6, 'security'], e.id).toContain(installTier(e));
     const t = (id: string) => installTier(catalogEntryById(id));
-    expect(ESSENTIAL_ORDER.map(t)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    expect(ESSENTIAL_ORDER.map(t)).toEqual([1, 1, 1, 1, 1, 1]);
+    // After deployment 6: Bitwarden is optional, not an Essential, and its web installer downloads the app during installation (tier 6).
+    expect(ESSENTIAL_ORDER).not.toContain('bitwarden');
+    expect([t('bitwarden'), t('ea-app')]).toEqual([6, 6]);
     expect([t('vcredist-x64'), t('dotnet-desktop-8')]).toEqual([0, 0]);
     expect([t('thunderbird'), t('libreoffice')]).toEqual([2, 2]);
     expect([t('git'), t('vscode'), t('putty')]).toEqual([3, 3, 3]);
@@ -185,9 +188,9 @@ describe('installation tiers (contracts §6)', () => {
   it('Everyday Essentials install first in their fixed order (only when selected), then the tagged ones; gaming later; heavy last', () => {
     const r = resolveSelection(add('steam', 'adobe-creative-cloud', 'bitwarden', 'firefox', 'everything', 'chrome', 'vlc', 'libreoffice', 'git', 'notepadpp', 'vcredist-x64', '7zip'));
     const order = installable(r).map((p) => p.catalog!.id);
-    expect(order).toEqual(['vcredist-x64', 'chrome', '7zip', 'notepadpp', 'everything', 'bitwarden', 'firefox', 'libreoffice', 'git', 'vlc', 'steam', 'adobe-creative-cloud']);
+    expect(order).toEqual(['vcredist-x64', 'chrome', '7zip', 'notepadpp', 'everything', 'firefox', 'libreoffice', 'git', 'vlc', 'steam', 'adobe-creative-cloud', 'bitwarden']);
     expect(order).not.toContain('sumatrapdf'); // only selected apps install
-    expect(installable(r).map((p) => p.tier)).toEqual([0, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 6]);
+    expect(installable(r).map((p) => p.tier)).toEqual([0, 1, 1, 1, 1, 1, 2, 3, 4, 5, 6, 6]);
   });
 
   it('dependencies stay first whatever their tier; security software goes to its own stage', () => {

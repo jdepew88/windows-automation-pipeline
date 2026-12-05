@@ -21,7 +21,7 @@ import { TIER_LABELS, installsLast, type InstallTier } from './priority';
  * native WinGet package list, which the engine reads at run time.
  */
 
-export const APP_ENGINE_VERSION = '1.11.0';
+export const APP_ENGINE_VERSION = '1.12.0';
 /**
  * Schema 16 (contracts 4): who restarts the computer for the application stage. The deployment
  * orchestrator does (Step-WddRestartCoordinator); the engine writes a restart request and stops at a
@@ -219,6 +219,12 @@ export interface ApplicationsConfig {
     tier: InstallTier;
     iconId: string;
   }[];
+  /**
+   * Engine 1.12.0 (main part only): the security stage's WinGet packages, downloaded and verified ahead
+   * by the main run after every download of its own queue has started, and never installed by it. The
+   * security run takes the verified download over instead of downloading after its release.
+   */
+  prefetchOnly?: { packageIdentifier: string; source: 'winget'; version: string; scope: string; displayName: string }[];
   /** removed: an app removed from the automated catalog (reported as Skipped, not a failure). */
   unresolved: { key: string; packageIdentifier: string; source: string; displayName: string; reason: string; removed?: true }[];
   /** Engine 1.1.0: catalog entries without an unattended installation, reported as manual follow-ups. */
@@ -333,10 +339,21 @@ export function applicationsConfig(p: Profile, sel: SelectionResult = resolveSel
       prerequisites: i.prerequisites,
       license: i.license,
     })),
+    // Engine 1.12.0: the security software's installer is downloaded during the main deployment.
+    ...prefetchFor(sec, sel, { ...DOWNLOAD_FIRST_DEFAULTS, ...a.downloadFirst }.enabled),
     // Phase 6 blocks only when the deployment migrates, so other configurations are unchanged.
     ...(!sec && settingsRestoreActive(p) ? { settingsRestore: settingsRestoreConfig(p) } : {}),
     ...(!sec && migrationActive(p) && migrationConfig(p) ? { migration: migrationConfig(p) } : {}),
   };
+}
+
+/** Engine 1.12.0: the main part's prefetchOnly block (WinGet security packages), absent when there is none. */
+function prefetchFor(sec: boolean, sel: SelectionResult, downloadFirst: boolean): Pick<ApplicationsConfig, 'prefetchOnly'> {
+  if (sec || !downloadFirst) return {};
+  const list = securityPackages(sel)
+    .filter((x) => x.ref.source.toLowerCase() === 'winget' && x.method !== 'portable' && x.interaction !== 'required')
+    .map((x) => ({ packageIdentifier: x.ref.packageIdentifier, source: 'winget' as const, version: x.ref.version, scope: x.ref.scope, displayName: x.displayName }));
+  return list.length ? { prefetchOnly: list } : {};
 }
 
 const crlf = (s: string): string => s.replace(/\r?\n/g, '\r\n');

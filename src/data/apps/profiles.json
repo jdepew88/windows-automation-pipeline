@@ -1,15 +1,15 @@
 {
-  "$comment": "Built-in application profiles, revision 3 (2026-11-30: Everyday / Home adds TeraCopy and HWMonitor; 2026-12-03: recommendations of apps removed from the catalog dropped, defaults unchanged; revision 1 is frozen in profiles-v1.json and revision 2, the 2026-11-26 rebuild, in profiles-v2.json, for older deployments and saved profiles). Templates only: they reference catalog ids, are validated at load (src/engine/applications/builtin.ts) and are never edited by the UI. Profiles are additive: ticking several combines their 'defaults' (each app installed once); 'optional' apps are shown unticked as recommendations. Competing tools (PDF readers, remote support, antivirus) are never defaults of two profiles that are meant to be combined. Device profiles are activated by the device answers, not by a checkbox.",
-  "profilesVersion": 3,
+  "$comment": "Built-in application profiles, revision 4 (2026-12-05, after deployment 6: Core Essentials no longer selects Bitwarden, which stays an optional catalog app without a recommendation; revision 1 is frozen in profiles-v1.json, revision 2, the 2026-11-26 rebuild, in profiles-v2.json and revision 3, 2026-11-30, in profiles-v3.json, for older deployments and saved profiles). Templates only: they reference catalog ids, are validated at load (src/engine/applications/builtin.ts) and are never edited by the UI. Profiles are additive: ticking several combines their 'defaults' (each app installed once); 'optional' apps are shown unticked as recommendations. Competing tools (PDF readers, remote support, antivirus) are never defaults of two profiles that are meant to be combined. Device profiles are activated by the device answers, not by a checkbox.",
+  "profilesVersion": 4,
   "universal": ["core"],
   "profiles": [
     {
       "id": "core",
       "name": "Core Essentials",
       "category": "core",
-      "description": "The foundation of every new deployment: Chrome, 7-Zip, VLC, Notepad++, Bitwarden, SumatraPDF (a lightweight PDF reader), ImageGlass (a photo viewer) and the Visual C++ runtimes most programs need. Technical utilities stay optional. Every app stays individually removable.",
+      "description": "The foundation of every new deployment: Chrome, 7-Zip, VLC, Notepad++, SumatraPDF (a lightweight PDF reader), ImageGlass (a photo viewer) and the Visual C++ runtimes most programs need. Technical utilities stay optional. Every app stays individually removable.",
       "inherits": [],
-      "defaults": ["chrome", "7zip", "vlc", "notepadpp", "bitwarden", "sumatrapdf", "imageglass", "vcredist-x64", "vcredist-x86"],
+      "defaults": ["chrome", "7zip", "vlc", "notepadpp", "sumatrapdf", "imageglass", "vcredist-x64", "vcredist-x86"],
       "optional": ["teracopy", "everything", "powertoys", "quicklook", "firefox", "edge", "acrobat-reader", "xnview", "peazip"],
       "activation": "selectable"
     },

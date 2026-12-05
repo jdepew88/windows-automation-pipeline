@@ -52,8 +52,8 @@ describe('one catalog for both tools', () => {
   });
 
   it('new deployments and the Application Manager use the current profiles; allProfiles shows each built-in once', () => {
-    expect(CURRENT_PROFILE_REVISION).toBe(3);
-    expect(fresh().profileRevision).toBe(3);
+    expect(CURRENT_PROFILE_REVISION).toBe(4);
+    expect(fresh().profileRevision).toBe(4);
     expect(allProfiles(fresh()).map((p) => p.id)).toEqual(BUILTIN_PROFILES.map((p) => p.id));
     expect(readFileSync(new URL('../../src/manager/main.ts', import.meta.url), 'utf8')).toMatch(/profileRevision: CURRENT_PROFILE_REVISION/);
   });
@@ -88,21 +88,26 @@ describe('every catalog application is discoverable in the Deployment Builder', 
   });
 });
 
-describe('profiles, revision 3 (revision 2 plus TeraCopy and HWMonitor in Everyday / Home)', () => {
+describe('profiles, revision 4 (revision 2 plus TeraCopy and HWMonitor in Everyday / Home; Core Essentials without Bitwarden)', () => {
   it('the profiles and their default application counts', () => {
     const counts = Object.fromEntries(BUILTIN_PROFILES.map((p) => [p.id, p.packages.length]));
     expect(counts).toEqual({
-      core: 9, everyday: 7, gaming: 7, music: 5, 'student-office': 6, creator: 6, developer: 5, 'network-engineer': 8, 'remote-support': 1,
+      core: 8, everyday: 7, gaming: 7, music: 5, 'student-office': 6, creator: 6, developer: 5, 'network-engineer': 8, 'remote-support': 1,
       workstation: 7, 'apple-devices': 1, 'android-devices': 0, laptop: 1, touch: 1,
     });
     expect(BUILTIN_PROFILES.every((p) => p.inherits.length === 0)).toBe(true);
   });
 
-  it('Core Essentials: Chrome, 7-Zip, VLC, Notepad++, Bitwarden, a lightweight PDF reader, a photo viewer and the runtimes; utilities optional', () => {
+  it('Core Essentials: Chrome, 7-Zip, VLC, Notepad++, a lightweight PDF reader, a photo viewer and the runtimes (revision 2 and 3 also Bitwarden); utilities optional', () => {
     expect(defaultsOf('core')).toEqual(['chrome', '7zip', 'vlc', 'notepadpp', 'bitwarden', 'sumatrapdf', 'imageglass', 'vcredist-x64', 'vcredist-x86']);
+    // After deployment 6 (revision 4): Bitwarden is an optional catalog app, neither a default nor a recommendation of any built-in profile.
+    const current = BUILTIN_PROFILES.find((p) => p.id === 'core')!.packages.map((r) => CATALOG.find((e) => entryKey(e) === packageKey(r))!.id);
+    expect(current).toEqual(['chrome', '7zip', 'vlc', 'notepadpp', 'sumatrapdf', 'imageglass', 'vcredist-x64', 'vcredist-x86']);
+    for (const p of BUILTIN_PROFILES) expect([...p.packages, ...(p.optional ?? [])].map((r) => r.packageIdentifier), p.id).not.toContain('Bitwarden.Bitwarden');
+    expect(builtinProfile('core', 3)!.packages.map((r) => r.packageIdentifier)).toContain('Bitwarden.Bitwarden'); // revision 3 is frozen
     expect(optionalOf('core')).toEqual(expect.arrayContaining(['teracopy', 'everything', 'powertoys']));
     // Schema 15: the queue follows the installation priority (priority.ts); this checks the set.
-    expect([...ids(fresh())].sort()).toEqual([...defaultsOf('core')].sort());
+    expect([...ids(fresh())].sort()).toEqual([...current].sort());
   });
 
   it('the specified defaults of Everyday, Gamer, Music Lover, Student / Office, Content Creator, Developer, IT and Remote Support', () => {
@@ -153,7 +158,7 @@ describe('additive profiles', () => {
     const r = resolveSelection(s);
     const keys = r.packages.map((p) => p.key);
     expect(new Set(keys).size).toBe(keys.length);
-    const want = new Set(['core', 'everyday', 'gaming', 'music', 'student-office', 'creator', 'developer', 'network-engineer', 'remote-support'].flatMap((p) => defaultsOf(p)));
+    const want = new Set(['core', 'everyday', 'gaming', 'music', 'student-office', 'creator', 'developer', 'network-engineer', 'remote-support'].flatMap((p) => builtinProfile(p)!.packages.map((r) => CATALOG.find((e) => entryKey(e) === packageKey(r))!.id)));
     for (const id of want) expect(ids(s), id).toContain(id);
     expect(r.packages.find((p) => p.key === key('audacity'))!.origins.sort()).toEqual(['creator', 'music']);
     expect(r.packages.find((p) => p.key === key('libreoffice'))!.origins.sort()).toEqual(['everyday', 'student-office']);

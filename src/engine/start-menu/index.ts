@@ -13,7 +13,7 @@ import launcherCmd from './scripts/Start-Menu-Organizer.cmd?raw';
  * are never removed.
  */
 
-export const ORGANIZER_VERSION = '1.0.0';
+export const ORGANIZER_VERSION = '1.0.1';
 export const ORGANIZER_SCRIPT = 'Organize-StartMenu.ps1';
 export const ORGANIZER_RULES = 'start-menu-rules.json';
 export const ORGANIZER_CONFIG = 'start-menu-config.json';

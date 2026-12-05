@@ -1,7 +1,11 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Windows Deployment Builder - Start Menu Organizer 1.0.0.
+    Windows Deployment Builder - Start Menu Organizer 1.0.1.
+
+    1.0.1 (after deployment 6): run as SYSTEM, a per-user shortcut whose target WScript.Shell resolves
+    into SYSTEM's profile is read from the path stored in the link (LinkInfo); only a link whose stored
+    path is itself in SYSTEM's profile is a "SYSTEM-profile target".
 
 .DESCRIPTION
     Cleans and organizes the Start menu shortcuts (.lnk/.url) and their folders of the all-users
@@ -44,7 +48,7 @@ param(
     [string] $InputRoot
 )
 
-$script:WsmVersion = '1.0.0'
+$script:WsmVersion = '1.0.1'
 $script:WsmScriptPath = $PSCommandPath
 $script:WsmScriptRoot = $PSScriptRoot
 $script:WsmShell = $null
@@ -169,6 +173,13 @@ function Read-WsmShortcutFile {
     if (-not $script:WsmShell) { $script:WsmShell = New-Object -ComObject WScript.Shell }
     $s = $script:WsmShell.CreateShortcut($Path)
     $target = [string] $s.TargetPath
+    $targetSource = 'shell'
+    # After deployment 6: a target in SYSTEM's profile is how a per-user shortcut reads when the reader
+    # runs as SYSTEM; the path stored in the link (LinkInfo) is the real one, when it is outside SYSTEM's profile.
+    if ($target -match '(?i)\\(System32|SysWOW64|Sysnative)\\config\\systemprofile\\') {
+        $stored = Get-WsmLinkInfoPath ([IO.File]::ReadAllBytes($Path))
+        if ($stored -and $stored -notmatch '(?i)\\(System32|SysWOW64|Sysnative)\\config\\systemprofile\\') { $target = $stored; $targetSource = 'linkInfo' }
+    }
     if (-not $target) {
         # A .lnk to a web address keeps it in its item ID list (TargetPath is empty): read the URL text from the file bytes.
         $bytes = [IO.File]::ReadAllBytes($Path)
@@ -178,8 +189,37 @@ function Read-WsmShortcutFile {
             if ($text -match '(?i)\bhttps?://[^\x00-\x20"<>]+') { $target = $Matches[0]; break }
         }
     }
-    return @{ target = $target; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation; description = [string] $s.Description }
+    return @{ target = $target; arguments = [string] $s.Arguments; workingDirectory = [string] $s.WorkingDirectory; icon = [string] $s.IconLocation; description = [string] $s.Description; targetSource = $targetSource }
 }
+
+<#
+    After deployment 6: the absolute target path stored in the .lnk file itself (MS-SHLLINK LinkInfo:
+    LocalBasePath + CommonPathSuffix, the Unicode fields when present), or ''. Read-only parsing of the
+    file's bytes. Run as SYSTEM, WScript.Shell resolves a per-user shortcut's item ID list (a known
+    folder such as Local AppData) against SYSTEM's own profile and reports
+    C:\Windows\System32\config\systemprofile\...; the path the installer stored in the link is the
+    user's. Nothing is rewritten: this is what the shortcut file itself says.
+#>
+function Get-WsmLinkInfoPath {
+    param([byte[]] $Bytes)
+    try {
+        if ($null -eq $Bytes -or $Bytes.Length -lt 80 -or [BitConverter]::ToUInt32($Bytes, 0) -ne 0x4C) { return '' }
+        $flags = [BitConverter]::ToUInt32($Bytes, 20)
+        $o = 76
+        if ($flags -band 0x1) { $o += 2 + [BitConverter]::ToUInt16($Bytes, 76) }
+        if (-not ($flags -band 0x2) -or $o + 28 -gt $Bytes.Length) { return '' }
+        $size = [int] [BitConverter]::ToUInt32($Bytes, $o); $hdr = [BitConverter]::ToUInt32($Bytes, $o + 4); $liFlags = [BitConverter]::ToUInt32($Bytes, $o + 8)
+        if (-not ($liFlags -band 0x1) -or $size -lt 28 -or $o + $size -gt $Bytes.Length) { return '' }
+        $end = $o + $size
+        $ansi = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e -lt $end -and $Bytes[$e] -ne 0) { $e++ }; [Text.Encoding]::Default.GetString($Bytes, $At, $e - $At) }
+        $uni = { param([int] $At) if ($At -lt $o -or $At -ge $end) { return '' }; $e = $At; while ($e + 1 -lt $end -and ($Bytes[$e] -ne 0 -or $Bytes[$e + 1] -ne 0)) { $e += 2 }; [Text.Encoding]::Unicode.GetString($Bytes, $At, $e - $At) }
+        if ($hdr -ge 0x24 -and $size -ge 36) { $path = (& $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 28))) + (& $uni ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 32))) }
+        else { $path = (& $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 16))) + (& $ansi ($o + [int] [BitConverter]::ToUInt32($Bytes, $o + 24))) }
+        if ($path -match '^[A-Za-z]:\\' -and $path.Length -le 400) { return $path }
+        return ''
+    } catch { return '' }
+}
+
 
 <# Packaged (AppX/MSIX/Store) apps: @( @{ name; appId } ). Fixture mode reads <InputRoot>\packaged-apps.json. #>
 function Get-WsmPackagedApps {
@@ -574,7 +614,7 @@ function New-WsmEntry {
     $e = [ordered]@{
         id = ''; name = [IO.Path]::GetFileNameWithoutExtension($File.name); fileName = $File.name; ext = $File.ext; type = $type; scope = $Root.scope
         path = $File.path; relativePath = $File.rel; folder = $folder; inPrograms = $inPrograms; attributes = $File.attributes
-        target = ''; arguments = ''; workingDirectory = ''; icon = ''; description = ''; targetExists = ''
+        target = ''; targetSource = 'shell'; arguments = ''; workingDirectory = ''; icon = ''; description = ''; targetExists = ''
         publisher = ''; appId = ''; folderAppId = ''; catalogId = ''; wingetId = ''; displayName = ''; category = ''; categorySource = ''; collection = ''
         kind = ''; action = 'keep'; destination = ''; newName = ''; reason = ''; rule = ''; result = ''; error = ''
         movable = $false; loose = $false; flattened = $false; renamed = $false; categorized = $false; localized = $false; readError = ''
@@ -583,6 +623,8 @@ function New-WsmEntry {
         try {
             $p = Read-WsmShortcutFile $File.path
             $e.target = [string] $p.target; $e.arguments = [string] $p.arguments; $e.workingDirectory = [string] $p.workingDirectory; $e.icon = [string] $p.icon; $e.description = [string] $p.description
+            # After deployment 6: where the target came from (shell = WScript.Shell, linkInfo = the path stored in the link, read as SYSTEM).
+            if ($p.ContainsKey('targetSource') -and $p.targetSource -eq 'linkInfo') { $e.targetSource = 'linkInfo' }
         } catch { $e.readError = $_.Exception.Message; $Errors.Add("Not read: $($File.path) ($($_.Exception.Message))") }
         $e.targetExists = $(if ($e.readError) { 'unknown' } else { Get-WsmTargetState $e.target $type })
     }
@@ -739,7 +781,7 @@ function Invoke-WsmClassify {
     if ($E.type -eq 'other') { $E.kind = 'other'; $E.action = 'skip'; $E.reason = 'Not a shortcut: never counted as an application, never changed.'; return }
     $prot = Test-WsmProtected $E $R
     if ($prot) { $E.kind = 'protected'; $E.action = 'protect'; $E.reason = $prot; $E.rule = 'protected'; return }
-    if ($E.target -and (Test-WsmRx $R.systemProfileRx $E.target)) { $E.kind = 'systemProfileTarget'; $E.action = 'keep'; $E.rule = 'systemProfile'; $E.reason = "Target is in the SYSTEM profile (installed as SYSTEM): kept as is and reported; never rewritten."; return }
+    if ($E.target -and (Test-WsmRx $R.systemProfileRx $E.target)) { $E.kind = 'systemProfileTarget'; $E.action = 'keep'; $E.rule = 'systemProfile'; $E.reason = "The path stored in the shortcut is in the SYSTEM profile (the application was installed as SYSTEM): kept as is and reported; never rewritten."; return }
     $app = $(if ($E.appId) { $R.apps[$E.appId] } else { $null })
     # Explicit variant classifications (alternate launch modes, app-specific documentation).
     foreach ($a in @($app, $FolderApp)) {
