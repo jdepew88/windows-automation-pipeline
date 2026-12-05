@@ -10,15 +10,20 @@ import type { CatalogEntry } from './catalog';
  *
  *   0 Runtimes          runtimes and dependencies other applications need (Visual C++, .NET, Java)
  *   1 Everyday          Everyday Essentials, in a fixed order: Chrome, 7-Zip, SumatraPDF, Notepad++,
- *                       TeraCopy, Everything, Bitwarden, then the other entries tagged "essential"
- *                       in catalog order
+ *                       TeraCopy, Everything, then the other entries tagged "essential" in catalog
+ *                       order (after deployment 6 Bitwarden is an optional catalog app, not an
+ *                       Essential: the owner uses its browser extension)
  *   2 Productivity      documents and PDF, communication, cloud, file and backup tools, utilities
  *   3 Development       IDEs and developer tools, networking, remote access, virtualization, AI
  *   4 Media             media players, music, photos, audio and video production
  *   5 Gaming            game launchers and gaming tools
  *   6 Heavy             large or special-purpose software: Autodesk Access, Adobe Creative Cloud,
  *                       Adobe Acrobat, large SDKs (Visual Studio, Android Studio), Docker Desktop,
- *                       peripheral suites and manufacturer tools
+ *                       peripheral suites and manufacturer tools; and applications whose WinGet
+ *                       installer downloads the application itself during installation
+ *                       (`installerDownloadsApp`, e.g. Bitwarden's 0.7 MB web installer): that download
+ *                       runs outside download-first while the install lock is held, so they install
+ *                       after the other packages' downloads instead of holding up everything behind them
  *   security            third-party real-time security software: a separate final stage after
  *                       everything else (Windows Update, the applications, Office, the settings)
  */
@@ -39,7 +44,7 @@ export const TIER_LABELS: Record<`${InstallTier}`, string> = {
 export const TIER_ORDER: readonly InstallTier[] = [0, 1, 2, 3, 4, 5, 6, 'security'];
 
 /** The Everyday Essentials, in the order they install when selected. */
-export const ESSENTIAL_ORDER: readonly string[] = ['chrome', '7zip', 'sumatrapdf', 'notepadpp', 'teracopy', 'everything', 'bitwarden'];
+export const ESSENTIAL_ORDER: readonly string[] = ['chrome', '7zip', 'sumatrapdf', 'notepadpp', 'teracopy', 'everything'];
 
 const BY_CATEGORY: Record<string, Exclude<InstallTier, 'security'>> = {
   runtimes: 0,
@@ -72,7 +77,7 @@ const BY_CATEGORY: Record<string, Exclude<InstallTier, 'security'>> = {
 /** Heavy or special-purpose by identity, wherever their category put them. */
 const HEAVY_IDS = new Set(['autodesk-access', 'adobe-creative-cloud', 'acrobat-reader', 'visual-studio-community', 'android-studio', 'docker-desktop']);
 
-type TierInput = Pick<CatalogEntry, 'id' | 'category' | 'conflictGroup'> & Partial<Pick<CatalogEntry, 'kind' | 'tags'>>;
+type TierInput = Pick<CatalogEntry, 'id' | 'category' | 'conflictGroup'> & Partial<Pick<CatalogEntry, 'kind' | 'tags' | 'installerDownloadsApp'>>;
 
 /**
  * Third-party real-time security software: installed by its own stage after the main deployment,
@@ -94,7 +99,7 @@ export function installTier(e: TierInput | undefined): InstallTier {
   if (installsLast(e)) return 'security';
   if (e.kind === 'runtime' || e.category === 'runtimes') return 0;
   if (isEssential(e)) return 1;
-  if (HEAVY_IDS.has(e.id) || e.kind === 'manufacturer') return 6;
+  if (HEAVY_IDS.has(e.id) || e.kind === 'manufacturer' || e.installerDownloadsApp) return 6;
   return BY_CATEGORY[e.category] ?? 2;
 }
 
@@ -102,7 +107,7 @@ export function installTier(e: TierInput | undefined): InstallTier {
 export const tierRank = (t: InstallTier): number => (t === 'security' ? 7 : t);
 
 /**
- * Position inside tier 1: the fixed Essentials first (0-6), then the entries tagged "essential" by
+ * Position inside tier 1: the fixed Essentials first (0-5), then the entries tagged "essential" by
  * their catalog position (`catalogIndex`). Other tiers keep the selection's own order (0).
  */
 export function essentialRank(e: Pick<CatalogEntry, 'id'> & Partial<Pick<CatalogEntry, 'tags'>> | undefined, catalogIndex: number): number {

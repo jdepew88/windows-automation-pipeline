@@ -2,6 +2,7 @@ import { z } from 'zod';
 import profilesJson from '../../data/apps/profiles.json';
 import profilesV1Json from '../../data/apps/profiles-v1.json';
 import profilesV2Json from '../../data/apps/profiles-v2.json';
+import profilesV3Json from '../../data/apps/profiles-v3.json';
 import { AppProfileCategorySchema, APP_PROFILE_ID, type AppProfile, type Devices, type PackageRef } from '../schema/applications';
 import { catalogEntryById, catalogRef, entryKey, removalForCatalogId } from './catalog';
 import { CATALOG_SOURCE } from './ids';
@@ -15,16 +16,17 @@ import { CATALOG_SOURCE } from './ids';
  *
  * Revisions: revision 1 (the original definitions) is frozen in `profiles-v1.json`; revision 2 (the
  * 2026-11-26 rebuild) is frozen in `profiles-v2.json`; revision 3 (2026-11-30: Everyday / Home adds
- * TeraCopy and HWMonitor) is `profiles.json`. Every deployment and every saved custom profile records
+ * TeraCopy and HWMonitor) is frozen in `profiles-v3.json`; revision 4 (2026-12-05, after deployment 6:
+ * Core Essentials no longer selects Bitwarden) is `profiles.json`. Every deployment and every saved custom profile records
  * the revision it was created with (absent = 1), so the new defaults apply to new deployments only and
  * an older configuration keeps exactly the applications it had until the technician adopts the new
  * defaults explicitly.
  */
 
-export type ProfileRevision = 1 | 2 | 3;
+export type ProfileRevision = 1 | 2 | 3 | 4;
 /** The revision new deployments and new custom profiles use. */
-export const CURRENT_PROFILE_REVISION: ProfileRevision = 3;
-export const PROFILE_REVISIONS: readonly ProfileRevision[] = [1, 2, 3];
+export const CURRENT_PROFILE_REVISION: ProfileRevision = 4;
+export const PROFILE_REVISIONS: readonly ProfileRevision[] = [1, 2, 3, 4];
 
 const BuiltinSchema = z
   .object({
@@ -74,7 +76,7 @@ const fileSchema = (version: ProfileRevision) =>
       }
     });
 
-const FILES = { 1: fileSchema(1).parse(profilesV1Json), 2: fileSchema(2).parse(profilesV2Json), 3: fileSchema(3).parse(profilesJson) } as const;
+const FILES = { 1: fileSchema(1).parse(profilesV1Json), 2: fileSchema(2).parse(profilesV2Json), 3: fileSchema(3).parse(profilesV3Json), 4: fileSchema(4).parse(profilesJson) } as const;
 
 const refs = (ids: readonly string[]): PackageRef[] =>
   ids.map((id) => {
@@ -87,6 +89,7 @@ const SETS: Record<ProfileRevision, readonly AppProfile[]> = {
   1: build(1),
   2: build(2),
   3: build(3),
+  4: build(4),
 };
 function build(rev: ProfileRevision): AppProfile[] {
   return FILES[rev].profiles.map((p) => ({
@@ -104,7 +107,7 @@ function build(rev: ProfileRevision): AppProfile[] {
 /** The built-in profiles of a revision (the current one by default). */
 export const builtinProfiles = (rev: ProfileRevision = CURRENT_PROFILE_REVISION): readonly AppProfile[] => SETS[rev];
 
-/** The current built-in profiles (revision 3). */
+/** The current built-in profiles (revision 4). */
 export const BUILTIN_PROFILES: readonly AppProfile[] = SETS[CURRENT_PROFILE_REVISION];
 
 /** Ids of the profiles selected in every new deployment (Core Essentials; the same in every revision). */
@@ -122,7 +125,7 @@ export const isSelectableProfile = (id: string) => ACTIVATION.get(id) !== 'devic
 export const builtinProfile = (id: string, rev: ProfileRevision = CURRENT_PROFILE_REVISION) => SETS[rev].find((p) => p.id === id);
 
 /** The revision a selection or custom profile uses: absent (anything created before revision 2) means 1. */
-export const revisionOf = (value: number | undefined): ProfileRevision => (value === 2 || value === 3 ? value : 1);
+export const revisionOf = (value: number | undefined): ProfileRevision => (value === 2 || value === 3 || value === 4 ? value : 1);
 
 export const APPLE_DEVICES = (d: Devices) => d.phone === 'iphone' || d.ipad || d.extraIphone;
 export const ANDROID_DEVICES = (d: Devices) => d.phone === 'android' || d.androidTablet;

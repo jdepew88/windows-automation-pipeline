@@ -201,6 +201,12 @@ const CatalogEntrySchema = z
      * product (root\SecurityCenter2 AntiVirusProduct displayName), for the security verification and panel.
      */
     securityCenterName: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 .+-]{0,39}$/).optional(),
+    /**
+     * After deployment 6: the WinGet installer is a small bootstrapper that downloads the application
+     * itself during installation (outside download-first, while the install lock is held), with the
+     * measured evidence. Such entries install in tier 6, after the other packages' downloads (priority.ts).
+     */
+    installerDownloadsApp: z.string().min(10).max(300).optional(),
     recommended: z.object({ by: z.literal('wdb'), note: z.string().min(1).max(300) }).strict().optional(),
     bulkExcluded: z.string().min(10).max(400).optional(),
     availability: z
