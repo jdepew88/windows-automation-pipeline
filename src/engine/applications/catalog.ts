@@ -25,6 +25,7 @@ export const CATALOG_CATEGORIES = {
   media: 'Photos & Imaging',
   music: 'Music & Streaming',
   video: 'Media Players & Video',
+  disc: 'Disc Imaging & Media Conversion',
   creative: 'Audio & Video Production',
   gaming: 'Gaming Platforms & Tools',
   development: 'Developer Tools',

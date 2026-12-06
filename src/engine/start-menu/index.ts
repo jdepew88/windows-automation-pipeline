@@ -51,6 +51,7 @@ const BY_CATALOG_CATEGORY: Record<CatalogCategory, StartMenuCategory> = {
   media: 'graphics',
   music: 'media',
   video: 'media',
+  disc: 'media',
   creative: 'media',
   gaming: 'games',
   development: 'development',
@@ -74,6 +75,8 @@ const BY_CATALOG_CATEGORY: Record<CatalogCategory, StartMenuCategory> = {
 
 /** Applications whose catalog category is a poor fit for a Start menu folder. */
 const BY_ID: Record<string, StartMenuCategory> = {
+  // Moved to Disc Imaging & Media Conversion (2026-12-05); its Start menu folder stays Storage.
+  imgburn: 'storage',
   'adobe-creative-cloud': 'graphics',
   'autodesk-access': 'graphics',
   freecad: 'graphics',

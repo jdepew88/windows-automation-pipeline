@@ -20638,14 +20638,6 @@ if ($MyInvocation.InvocationName -ne '.') {
       "detectNames": []
     },
     {
-      "id": "handbrake",
-      "displayName": "HandBrake",
-      "publisher": "The HandBrake Team",
-      "packageIdentifier": "HandBrake.HandBrake",
-      "category": "media",
-      "detectNames": []
-    },
-    {
       "id": "spotify",
       "displayName": "Spotify",
       "publisher": "Spotify AB",
@@ -21737,14 +21729,6 @@ if ($MyInvocation.InvocationName -ne '.') {
       "detectNames": []
     },
     {
-      "id": "imgburn",
-      "displayName": "ImgBurn",
-      "publisher": "LIGHTNING UK!",
-      "packageIdentifier": "LIGHTNINGUK.ImgBurn",
-      "category": "storage",
-      "detectNames": []
-    },
-    {
       "id": "osfmount",
       "displayName": "OSFMount",
       "publisher": "Passmark Software",
@@ -22087,14 +22071,6 @@ if ($MyInvocation.InvocationName -ne '.') {
       "detectNames": []
     },
     {
-      "id": "exact-audio-copy",
-      "displayName": "Exact Audio Copy",
-      "publisher": "Andre Wiethoff",
-      "packageIdentifier": "AndreWiethoff.ExactAudioCopy",
-      "category": "media",
-      "detectNames": []
-    },
-    {
       "id": "voicemeeter",
       "displayName": "Voicemeeter",
       "publisher": "VB-Audio Software",
@@ -22257,6 +22233,62 @@ if ($MyInvocation.InvocationName -ne '.') {
       "displayName": "MKVToolNix",
       "publisher": "Moritz Bunkus",
       "packageIdentifier": "MoritzBunkus.MKVToolNix",
+      "category": "media",
+      "detectNames": []
+    },
+    {
+      "id": "handbrake",
+      "displayName": "HandBrake",
+      "publisher": "The HandBrake Team",
+      "packageIdentifier": "HandBrake.HandBrake",
+      "category": "media",
+      "detectNames": []
+    },
+    {
+      "id": "exact-audio-copy",
+      "displayName": "Exact Audio Copy",
+      "publisher": "Andre Wiethoff",
+      "packageIdentifier": "AndreWiethoff.ExactAudioCopy",
+      "category": "media",
+      "detectNames": []
+    },
+    {
+      "id": "imgburn",
+      "displayName": "ImgBurn",
+      "publisher": "LIGHTNING UK!",
+      "packageIdentifier": "LIGHTNINGUK.ImgBurn",
+      "category": "storage",
+      "detectNames": []
+    },
+    {
+      "id": "makemkv",
+      "displayName": "MakeMKV",
+      "publisher": "GuinpinSoft",
+      "packageIdentifier": "GuinpinSoft.MakeMKV",
+      "category": "media",
+      "detectNames": []
+    },
+    {
+      "id": "dvdstyler",
+      "displayName": "DVDStyler",
+      "publisher": "Th\\u00fcring IT-Consulting",
+      "packageIdentifier": "AlexThuering.DVDStyler",
+      "category": "media",
+      "detectNames": []
+    },
+    {
+      "id": "shutter-encoder",
+      "displayName": "Shutter Encoder",
+      "publisher": "Paul Pacifico",
+      "packageIdentifier": "PaulPacifico.ShutterEncoder",
+      "category": "media",
+      "detectNames": []
+    },
+    {
+      "id": "cuetools",
+      "displayName": "CUETools",
+      "publisher": "gchudov",
+      "packageIdentifier": "gchudov.CUETools",
       "category": "media",
       "detectNames": []
     },
@@ -25185,14 +25217,6 @@ if ($MyInvocation.InvocationName -ne '.') {
       "conflictGroup": ""
     },
     {
-      "id": "handbrake",
-      "displayName": "HandBrake",
-      "publisher": "The HandBrake Team",
-      "packageIdentifier": "HandBrake.HandBrake",
-      "detectNames": [],
-      "conflictGroup": ""
-    },
-    {
       "id": "spotify",
       "displayName": "Spotify",
       "publisher": "Spotify AB",
@@ -26284,14 +26308,6 @@ if ($MyInvocation.InvocationName -ne '.') {
       "conflictGroup": ""
     },
     {
-      "id": "imgburn",
-      "displayName": "ImgBurn",
-      "publisher": "LIGHTNING UK!",
-      "packageIdentifier": "LIGHTNINGUK.ImgBurn",
-      "detectNames": [],
-      "conflictGroup": ""
-    },
-    {
       "id": "osfmount",
       "displayName": "OSFMount",
       "publisher": "Passmark Software",
@@ -26634,14 +26650,6 @@ if ($MyInvocation.InvocationName -ne '.') {
       "conflictGroup": ""
     },
     {
-      "id": "exact-audio-copy",
-      "displayName": "Exact Audio Copy",
-      "publisher": "Andre Wiethoff",
-      "packageIdentifier": "AndreWiethoff.ExactAudioCopy",
-      "detectNames": [],
-      "conflictGroup": ""
-    },
-    {
       "id": "voicemeeter",
       "displayName": "Voicemeeter",
       "publisher": "VB-Audio Software",
@@ -26804,6 +26812,62 @@ if ($MyInvocation.InvocationName -ne '.') {
       "displayName": "MKVToolNix",
       "publisher": "Moritz Bunkus",
       "packageIdentifier": "MoritzBunkus.MKVToolNix",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
+      "id": "handbrake",
+      "displayName": "HandBrake",
+      "publisher": "The HandBrake Team",
+      "packageIdentifier": "HandBrake.HandBrake",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
+      "id": "exact-audio-copy",
+      "displayName": "Exact Audio Copy",
+      "publisher": "Andre Wiethoff",
+      "packageIdentifier": "AndreWiethoff.ExactAudioCopy",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
+      "id": "imgburn",
+      "displayName": "ImgBurn",
+      "publisher": "LIGHTNING UK!",
+      "packageIdentifier": "LIGHTNINGUK.ImgBurn",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
+      "id": "makemkv",
+      "displayName": "MakeMKV",
+      "publisher": "GuinpinSoft",
+      "packageIdentifier": "GuinpinSoft.MakeMKV",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
+      "id": "dvdstyler",
+      "displayName": "DVDStyler",
+      "publisher": "Th\\u00fcring IT-Consulting",
+      "packageIdentifier": "AlexThuering.DVDStyler",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
+      "id": "shutter-encoder",
+      "displayName": "Shutter Encoder",
+      "publisher": "Paul Pacifico",
+      "packageIdentifier": "PaulPacifico.ShutterEncoder",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
+      "id": "cuetools",
+      "displayName": "CUETools",
+      "publisher": "gchudov",
+      "packageIdentifier": "gchudov.CUETools",
       "detectNames": [],
       "conflictGroup": ""
     },
@@ -33671,7 +33735,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "81B6FFC3E6563D01",
+  "packageId": "37802FFAA2D33569",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -34415,9 +34479,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/start-menu/start-menu-config.json",
       "role": "configuration",
-      "size": 68341,
-      "sha256": "7E0FA8380B6D0CC9EE5516216A6E479BD043811841B3D53439741685CE6A582E",
-      "textSha256": "82C616BDA130ABC50EFEED1A3B1FB975FEDC626C678289D7593EF1A1EE730695",
+      "size": 69228,
+      "sha256": "FD228A4727F737D13DF6F479ADC9C2796B70A9B4B5C766518A7F48913B5705FB",
+      "textSha256": "B59F3798C8A637D4BD132BBE0D1CDDEEB36BDA3B3EB549D52BEE1A4E9D174D06",
       "embedded": "Deployment\\\\scripts\\\\start-menu\\\\start-menu-config.json"
     },
     {
@@ -34447,9 +34511,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/startup/startup-config.json",
       "role": "configuration",
-      "size": 66272,
-      "sha256": "0B2CE5D5FCCAAD6732621EA1C9C85D73B5215EE92036385E4DF8A193EDF7C918",
-      "textSha256": "50C6032F69FD5EF1FA1FFAF8A8810A3C5966E8FE24D9D67690F17886A81E96D6",
+      "size": 67159,
+      "sha256": "BAA0E48C2051A0EC4AE6C0CA382AA2C0D7D9C596ACD49A0C59A1620B0FF1F86E",
+      "textSha256": "F159CC422A07C6D09F2C131FD24DA02CAABC5FAD0135407F4028B09A1291CDFB",
       "embedded": "Deployment\\\\scripts\\\\startup\\\\startup-config.json"
     },
     {

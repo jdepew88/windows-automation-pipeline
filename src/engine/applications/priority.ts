@@ -68,6 +68,7 @@ const BY_CATEGORY: Record<string, Exclude<InstallTier, 'security'>> = {
   networking: 3,
   remote: 3,
   video: 4,
+  disc: 4,
   music: 4,
   media: 4,
   creative: 4,

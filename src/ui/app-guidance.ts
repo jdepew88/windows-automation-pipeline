@@ -43,6 +43,7 @@ export const DISPLAY_ORDER: readonly CatalogCategory[] = [
   'media',
   'music',
   'video',
+  'disc',
   'creative',
   'gaming',
   'runtimes',

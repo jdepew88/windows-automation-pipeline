@@ -222,6 +222,185 @@
       "scopeEvidence": "The manifest declares Scope: machine",
       "decision": "add",
       "reason": "Backup & Recovery: Veeam Agent Free (no license key). Optional in Everyday / Home; installed with the special-purpose tier; no backup job is created."
+    },
+    {
+      "id": "makemkv",
+      "displayName": "MakeMKV",
+      "packageIdentifier": "GuinpinSoft.MakeMKV",
+      "source": "winget",
+      "method": "winget",
+      "status": "verified",
+      "checkedAt": "2026-12-05",
+      "repository": "microsoft/winget-pkgs",
+      "commit": "a5acbbcf54b1a4e827652d0068cb5c5039d28305",
+      "manifest": {
+        "path": "manifests/g/GuinpinSoft/MakeMKV/v2.0.0",
+        "latestVersion": "v2.0.0",
+        "versionFolders": 1,
+        "packageName": "MakeMKV",
+        "publisher": "GuinpinSoft inc",
+        "license": "Shareware",
+        "installerTypes": [
+          "nullsoft"
+        ],
+        "scopes": [
+          "machine"
+        ],
+        "architectures": [
+          "x86"
+        ],
+        "installModes": [
+          "interactive",
+          "silent"
+        ],
+        "installerHosts": [
+          "www.makemkv.com"
+        ],
+        "agreements": false
+      },
+      "silent": true,
+      "silentEvidence": [
+        "InstallerSwitches Silent: /S",
+        "winget show --id GuinpinSoft.MakeMKV --exact --source winget (2026-12-05): found, v2.0.0"
+      ],
+      "scope": "machine",
+      "scopeEvidence": "The manifest declares Scope: machine",
+      "decision": "add",
+      "reason": "Disc Imaging & Media Conversion. Optional in every profile."
+    },
+    {
+      "id": "dvdstyler",
+      "displayName": "DVDStyler",
+      "packageIdentifier": "AlexThuering.DVDStyler",
+      "source": "winget",
+      "method": "winget",
+      "status": "verified",
+      "checkedAt": "2026-12-05",
+      "repository": "microsoft/winget-pkgs",
+      "commit": "a5acbbcf54b1a4e827652d0068cb5c5039d28305",
+      "manifest": {
+        "path": "manifests/a/AlexThuering/DVDStyler/3.2.1",
+        "latestVersion": "3.2.1",
+        "versionFolders": 3,
+        "packageName": "DVDStyler",
+        "publisher": "Thüring IT-Consulting",
+        "license": "GPLv3",
+        "installerTypes": [
+          "inno"
+        ],
+        "scopes": [
+          "machine"
+        ],
+        "architectures": [
+          "x64",
+          "x86"
+        ],
+        "installModes": [
+          "interactive",
+          "silent",
+          "silentWithProgress"
+        ],
+        "installerHosts": [
+          "sourceforge.net"
+        ],
+        "agreements": false
+      },
+      "silent": true,
+      "silentEvidence": [
+        "InstallerType inno; InstallModes silent and silentWithProgress",
+        "winget show --id AlexThuering.DVDStyler --exact --source winget (2026-12-05): found, 3.2.1"
+      ],
+      "scope": "machine",
+      "scopeEvidence": "The manifest declares Scope: machine",
+      "decision": "add",
+      "reason": "Disc Imaging & Media Conversion. Optional in every profile."
+    },
+    {
+      "id": "shutter-encoder",
+      "displayName": "Shutter Encoder",
+      "packageIdentifier": "PaulPacifico.ShutterEncoder",
+      "source": "winget",
+      "method": "winget",
+      "status": "verified",
+      "checkedAt": "2026-12-05",
+      "repository": "microsoft/winget-pkgs",
+      "commit": "a5acbbcf54b1a4e827652d0068cb5c5039d28305",
+      "manifest": {
+        "path": "manifests/p/PaulPacifico/ShutterEncoder/20.5",
+        "latestVersion": "20.5",
+        "versionFolders": 19,
+        "packageName": "Shutter Encoder",
+        "publisher": "Paul Pacifico",
+        "license": "GPL-3.0",
+        "installerTypes": [
+          "inno"
+        ],
+        "scopes": [
+          "machine"
+        ],
+        "architectures": [
+          "x64"
+        ],
+        "installModes": [],
+        "installerHosts": [
+          "www.shutterencoder.com"
+        ],
+        "agreements": false
+      },
+      "silent": true,
+      "silentEvidence": [
+        "InstallerType inno: WinGet passes its own silent switches",
+        "winget show --id PaulPacifico.ShutterEncoder --exact --source winget (2026-12-05): found, 20.5"
+      ],
+      "scope": "machine",
+      "scopeEvidence": "The manifest declares Scope: machine",
+      "decision": "add",
+      "reason": "Disc Imaging & Media Conversion. Optional in every profile."
+    },
+    {
+      "id": "cuetools",
+      "displayName": "CUETools",
+      "packageIdentifier": "gchudov.CUETools",
+      "source": "winget",
+      "method": "portable",
+      "status": "verified",
+      "checkedAt": "2026-12-05",
+      "repository": "microsoft/winget-pkgs",
+      "commit": "a5acbbcf54b1a4e827652d0068cb5c5039d28305",
+      "manifest": {
+        "path": "manifests/g/gchudov/CUETools/2.2.6",
+        "latestVersion": "2.2.6",
+        "versionFolders": 1,
+        "packageName": "CUETools",
+        "publisher": "gchudov",
+        "license": "Freeware",
+        "installerTypes": [
+          "zip (portable)"
+        ],
+        "scopes": [],
+        "architectures": [
+          "x86",
+          "x64",
+          "arm64"
+        ],
+        "installModes": [
+          "silent"
+        ],
+        "installerHosts": [
+          "github.com"
+        ],
+        "agreements": false
+      },
+      "silent": true,
+      "silentEvidence": [
+        "InstallerType zip, NestedInstallerType portable (CUETools_2.2.6/CUETools.exe); InstallModes silent",
+        "Dependency Microsoft.VCRedist.2015+ (catalog entry vcredist-x64, required first)",
+        "winget show --id gchudov.CUETools --exact --source winget (2026-12-05): found, 2.2.6"
+      ],
+      "scope": "machine",
+      "scopeEvidence": "No scope in the manifest: a portable zip, placed by WDB in WinGet's machine package folder (--scope machine), as for the other portable entries",
+      "decision": "add",
+      "reason": "Disc Imaging & Media Conversion, through the existing portable mechanism (machine package folder plus a Start menu shortcut). Optional in every profile."
     }
   ]
 }

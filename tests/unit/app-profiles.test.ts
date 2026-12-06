@@ -72,11 +72,11 @@ describe('catalog (Phase 4.2)', () => {
     }
   });
 
-  it('counts: 283 entries (258 WinGet, 12 Store, 4 portable, 9 manual): the 287 of the 2026-11-27 audit plus Intel XTU (schema 14), minus the 11 removals of 2026-12-03, plus the manual Bitdefender Antivirus Free, plus Free Download Manager and Zoho Mail, then UrBackup Client, Veeam Agent Free and the manual Clonezilla Live (2026-12-05), every automated entry checked', () => {
+  it('counts: 287 entries (261 WinGet, 12 Store, 5 portable, 9 manual): the 287 of the 2026-11-27 audit plus Intel XTU (schema 14), minus the 11 removals of 2026-12-03, plus the manual Bitdefender Antivirus Free, plus Free Download Manager and Zoho Mail, then UrBackup Client, Veeam Agent Free and the manual Clonezilla Live, then MakeMKV, DVDStyler, Shutter Encoder and the portable CUETools (2026-12-05), every automated entry checked', () => {
     const by = (m: string) => CATALOG.filter((e) => methodOf(e) === m).length;
-    expect([CATALOG.length, by('winget'), by('msstore'), by('portable'), by('manual'), by('vendor')]).toEqual([283, 258, 12, 4, 9, 0]);
+    expect([CATALOG.length, by('winget'), by('msstore'), by('portable'), by('manual'), by('vendor')]).toEqual([287, 261, 12, 5, 9, 0]);
     expect(CATALOG.filter((e) => methodOf(e) === 'manual').map((e) => e.id).sort()).toEqual(['battlenet', 'bitdefender-free', 'clonezilla-live', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
-    expect(CATALOG.filter((e) => methodOf(e) !== 'manual' && e.validation.checkedAt !== '2026-11-27').map((e) => e.id).sort()).toEqual(['free-download-manager', 'intel-xtu', 'urbackup-client', 'veeam-agent', 'zoho-mail']);
+    expect(CATALOG.filter((e) => methodOf(e) !== 'manual' && e.validation.checkedAt !== '2026-11-27').map((e) => e.id).sort()).toEqual(['cuetools', 'dvdstyler', 'free-download-manager', 'intel-xtu', 'makemkv', 'shutter-encoder', 'urbackup-client', 'veeam-agent', 'zoho-mail']);
   });
 
   it('every WinGet and Store identifier is one that a recorded verification found (never invented)', () => {
@@ -134,7 +134,7 @@ describe('catalog (Phase 4.2)', () => {
 
   it('portable entries are WinGet portable packages with safe shortcut patterns, machine-wide', () => {
     const portable = CATALOG.filter((e) => methodOf(e) === 'portable');
-    expect(portable.map((e) => e.id).sort()).toEqual(['batteryinfoview', 'rufus', 'syncthing', 'ventoy']);
+    expect(portable.map((e) => e.id).sort()).toEqual(['batteryinfoview', 'cuetools', 'rufus', 'syncthing', 'ventoy']);
     for (const e of portable) {
       expect(e.source).toBe('winget');
       expect(PORTABLE_EXE.test(e.portable!.executable)).toBe(true);

@@ -282,6 +282,14 @@
       "license": "CC0-1.0 icon data; the mark is a trademark of its owner",
       "guidelines": null
     },
+    "musicbrainz-picard": {
+      "file": "app-icons/musicbrainz-picard.svg",
+      "kind": "publisher",
+      "title": "MusicBrainz",
+      "source": "simple-icons 16.33.0 (musicbrainz)",
+      "license": "CC0-1.0 icon data; the mark is a trademark of its owner",
+      "guidelines": null
+    },
     "nodejs-lts": {
       "file": "app-icons/nodejs-lts.svg",
       "kind": "app",

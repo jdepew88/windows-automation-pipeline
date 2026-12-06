@@ -7,7 +7,7 @@ import { expect, test, type Page } from '@playwright/test';
  * Runs on desktop, tablet and phone.
  */
 
-const ELIGIBLE = 256; // 2026-12-05: 283 catalog entries minus manual, hardware-specific, conflicting antivirus, held (PowerISO) and bulk-excluded entries (SUPERAntiSpyware, Malwarebytes, MSI Afterburner)
+const ELIGIBLE = 260; // 2026-12-05: 287 catalog entries minus manual, hardware-specific, conflicting antivirus, held (PowerISO) and bulk-excluded entries (SUPERAntiSpyware, Malwarebytes, MSI Afterburner)
 const wiz = (page: Page) => page.getByTestId('wizard');
 
 async function go(page: Page, id: string) {

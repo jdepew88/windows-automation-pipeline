@@ -71,7 +71,7 @@ describe('catalog audit 2026-11-27: identity', () => {
   });
 
   it('entries added after the audit have their own verified record, read from a pinned winget-pkgs commit (schema 14)', () => {
-    expect(additions.entries.map((r) => r.id)).toEqual(['intel-xtu', 'free-download-manager', 'zoho-mail', 'urbackup-client', 'veeam-agent']);
+    expect(additions.entries.map((r) => r.id)).toEqual(['intel-xtu', 'free-download-manager', 'zoho-mail', 'urbackup-client', 'veeam-agent', 'makemkv', 'dvdstyler', 'shutter-encoder', 'cuetools']);
     for (const r of additions.entries) {
       const e = catalogEntryById(r.id)!;
       expect(e, r.id).toBeDefined();
@@ -86,7 +86,8 @@ describe('catalog audit 2026-11-27: identity', () => {
       expect(e.validation).toMatchObject({ status: 'verified', checkedAt: r.checkedAt });
       expect(e.validation.method).toContain(r.commit.slice(0, 8));
       // No scope in the manifest: none is passed to WinGet; otherwise one the manifest offers.
-      if (r.manifest.scopes.length === 0) expect(e.scope, r.id).toBe('unknown');
+      // A portable zip has no manifest scope: WDB's portable mechanism places it machine-wide (--scope machine).
+      if (r.manifest.scopes.length === 0) expect(e.scope, r.id).toBe(e.method === 'portable' ? 'machine' : 'unknown');
       else expect(r.manifest.scopes, r.id).toContain(e.scope);
     }
   });
