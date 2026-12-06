@@ -122,14 +122,13 @@ test('Journey A: ordinary home user, defaults throughout, exact ZIP', async ({ p
   await expect(review.getByTestId('review-apps')).not.toContainText('RustDesk');
   await expect(review.locator('[data-consideration="generic-key"]')).toContainText('does not license or activate');
   await expect(review.locator('[data-consideration="wifi-secret"]')).toHaveCount(0);
-  // The empty-password administrator and the missing network each need one confirmation.
-  await expect(review.locator('[data-ack]')).toHaveCount(2);
+  // The important items (passwordless account, missing network, update approval) share one confirmation.
+  await expect(review.getByTestId('review-status')).toContainText('Your deployment is ready');
+  await expect(review.getByTestId('notices-important').locator('[data-consideration]')).toHaveCount(3);
+  await expect(review.locator('[data-ack]')).toHaveCount(1);
   await expect(review.locator('[data-action="wiz-generate"]')).toBeDisabled();
   await expect(step(page, 'review')).toHaveAttribute('data-status', 'incomplete');
-  await review.locator('[data-ack="autologon-admin"]').check();
-  await expect(step(page, 'review')).toHaveAttribute('data-status', 'incomplete');
-  await expect(review.locator('[data-action="wiz-generate"]')).toBeDisabled();
-  await review.locator('[data-ack="no-network"]').check();
+  await review.locator('[data-ack="review"]').check();
   await expect(step(page, 'review')).toHaveAttribute('data-status', 'complete');
   const zip = await readPackage(page);
   expect(zip.xml).toContain('<ComputerName>Alex-Desktop</ComputerName>');
@@ -143,8 +142,7 @@ test('Journey A: ordinary home user, defaults throughout, exact ZIP', async ({ p
   // The acknowledgement is remembered for this session.
   await wiz(page).locator('[data-wiz="top-back"]').click();
   await next(page);
-  await expect(wiz(page).locator('[data-ack="autologon-admin"]')).toBeChecked();
-  await expect(wiz(page).locator('[data-ack="no-network"]')).toBeChecked();
+  await expect(wiz(page).locator('[data-ack="review"]')).toBeChecked();
 });
 
 test('Journey B: gaming customer; untick Epic, add Playnite, survive a trip to Advanced', async ({ page }) => {
@@ -267,9 +265,8 @@ test('Journey D: laptop with Android phone and iPad, location allowed, Wi-Fi con
   await expect(review.getByTestId('review-computer')).toContainText('Laptop');
   await expect(review.locator('[data-consideration="wifi-secret"]')).toContainText('plain text');
   await expect(review.locator('[data-consideration="no-network"]')).toHaveCount(0);
-  await review.locator('[data-ack="autologon-admin"]').check();
   await expect(review.locator('[data-action="wiz-generate"]')).toBeDisabled();
-  await review.locator('[data-ack="wifi-secret"]').check();
+  await review.locator('[data-ack="review"]').check();
   const zip = await readPackage(page);
   expect(zip.xml).toContain('Add-WifiProfile.ps1');
   expect(zip.xml).toContain('&lt;nonBroadcast&gt;true&lt;/nonBroadcast&gt;');

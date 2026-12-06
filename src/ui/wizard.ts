@@ -22,6 +22,10 @@ import {
   setDeviceType,
   setTouchscreen,
   ackKey,
+  ACK_MAX_LEVEL,
+  REVIEW_ACK_TEXT,
+  SEVERITY,
+  visibleConsiderations,
   blockingStep,
   computerNameInput,
   considerations,
@@ -986,39 +990,63 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
       ...extra,
     );
 
-  function considerationEl(c: Consideration, p: Profile): HTMLElement {
-    const key = ackKey(p, c.id);
-    const ackId = uid('ack');
+  /** One compact, colour-coded tile: icon, a severity word (never colour alone), title, one or two sentences, details on demand. */
+  function considerationTile(c: Consideration): HTMLElement {
+    const sev = SEVERITY[c.level];
     return h(
       'li',
-      { class: `consideration ${c.severity}`, 'data-consideration': c.id },
-      icon(c.severity === 'critical' ? 'alert' : c.severity === 'warning' ? 'alert' : 'info'),
+      { class: `notice-tile tone-${sev.tone}`, 'data-consideration': c.id, 'data-level': String(c.level), 'data-severity': sev.key },
+      h('div', { class: 'notice-head' }, icon(c.icon), h('span', { class: 'notice-sev' }, sev.label), h('strong', { class: 'notice-title' }, c.title)),
+      h('p', { class: 'notice-summary' }, c.summary),
       h(
-        'div',
-        {},
-        h('strong', {}, c.title),
+        'details',
+        { class: 'notice-more' },
+        h('summary', {}, 'Details'),
         h('p', {}, c.detail),
-        c.ack
-          ? h(
-              'label',
-              { class: 'check-row ack', for: ackId },
-              h('input', {
-                type: 'checkbox',
-                id: ackId,
-                'data-ack': c.id,
-                checked: ctx.acks.has(key),
-                onchange: (e: Event) => {
-                  if ((e.target as HTMLInputElement).checked) ctx.acks.add(key);
-                  else ctx.acks.delete(key);
-                  mutate(() => undefined, false);
-                  el.querySelector<HTMLElement>(`[data-ack="${c.id}"]`)?.focus({ preventScroll: true });
-                },
-              }),
-              h('span', {}, c.ack),
-            )
-          : null,
         h('button', { type: 'button', class: 'linkish', onclick: () => (c.edit.step ? go(c.edit.step) : ctx.openAdvanced(c.edit.section ?? 'section-review')) }, c.edit.step ? 'Change' : 'Change in Advanced'),
       ),
+    );
+  }
+
+  /** The tiles, grouped by severity, with the single confirmation for everything at Warning or above. */
+  function considerationsBlock(p: Profile, cons: Consideration[]): HTMLElement {
+    const vis = visibleConsiderations(cons);
+    const important = vis.filter((c) => c.level <= ACK_MAX_LEVEL);
+    const notices = vis.filter((c) => c.level === 5);
+    const info = vis.filter((c) => c.level === 6);
+    const keys = cons.filter((c) => c.ack).map((c) => ackKey(p, c.id));
+    const ackId = uid('ack');
+    const list = (items: Consideration[], testid: string) => h('ul', { class: 'notice-tiles', 'data-testid': testid }, items.map((c) => considerationTile(c)));
+    return h(
+      'section',
+      { class: 'card review-sec notices', 'data-testid': 'considerations' },
+      important.length ? h('h3', { class: 'notice-group' }, icon('alert'), 'Important') : null,
+      important.length ? list(important, 'notices-important') : null,
+      notices.length ? h('h3', { class: 'notice-group' }, icon('info'), 'Good to know') : null,
+      notices.length ? list(notices, 'notices-notice') : null,
+      keys.length
+        ? h(
+            'label',
+            { class: 'check-row ack review-ack', for: ackId, 'data-testid': 'review-ack' },
+            h('input', {
+              type: 'checkbox',
+              id: ackId,
+              'data-ack': 'review',
+              checked: keys.every((k) => ctx.acks.has(k)),
+              onchange: (e: Event) => {
+                const on = (e.target as HTMLInputElement).checked;
+                for (const k of keys) {
+                  if (on) ctx.acks.add(k);
+                  else ctx.acks.delete(k);
+                }
+                mutate(() => undefined, false);
+                el.querySelector<HTMLElement>('[data-ack="review"]')?.focus({ preventScroll: true });
+              },
+            }),
+            h('span', {}, REVIEW_ACK_TEXT),
+          )
+        : null,
+      info.length ? h('details', { class: 'notice-info', 'data-testid': 'notices-info' }, h('summary', {}, `More information (${info.length})`), list(info, 'notices-info-list')) : null,
     );
   }
 
@@ -1032,12 +1060,12 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
     const ready = !!pkg && pendingAcks.length === 0;
     const status = h(
       'div',
-      { class: `status-card ${errors.length ? 'error' : pendingAcks.length ? 'pending' : 'ok'}`, 'data-testid': 'review-status' },
-      h('div', { class: 'status-icon' }, icon(errors.length ? 'x' : pendingAcks.length ? 'alert' : 'check')),
+      { class: `status-card ${errors.length ? 'error' : 'ok'}`, 'data-testid': 'review-status', 'data-pending-ack': String(pendingAcks.length > 0) },
+      h('div', { class: 'status-icon' }, icon(errors.length ? 'x' : 'check')),
       h(
         'div',
         { class: 'status-body' },
-        h('div', { class: 'status-title' }, h('strong', {}, errors.length ? `${errors.length} problem${errors.length === 1 ? '' : 's'} to fix before the ZIP can be generated` : pendingAcks.length ? `Confirm ${pendingAcks.length} consideration${pendingAcks.length === 1 ? '' : 's'} below to generate the ZIP` : 'Configuration valid: the deployment ZIP can be generated')),
+        h('div', { class: 'status-title' }, h('strong', {}, errors.length ? `${errors.length} problem${errors.length === 1 ? '' : 's'} to fix before the ZIP can be generated` : 'Your deployment is ready')),
         errors.length
           ? h(
               'ul',
@@ -1047,16 +1075,16 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
                 return h('li', { class: 'error' }, icon('xCircle'), h('span', {}, i.message, ' '), h('button', { type: 'button', class: 'linkish', 'data-fix': i.path, onclick: () => (st ? go(st) : ctx.openAdvanced(i.path)) }, st ? `Fix in ${STEPS.find((x) => x.id === st)!.title}` : 'Fix in Advanced'));
               }),
             )
-          : h('p', {}, 'Validation passed. This does not install Windows or prepare a USB drive: the ZIP still has to be extracted onto official Windows 11 installation media.'),
+          : h('p', {}, pendingAcks.length ? 'Read the important items below and tick the confirmation to download the ZIP. ' : '', 'The ZIP still has to be extracted onto official Windows 11 installation media; downloading it installs nothing.'),
       ),
     );
     const c = s.computer;
     const n = s.networking;
     const a = s.applications;
-    const consList = cons.length ? h('ul', { class: 'considerations', 'data-testid': 'considerations' }, cons.map((x) => considerationEl(x, p))) : h('p', { class: 'desc' }, 'Nothing to consider for this configuration.');
     const files = pkg ? pkg.entries.length : 0;
     patchChildren(reviewEl, [
       status,
+      considerationsBlock(p, cons),
       h('p', { class: 'desc', 'data-testid': 'review-preferences-note' }, icon('info'), ' These are the configuration’s preferences. This website has not tested the target computer, its hardware or its wireless credentials: the installed computer checks them during the deployment and reports what it found.'),
       h('div', { class: 'review-cols' },
         h('div', { class: 'review-col' },
@@ -1169,7 +1197,6 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['Validation', errors.length ? h('span', { class: 'err-text' }, `${errors.length} error(s)`) : 'Passed'],
           ], [], 'review-package'),
           reviewInstallCard(p, { testId: 'wiz-review-install' }),
-          h('section', { class: 'card review-sec' }, h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, icon('shield'), h('h3', {}, 'Security & licensing considerations'))), consList),
         ),
       ),
       h(
@@ -1205,7 +1232,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
     const pending = considerations(p).filter((c) => c.ack && !ctx.acks.has(ackKey(p, c.id)));
     if (pending.length) {
       go('review');
-      reviewEl.querySelector<HTMLElement>(`[data-ack="${pending[0]!.id}"]`)?.focus();
+      reviewEl.querySelector<HTMLElement>('[data-ack="review"]')?.focus();
       return;
     }
     const pkg = currentPackage(p, resultRef);

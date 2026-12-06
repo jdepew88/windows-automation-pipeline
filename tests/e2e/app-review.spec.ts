@@ -107,14 +107,14 @@ test.describe('Quick Deployment: profile previews', () => {
     expect(all.filter((n) => n === 'HWMonitor')).toHaveLength(1);
     expect(all).toContain('HWiNFO');
     expect(new Set(all).size).toBe(all.length);
-    // Core Essentials (9) + Everyday (7) + IT Technician (8) + Gamer (7), Revo counted once. Remote support is only recommended.
-    await expect(count).toHaveAttribute('data-count', String(9 + 7 + 8 + 7 - 1));
-    expect(all).toHaveLength(9 + 7 + 8 + 7 - 1);
+    // Core Essentials (8, revision 4) + Everyday (7) + IT Technician (8) + Gamer (7), Revo counted once. Remote support is only recommended.
+    await expect(count).toHaveAttribute('data-count', String(8 + 7 + 8 + 7 - 1));
+    expect(all).toHaveLength(8 + 7 + 8 + 7 - 1);
     await expect(combined).not.toContainText('RustDesk');
     await expect(combined.locator('[data-key="winget:revouninstaller.revouninstaller"] label')).toHaveAttribute('title', /Everyday \/ Home, IT Technician \/ Network Engineer/);
     // Unticking a profile updates the combined view immediately.
     await card(page, 'gaming').locator('input').uncheck();
-    await expect(count).toHaveAttribute('data-count', String(9 + 7 + 8 - 1));
+    await expect(count).toHaveAttribute('data-count', String(8 + 7 + 8 - 1));
     await expect(combined).not.toContainText('Steam');
   });
 
@@ -168,15 +168,15 @@ test.describe('Quick Deployment: Final Review application summary', () => {
     await toReview(page);
     const s = summary(page);
     await expect(s).toBeVisible();
-    // Core Essentials (9) + Gamer (7); Battle.net is a manual follow-up (no silent installer, catalog audit 2026-11-27).
-    await expect(wiz(page).getByTestId('review-app-summary-count')).toHaveText('16 applications selected: 15 installed automatically, 1 manual follow-up.');
+    // Core Essentials (8) + Gamer (7); Battle.net is a manual follow-up (no silent installer, catalog audit 2026-11-27).
+    await expect(wiz(page).getByTestId('review-app-summary-count')).toHaveText('15 applications selected: 14 installed automatically, 1 manual follow-up.');
     expect(await names(wiz(page).getByTestId('review-app-summary-manual'))).toEqual(['Battle.net']);
     const auto = await names(wiz(page).getByTestId('review-app-summary-auto'));
-    expect(auto).toHaveLength(15);
+    expect(auto).toHaveLength(14);
     expect(auto).toEqual(expect.arrayContaining(['Google Chrome', 'Steam', 'Epic Games Launcher', 'Discord']));
     // Never the whole catalog: unselected apps (here a Gamer recommendation) are absent.
     expect(auto).not.toContain('Playnite');
-    await expect(s.locator('.app-sum-item')).toHaveCount(16);
+    await expect(s.locator('.app-sum-item')).toHaveCount(15);
     await expect(wiz(page).locator('[data-testid="review-apps"] [data-action="review-edit"]')).toBeVisible();
     const cfg = await readConfig(page);
     expect(cfg.packages.map((x) => x.displayName).sort()).toEqual([...auto].sort());

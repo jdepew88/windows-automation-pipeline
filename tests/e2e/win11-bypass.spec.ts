@@ -62,7 +62,7 @@ test('each bypass is independent, survives Back/Next, and the ZIP carries exactl
   await page.locator('.mode-switch [data-mode="quick"]').click();
   await wiz(page).locator('[data-wiz="go-review"]').click();
   await expect(wiz(page)).toHaveAttribute('data-step', 'review');
-  await expect(wiz(page)).toContainText('Windows 11 hardware checks are bypassed');
+  await expect(wiz(page).locator('[data-consideration="bypass"]')).toContainText('Windows 11 hardware checks bypassed');
   const xml = await readXml(page);
   expect(xml).toContain('reg.exe add "HKLM\\SYSTEM\\Setup\\LabConfig" /v BypassTPMCheck /t REG_DWORD /d 1 /f');
   expect(xml).toContain('reg.exe add "HKLM\\SYSTEM\\Setup\\LabConfig" /v BypassSecureBootCheck /t REG_DWORD /d 1 /f');

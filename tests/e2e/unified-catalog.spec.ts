@@ -32,7 +32,7 @@ test('profiles are additive: ticking several updates the combined list at once a
   for (const t of ['Student / Office', 'Content Creator', 'Remote Support', 'IT Technician / Network Engineer']) await expect(types).toContainText(t);
   const count = wiz(page).getByTestId('wiz-app-count');
   const before = Number(await count.getAttribute('data-count'));
-  expect(before).toBe(9); // Core Essentials
+  expect(before).toBe(8); // Core Essentials (revision 4)
   await wiz(page).locator('[data-type="gaming"] input').check();
   await expect(count).toHaveAttribute('data-count', String(before + 7));
   await wiz(page).locator('[data-type="music"] input').check();
@@ -70,7 +70,7 @@ test('the whole catalog is one click away in Quick Deployment: browse, search by
   await wiz(page).getByTestId('app-category').selectOption('');
   // Status filters: Selected, Recommended, Available, Manual installation.
   await wiz(page).locator('[data-filter="selected"]').click();
-  await expect(catalog(page).locator('[data-app]')).toHaveCount(9);
+  await expect(catalog(page).locator('[data-app]')).toHaveCount(8);
   await wiz(page).locator('[data-filter="available"]').click();
   await expect(catalog(page).locator('[data-app="chrome"]')).toHaveCount(0);
   await expect(catalog(page).locator('[data-app="krita"]')).toHaveCount(1);

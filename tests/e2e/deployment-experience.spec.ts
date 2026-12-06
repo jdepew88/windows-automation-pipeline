@@ -175,7 +175,8 @@ test('connection: Ethernet, Wi-Fi or offline; the missing-network warning in ste
   await expect(review.getByTestId('review-connectivity')).toHaveAttribute('data-readiness', 'offline');
   await expect(review.getByTestId('review-no-network')).toBeVisible();
   await expect(review.getByTestId('generate-no-network')).toBeVisible();
-  await expect(review.locator('[data-ack="no-network"]')).toHaveCount(1);
+  await expect(review.locator('[data-consideration="no-network"]')).toHaveCount(1);
+  await expect(review.locator('[data-ack="review"]')).toHaveCount(1);
 
   // Ethernet: no warning, no acknowledgement.
   await step(page, 'identity').click();
@@ -211,9 +212,8 @@ test('connection: Ethernet, Wi-Fi or offline; the missing-network warning in ste
   await expect(review.getByTestId('review-connectivity')).toHaveAttribute('data-readiness', 'offline');
   await expect(review.getByTestId('review-no-network')).toBeVisible();
   await expect(review.getByTestId('generate-no-network')).toBeVisible();
-  await review.locator('[data-ack="autologon-admin"]').check();
   await expect(review.locator('[data-action="wiz-generate"]')).toBeDisabled();
-  await review.locator('[data-ack="no-network"]').check();
+  await review.locator('[data-ack="review"]').check();
   await expect(review.locator('[data-action="wiz-generate"]')).toBeEnabled();
   const zip = await download(page);
   // Offline: no Wi-Fi profile in the package although an SSID was typed earlier.

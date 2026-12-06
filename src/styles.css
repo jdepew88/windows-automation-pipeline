@@ -32,6 +32,9 @@
   --err-text: #ff8a8a;
   --err-soft: rgba(239, 68, 68, 0.13);
   --err-border: rgba(239, 68, 68, 0.45);
+  --orange-text: #ffab70;
+  --orange-soft: rgba(249, 115, 22, 0.13);
+  --orange-border: rgba(249, 115, 22, 0.45);
   --manual: #a78bfa;
   --manual-soft: rgba(167, 139, 250, 0.13);
   --manual-border: rgba(167, 139, 250, 0.4);
@@ -84,6 +87,9 @@
   --err-text: #b42020;
   --err-soft: rgba(207, 42, 42, 0.08);
   --err-border: rgba(207, 42, 42, 0.38);
+  --orange-text: #b4470b;
+  --orange-soft: rgba(234, 88, 12, 0.08);
+  --orange-border: rgba(234, 88, 12, 0.38);
   --manual: #6d4fd8;
   --manual-soft: rgba(109, 79, 216, 0.08);
   --manual-border: rgba(109, 79, 216, 0.32);
@@ -129,6 +135,9 @@
     --err-text: #b42020;
     --err-soft: rgba(207, 42, 42, 0.08);
     --err-border: rgba(207, 42, 42, 0.38);
+    --orange-text: #b4470b;
+    --orange-soft: rgba(234, 88, 12, 0.08);
+    --orange-border: rgba(234, 88, 12, 0.38);
     --manual: #6d4fd8;
     --manual-soft: rgba(109, 79, 216, 0.08);
     --manual-border: rgba(109, 79, 216, 0.32);
@@ -4686,4 +4695,122 @@ details.drv-tr.attention {
   flex-wrap: wrap;
   gap: 6px 16px;
   padding-left: 18px;
+}
+
+/* Final review: compact severity tiles (internal Cisco/syslog levels; the word and icon carry the meaning, colour supports it). */
+.notices .notice-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+  font-size: 14px;
+}
+.notices .notice-group:not(:first-child) {
+  margin-top: 16px;
+}
+.notice-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.notice-tile {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  background: var(--surface-2);
+  font-size: 13.5px;
+  min-width: 0;
+}
+.notice-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.notice-head > .ico {
+  flex: none;
+}
+.notice-sev {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+}
+.notice-title {
+  flex-basis: 100%;
+}
+.notice-summary {
+  margin: 4px 0 2px;
+  color: var(--text-2);
+}
+.notice-more > summary,
+.notice-info > summary {
+  cursor: pointer;
+  color: var(--accent-text);
+  font-size: 12.5px;
+}
+.notice-more > p {
+  margin: 4px 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.notice-info {
+  margin-top: 14px;
+}
+.notice-info > .notice-tiles {
+  margin-top: 8px;
+}
+.notice-tile.tone-red {
+  border-color: var(--err-border);
+  border-left-color: var(--err);
+  background: var(--err-soft);
+}
+.notice-tile.tone-red .notice-head {
+  color: var(--err-text);
+}
+.notice-tile.tone-orange {
+  border-color: var(--orange-border);
+  border-left-color: var(--orange-text);
+  background: var(--orange-soft);
+}
+.notice-tile.tone-orange .notice-head {
+  color: var(--orange-text);
+}
+.notice-tile.tone-amber {
+  border-color: var(--warn-border);
+  border-left-color: var(--warn);
+  background: var(--warn-soft);
+}
+.notice-tile.tone-amber .notice-head {
+  color: var(--warn-text);
+}
+.notice-tile.tone-blue {
+  border-color: var(--accent-ring);
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+.notice-tile.tone-blue .notice-head {
+  color: var(--accent-text);
+}
+.notice-tile.tone-gray .notice-head,
+.notice-tile.tone-muted .notice-head {
+  color: var(--muted);
+}
+.notice-tile .notice-title {
+  color: var(--text);
+}
+.review-ack {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-3);
+  font-weight: 600;
 }

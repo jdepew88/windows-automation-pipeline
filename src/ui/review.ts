@@ -15,7 +15,7 @@ import { codeView } from './code-view';
 import { choicesOf } from './form';
 import { PACKAGE_FILE_NAME } from '../engine/deployment';
 import { currentPackage, downloadPackage } from './deployment';
-import { considerations } from '../engine/quick';
+import { considerations, visibleConsiderations } from '../engine/quick';
 import { officeProduct } from '../engine/office';
 import { activationActive, activationSummary } from '../engine/activation';
 
@@ -397,7 +397,7 @@ export function renderReview(): ReviewHandle {
       current = result;
       currentProfile = p;
       clear(considerationsList);
-      const cons = considerations(p);
+      const cons = visibleConsiderations(considerations(p));
       if (!cons.length) considerationsList.append(h('li', { class: 'empty' }, 'Nothing to consider for this configuration.'));
       for (const c of cons) considerationsList.append(h('li', { class: `consideration ${c.severity}`, 'data-consideration': c.id }, icon(c.severity === 'info' ? 'info' : 'alert'), h('div', {}, h('strong', {}, c.title), h('p', {}, c.detail))));
       const tiles = summaryTiles(p, result);

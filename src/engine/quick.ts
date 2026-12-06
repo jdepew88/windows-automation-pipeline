@@ -301,15 +301,41 @@ export function ongoingPolicyTiming(p: Profile): string {
 // Considerations: the risk and licensing notes of Final Review, only when relevant.
 // ------------------------------------------------------------------------------------------------
 
+/**
+ * Internal severity, after the Cisco/syslog scale (0 = most severe). Users see a word, an icon and a
+ * colour, never the number; the number orders the tiles and is kept for tests and diagnostics.
+ */
+export type SeverityLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export const SEVERITY: Record<SeverityLevel, { key: string; label: string; tone: 'red' | 'orange' | 'amber' | 'blue' | 'gray' | 'muted' }> = {
+  0: { key: 'emergency', label: 'Emergency', tone: 'red' },
+  1: { key: 'alert', label: 'Alert', tone: 'red' },
+  2: { key: 'critical', label: 'Critical', tone: 'orange' },
+  3: { key: 'error', label: 'Error', tone: 'orange' },
+  4: { key: 'warning', label: 'Warning', tone: 'amber' },
+  5: { key: 'notice', label: 'Notice', tone: 'blue' },
+  6: { key: 'informational', label: 'Info', tone: 'gray' },
+  7: { key: 'debug', label: 'Debug', tone: 'muted' },
+};
+/** Levels 0-4 are covered by the single review confirmation; 5-6 are shown only; 7 is never shown to users. */
+export const ACK_MAX_LEVEL = 4;
+export const DEBUG_LEVEL = 7;
+export const REVIEW_ACK_TEXT = 'I have reviewed the important information and understand how to handle my deployment package securely.';
+
 export type ConsiderationSeverity = 'critical' | 'warning' | 'info';
 
 export interface Consideration {
   id: string;
+  level: SeverityLevel;
+  /** Coarse class derived from level (the Advanced review list styles by it). */
   severity: ConsiderationSeverity;
   title: string;
+  /** One or two short sentences for the tile. */
+  summary: string;
+  /** The full explanation, behind "Details". */
   detail: string;
-  /** Needs an explicit confirmation before the package is generated (once per session). */
-  ack?: string;
+  /** Covered by the single review confirmation (levels 0-4), remembered per session per risk (ackKey). */
+  ack: boolean;
+  icon: 'wifi' | 'lock' | 'user' | 'shield' | 'refresh' | 'disk' | 'alert' | 'info' | 'package' | 'clock' | 'globe' | 'archive' | 'chip' | 'login';
   /** Where to change it: a wizard step or an Advanced section id. */
   edit: { step?: StepId; section?: string };
 }
@@ -320,75 +346,105 @@ export const isEmptyPasswordAutoAdmin = (p: Profile) =>
 export const wifiSecretEmbedded = (p: Profile) =>
   (p.wifi.mode === 'parameters' && p.wifi.authentication !== 'open' && p.wifi.password !== '') || (p.wifi.mode === 'profileXml' && /keyMaterial/i.test(p.wifi.profileXml));
 
+const passwordless = (p: Profile) => p.accounts.accountMode === 'unattendedLocal' && (p.accounts.password === '' || p.accounts.noInitialPassword);
+
+type Draft = Omit<Consideration, 'severity' | 'ack'>;
+
 export function considerations(p: Profile, sel: SelectionResult = resolveSelection(p.applications.selection)): Consideration[] {
-  const out: Consideration[] = [];
+  const out: Draft[] = [];
   const a = p.accounts;
-  if (isEmptyPasswordAutoAdmin(p)) {
+  if (passwordless(p)) {
+    const auto = a.autoLogon === 'persistent' ? ' It signs in automatically at every start.' : a.autoLogon === 'deploymentOnly' ? ' It signs in automatically while the deployment runs.' : a.autoLogon === 'firstLogonOnly' ? ' It signs in automatically once, at the first sign-in.' : '';
     out.push({
       id: 'autologon-admin',
-      severity: 'critical',
-      title: 'Administrator account with no password signs in automatically',
-      detail: `${AUTOLOGON_WARNING} ${a.autoLogon === 'persistent' ? 'Automatic sign-in stays on after setup.' : a.autoLogon === 'deploymentOnly' ? 'Automatic sign-in lasts while the deployment runs and is switched off when it finishes or is abandoned.' : 'Automatic sign-in happens once, at the first sign-in.'} To reduce the risk, set a password, or choose "once" or "none" under Advanced › Account & computer name.`,
-      ack: 'I understand that anyone with physical access to this computer gets an administrator session.',
-      edit: { section: 'accounts' },
+      level: 4,
+      icon: 'user',
+      title: 'Passwordless local account',
+      summary: `Your Windows account will be created without a password. You can add one after installation.${auto}`,
+      detail: isEmptyPasswordAutoAdmin(p)
+        ? `${AUTOLOGON_WARNING} ${a.autoLogon === 'persistent' ? 'Automatic sign-in stays on after setup.' : a.autoLogon === 'deploymentOnly' ? 'Automatic sign-in lasts while the deployment runs and is switched off when it finishes or is abandoned.' : 'Automatic sign-in happens once, at the first sign-in.'} To reduce the risk, set a password, or choose "once" or "none" under Advanced › Account & computer name.`
+        : 'The account has no password until you add one (Settings › Accounts › Sign-in options). Anyone with physical access to the computer can sign in to it.',
+      edit: { step: 'identity', section: 'accounts' },
     });
-  } else if (a.accountMode === 'unattendedLocal' && a.password !== '' && !a.noInitialPassword && a.autoLogon === 'persistent') {
-    out.push({ id: 'autologon-password', severity: 'warning', title: 'The account password is stored for automatic sign-in', detail: 'Persistent automatic sign-in keeps the password readable by administrators in the registry (Winlogon DefaultPassword), and the answer file contains it until it is deleted at the first sign-in.', edit: { section: 'accounts' } });
+  } else if (a.accountMode === 'unattendedLocal' && a.autoLogon === 'persistent') {
+    out.push({ id: 'autologon-password', level: 4, icon: 'lock', title: 'Account password stored for automatic sign-in', summary: 'Automatic sign-in keeps your account password readable by administrators on the installed computer.', detail: 'Persistent automatic sign-in keeps the password readable by administrators in the registry (Winlogon DefaultPassword), and the answer file contains it until it is deleted at the first sign-in.', edit: { section: 'accounts' } });
   }
   if (a.accountMode === 'unattendedLocal' && a.autoLogon === 'persistent') {
-    out.push({ id: 'autologon-persistent', severity: 'warning', title: 'Automatic sign-in stays on after the deployment', detail: 'This computer signs in without a password prompt at every start, also after the deployment. Anyone who switches it on gets the desktop. Choose "Sign in automatically while the deployment runs" to have it switched off at the end.', edit: { step: 'identity', section: 'accounts' } });
+    out.push({ id: 'autologon-persistent', level: 4, icon: 'login', title: 'Automatic sign-in stays on', summary: 'The computer signs in without a prompt at every start, also after the deployment.', detail: 'Anyone who switches it on gets the desktop. Choose "Sign in automatically while the deployment runs" to have it switched off at the end.', edit: { step: 'identity', section: 'accounts' } });
   }
   if (networkReadiness(p) === 'offline') {
-    out.push({
-      id: 'no-network',
-      severity: 'warning',
-      title: NO_NETWORK_TITLE,
-      detail: NO_NETWORK_WARNING,
-      ack: 'I understand: the computer may need a network connected by hand, and online steps wait until it has one.',
-      edit: { step: 'identity', section: 'wifi' },
-    });
-  }
-  if (!p.system.preventSleepDuringDeployment && deploymentActive(p)) {
-    out.push({ id: 'sleep-allowed', severity: 'warning', title: 'Windows may sleep during the deployment', detail: '"Prevent sleep during deployment" is off: if the computer goes to sleep while Windows Update, drivers, Office or applications install, the deployment stops until it wakes up. Keep it on unless this environment manages power itself.', edit: { section: 'system' } });
-  }
-  if (p.system.deleteWindowsOld) {
-    out.push({ id: 'windows-old', severity: 'info', title: 'An empty C:\\Windows.old folder is removed after setup', detail: 'At the first sign-in WDB removes C:\\Windows.old only if it is empty. A Windows.old that holds a previous installation (after installing over an existing Windows without formatting) is left alone, so the files and the option to go back stay until you remove them with Disk Cleanup. A clean installation has no Windows.old.', edit: { section: 'system' } });
-  }
-  if (p.setup.editionMode === 'genericKey') {
-    const ed = lookup.edition(p.setup.editionId)?.DisplayName ?? p.setup.editionId;
-    out.push({ id: 'generic-key', severity: 'info', title: 'Generic setup keys are not licenses', detail: `The generic key only tells Setup to install Windows 11 ${ed}. It does not license or activate Windows: activation needs a valid license or the computer's digital entitlement.`, edit: { section: 'setup' } });
-  } else if (p.setup.editionMode === 'customKey') {
-    out.push({ id: 'product-key', severity: 'warning', title: 'A product key is stored in the answer file', detail: 'The key is written in plain text to autounattend.xml and C:\\Windows\\Panther until it is deleted. Keep the USB drive and the ZIP private.', edit: { section: 'setup' } });
+    out.push({ id: 'no-network', level: 4, icon: 'globe', title: NO_NETWORK_TITLE, summary: 'Connect a network by hand during setup. Online steps wait until there is one.', detail: NO_NETWORK_WARNING, edit: { step: 'identity', section: 'wifi' } });
   }
   if (wifiSecretEmbedded(p)) {
     out.push({
       id: 'wifi-secret',
-      severity: 'critical',
-      title: 'The Wi-Fi password is embedded in the installation media',
-      detail: 'The Wi-Fi password is stored in plain text in autounattend.xml inside the ZIP and on the USB drive (it is not encrypted). Anyone with the ZIP or the drive can read it. On the installed computer it is deleted at the first sign-in unless "Keep sensitive files" is on. Delete the ZIP and the answer file from the drive after installing.',
-      ack: 'I understand the ZIP and the USB drive contain the Wi-Fi password and must be kept private.',
+      level: 4,
+      icon: 'wifi',
+      title: 'Wi-Fi credentials',
+      summary: 'Your deployment package contains your Wi-Fi password. Store it securely.',
+      detail: `The password is stored in plain text in autounattend.xml inside the ZIP and on the USB drive (it is not encrypted). Anyone with the ZIP or the drive can read it. On the installed computer it is deleted at the first sign-in${p.setup.keepSensitiveFiles ? ' unless "Keep sensitive setup files" is on (it is on for this deployment)' : ''}.`,
       edit: { step: 'identity', section: 'wifi' },
     });
   }
-  if (p.wifi.mode === 'parameters' || p.wifi.mode === 'profileXml') {
-    out.push({ id: 'wifi-driver', severity: 'info', title: 'Wi-Fi needs a supported adapter and driver', detail: 'The profile is added during setup if Windows has a driver for the Wi-Fi adapter, otherwise once more at the first sign-in. Without a working adapter it is reported in the deployment report and must be connected by hand later.', edit: { step: 'identity', section: 'wifi' } });
+  const secretsInPackage = hasSecrets(p) || p.setup.editionMode === 'customKey';
+  if (secretsInPackage || p.setup.keepSensitiveFiles) {
+    const kept = p.setup.keepSensitiveFiles
+      ? ' "Keep sensitive setup files" is on, so the answer file and Wi-Fi profile also stay on the installed computer (C:\\Windows\\Panther).'
+      : '';
+    out.push({
+      id: 'keep-sensitive',
+      level: secretsInPackage ? 4 : 6,
+      icon: 'archive',
+      title: 'Sensitive setup files',
+      summary: secretsInPackage ? `Erase the deployment files from your USB drive when finished, or store the USB drive securely for future deployments.${kept}` : `Setup files are kept on the installed computer (C:\\Windows\\Panther). They contain no passwords for this deployment.`,
+      detail: `"Keep sensitive setup files" ${p.setup.keepSensitiveFiles ? 'is on: it leaves the answer file (C:\\Windows\\Panther\\unattend.xml) and the Wi-Fi profile on the installed system' : 'is off: the answer file and the Wi-Fi profile are deleted from the installed computer at the first sign-in'}${hasSecrets(p) ? '; they contain the account and Wi-Fi passwords entered here' : ''}. The ZIP and the USB drive keep their copies until you delete them. Nothing else is deleted either way.`,
+      edit: { section: 'setup' },
+    });
+  }
+  if (p.setup.editionMode === 'customKey') {
+    out.push({ id: 'product-key', level: 4, icon: 'lock', title: 'Product key in the answer file', summary: 'The product key is stored in plain text on the USB drive. Keep the ZIP and the drive private.', detail: 'The key is written in plain text to autounattend.xml and C:\\Windows\\Panther until it is deleted.', edit: { section: 'setup' } });
+  }
+  if (!p.system.preventSleepDuringDeployment && deploymentActive(p)) {
+    out.push({ id: 'sleep-allowed', level: 4, icon: 'clock', title: 'Windows may sleep during the deployment', summary: 'If the computer sleeps, the deployment pauses until it wakes up.', detail: '"Prevent sleep during deployment" is off: if the computer goes to sleep while Windows Update, drivers, Office or applications install, the deployment stops until it wakes up. Keep it on unless this environment manages power itself.', edit: { section: 'system' } });
   }
   if (p.updates.mode !== 'windowsDefault') {
-    out.push({ id: 'update-approval', severity: 'warning', title: 'Updates wait for someone to approve them', detail: `${ongoingPolicyText(p)}. Security fixes are delayed until someone installs them from Settings › Windows Update. ${ongoingPolicyTiming(p)}`, edit: { step: 'identity', section: 'updates' } });
-  }
-  if (applicationsActive(p)) {
-    const manual = sel.packages.filter((x) => x.resolution === 'manual');
-    if (manual.length) out.push({ id: 'manual-apps', severity: 'warning', title: `${manual.length} application${manual.length === 1 ? '' : 's'} must be installed by hand`, detail: `${manual.map((x) => x.displayName).join(', ')}: no WinGet or Microsoft Store package exists, so the deployment lists ${manual.length === 1 ? 'it' : 'them'} as a follow-up with the official download link and never reports ${manual.length === 1 ? 'it' : 'them'} as installed.`, edit: { step: 'apps' } });
-    const prompts = installable(sel).filter((x) => x.interaction === 'mayPrompt' || x.interaction === 'required');
-    if (prompts.length) out.push({ id: 'interactive-apps', severity: 'info', title: 'Some installers may ask questions', detail: `${prompts.map((x) => x.displayName).join(', ')} may prompt or offer extra products; check them after the deployment.`, edit: { step: 'apps' } });
-    const signIn = installable(sel).filter((x) => x.accountSignIn);
-    if (signIn.length) out.push({ id: 'sign-in-apps', severity: 'info', title: 'Accounts are not configured', detail: `${signIn.map((x) => x.displayName).join(', ')} install unattended; the customer signs in to them afterwards.`, edit: { step: 'apps' } });
+    out.push({ id: 'update-approval', level: 4, icon: 'refresh', title: 'Later updates wait for approval', summary: 'After the deployment, updates wait for someone to approve them in Settings › Windows Update.', detail: `${ongoingPolicyText(p)}. Security fixes are delayed until someone installs them from Settings › Windows Update. ${ongoingPolicyTiming(p)}`, edit: { step: 'identity', section: 'updates' } });
   }
   const bypassed = enabledBypasses(p);
-  if (bypassed.length) out.push({ id: 'bypass', severity: 'warning', title: 'Windows 11 hardware checks are bypassed', detail: `${BYPASSES.filter(([, , v]) => bypassed.includes(v)).map(([, label]) => label).join('; ')}. Microsoft does not support Windows 11 on hardware that fails these checks, and such devices may not receive updates. The bypasses apply only to a clean installation started from this USB; they cannot make Windows 11 run on a processor that lacks the instructions it requires.`, edit: { section: 'setup' } });
-  if (p.setup.keepSensitiveFiles) out.push({ id: 'keep-sensitive', severity: hasSecrets(p) ? 'warning' : 'info', title: 'Sensitive setup files are kept on the installed computer', detail: `"Keep sensitive setup files" leaves the answer file (C:\\Windows\\Panther\\unattend.xml) and the Wi-Fi profile on the installed system${hasSecrets(p) ? ': they contain the account and Wi-Fi passwords entered here' : '; they can contain account passwords, Wi-Fi credentials and deployment settings'}. Delete them by hand once they are no longer needed, or turn the option off to have them deleted at the first sign-in. Nothing else is deleted either way.`, edit: { section: 'setup' } });
-  return out;
+  if (bypassed.length) out.push({ id: 'bypass', level: 4, icon: 'chip', title: 'Windows 11 hardware checks bypassed', summary: 'Microsoft does not support Windows 11 on hardware that fails these checks; it may not receive updates.', detail: `${BYPASSES.filter(([, , v]) => bypassed.includes(v)).map(([, label]) => label).join('; ')}. The bypasses apply only to a clean installation started from this USB; they cannot make Windows 11 run on a processor that lacks the instructions it requires.`, edit: { section: 'setup' } });
+  if (p.setup.bitLockerWithoutTpm) {
+    out.push({ id: 'bitlocker-no-tpm', level: 5, icon: 'shield', title: 'BitLocker without TPM', summary: 'Windows will allow BitLocker without a TPM. Your drive will not be automatically encrypted.', detail: 'A Group Policy only. Turn BitLocker on yourself after the deployment report checks out, and keep the recovery password somewhere safe (docs\\BITLOCKER-WITHOUT-TPM.md in the ZIP).', edit: { section: 'setup' } });
+  }
+  out.push({ id: 'restarts', level: 5, icon: 'refresh', title: 'Automatic restarts', summary: 'Windows may restart several times while completing your deployment.', detail: 'Windows Setup, updates, drivers and some applications need restarts. They happen automatically; let the computer run until the deployment report opens.', edit: { section: 'updates' } });
+  if (applicationsActive(p)) {
+    const manual = sel.packages.filter((x) => x.resolution === 'manual');
+    if (manual.length) out.push({ id: 'manual-apps', level: 5, icon: 'package', title: `${manual.length} application${manual.length === 1 ? '' : 's'} to install by hand`, summary: `${manual.map((x) => x.displayName).join(', ')}: listed as a follow-up with the official download link.`, detail: `No WinGet or Microsoft Store package exists, so the deployment lists ${manual.length === 1 ? 'it' : 'them'} as a follow-up and never reports ${manual.length === 1 ? 'it' : 'them'} as installed.`, edit: { step: 'apps' } });
+  }
+  out.push({ id: 'manual-disk', level: 6, icon: 'disk', title: 'Manual drive selection', summary: 'WDB does not automatically partition or erase your drives. Review your drive selection carefully during Windows Setup.', detail: 'You choose the drive and partition in Windows Setup. Whatever you choose there is replaced, so check the drive size and name before continuing; WDB cannot prevent choosing the wrong drive.', edit: { section: 'setup' } });
+  if (p.wifi.mode === 'parameters' || p.wifi.mode === 'profileXml') {
+    out.push({ id: 'wifi-driver', level: 6, icon: 'wifi', title: 'Wi-Fi needs a working adapter', summary: 'The network is added once Windows has a driver for the Wi-Fi adapter.', detail: 'The profile is added during setup if Windows has a driver for the Wi-Fi adapter, otherwise once more at the first sign-in. Without a working adapter it is reported in the deployment report and must be connected by hand later.', edit: { step: 'identity', section: 'wifi' } });
+  }
+  if (p.setup.editionMode === 'genericKey') {
+    const ed = lookup.edition(p.setup.editionId)?.DisplayName ?? p.setup.editionId;
+    out.push({ id: 'generic-key', level: 6, icon: 'info', title: 'Generic setup key', summary: `Installs Windows 11 ${ed}; it does not activate Windows.`, detail: `The generic key only tells Setup which edition to install. It does not license or activate Windows: activation needs a valid license or the computer's digital entitlement.`, edit: { section: 'setup' } });
+  }
+  if (p.system.deleteWindowsOld) {
+    out.push({ id: 'windows-old', level: 6, icon: 'info', title: 'Empty Windows.old removed', summary: 'An empty C:\\Windows.old folder is removed after setup; one with files is left alone.', detail: 'At the first sign-in WDB removes C:\\Windows.old only if it is empty. A Windows.old that holds a previous installation (after installing over an existing Windows without formatting) is left alone, so the files and the option to go back stay until you remove them with Disk Cleanup. A clean installation has no Windows.old.', edit: { section: 'system' } });
+  }
+  if (applicationsActive(p)) {
+    const prompts = installable(sel).filter((x) => x.interaction === 'mayPrompt' || x.interaction === 'required');
+    if (prompts.length) out.push({ id: 'interactive-apps', level: 6, icon: 'info', title: 'Some installers may ask questions', summary: `${prompts.map((x) => x.displayName).join(', ')}: check them after the deployment.`, detail: 'These installers may prompt or offer extra products.', edit: { step: 'apps' } });
+    const signIn = installable(sel).filter((x) => x.accountSignIn);
+    if (signIn.length) out.push({ id: 'sign-in-apps', level: 6, icon: 'info', title: 'App accounts are not configured', summary: `${signIn.map((x) => x.displayName).join(', ')}: sign in after the deployment.`, detail: 'They install unattended; signing in to their accounts is left to the user.', edit: { step: 'apps' } });
+  }
+  return out
+    .map((d, i) => ({ d, i }))
+    .sort((x, y) => x.d.level - y.d.level || x.i - y.i)
+    .map(({ d }) => ({ ...d, severity: d.level <= 2 ? 'critical' : d.level <= 4 ? 'warning' : 'info', ack: d.level <= ACK_MAX_LEVEL }) as Consideration);
 }
+
+/** What the user sees: everything except debug items. */
+export const visibleConsiderations = (cons: Consideration[]) => cons.filter((c) => c.level < DEBUG_LEVEL);
 
 /** Acknowledgments are remembered per session for the same risk (not per page visit). */
 export function ackKey(p: Profile, id: string): string {
