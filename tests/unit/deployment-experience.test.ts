@@ -210,7 +210,7 @@ describe('Ethernet, Wi-Fi or no network', () => {
     expect(r.issues.find((i) => i.path === 'wifi.connection')?.message).toContain(NO_NETWORK_WARNING);
     const c = considerations(p).find((x) => x.id === 'no-network')!;
     expect(c.title).toBe('No internet connection configured');
-    expect(c.ack).toBeTruthy();
+    expect(c).toMatchObject({ ack: true, level: 4 });
     expect(reviewSummary(p).connectivity).toMatchObject({ readiness: 'offline', label: 'Offline / manual connection required' });
     const eth = named((q) => setConnection(q, 'ethernet'));
     expect(generate(eth).issues.some((i) => i.path === 'wifi.connection')).toBe(false);

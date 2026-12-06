@@ -35,3 +35,42 @@ test('Quick: Drive encryption is separate from the hardware checks, off by defau
   await adv(page, 'section-setup');
   await expect(page.locator('[data-path="setup.bitLockerWithoutTpm"] input')).toBeChecked();
 });
+
+test('Final review: "Your deployment is ready", severity tiles in order, one confirmation gates the download', async ({ page }) => {
+  await page.goto('/');
+  await wiz(page).getByTestId('wiz-username').fill('Alex');
+  await wiz(page).getByTestId('wiz-connection-wifi').check();
+  await wiz(page).getByTestId('wiz-ssid').fill('HomeNet');
+  await wiz(page).getByTestId('wiz-wifi-password').fill('correct horse battery');
+  await wiz(page).getByTestId('wiz-wifi-password-confirm').fill('correct horse battery');
+  await wiz(page).getByTestId('wiz-compat-link').click();
+  await wiz(page).getByTestId('wiz-bitLockerWithoutTpm').check();
+  await wiz(page).locator('[data-wiz="go-review"]').click();
+  const review = wiz(page).getByTestId('final-review');
+  await expect(review.getByTestId('review-status')).toContainText('Your deployment is ready');
+  const important = review.getByTestId('notices-important');
+  for (const id of ['autologon-admin', 'wifi-secret', 'keep-sensitive']) await expect(important.locator(`[data-consideration="${id}"]`)).toBeVisible();
+  await expect(important.locator('[data-consideration="wifi-secret"]')).toContainText('Your deployment package contains your Wi-Fi password. Store it securely.');
+  await expect(important.locator('[data-consideration="wifi-secret"] .notice-sev')).toHaveText('Warning');
+  const notices = review.getByTestId('notices-notice');
+  await expect(notices.locator('[data-consideration="bitlocker-no-tpm"]')).toContainText('will not be automatically encrypted');
+  await expect(notices.locator('[data-consideration="restarts"] .notice-sev')).toHaveText('Notice');
+  // Informational items sit in the optional section, closed by default, and are never confirmed.
+  const info = review.getByTestId('notices-info');
+  await expect(info).not.toHaveAttribute('open', '');
+  await expect(info.locator('[data-consideration="manual-disk"]')).toBeHidden();
+  await info.locator('summary').first().click();
+  await expect(info.locator('[data-consideration="manual-disk"]')).toContainText('does not automatically partition or erase');
+  // Sorted by internal level; no debug items.
+  const levels = (await review.locator('[data-consideration]').evaluateAll((els) => els.map((e) => Number(e.getAttribute('data-level'))))) as number[];
+  expect(levels).toEqual([...levels].sort((a, b) => a - b));
+  expect(levels.every((l) => l < 7)).toBe(true);
+  // One confirmation.
+  await expect(review.locator('[data-ack]')).toHaveCount(1);
+  await expect(review.getByTestId('review-ack')).toContainText('I have reviewed the important information and understand how to handle my deployment package securely.');
+  await expect(review.locator('[data-action="wiz-generate"]')).toBeDisabled();
+  await review.locator('[data-ack="review"]').check();
+  await expect(review.locator('[data-action="wiz-generate"]')).toBeEnabled();
+  const [dl] = await Promise.all([page.waitForEvent('download'), review.locator('[data-action="wiz-generate"]').click()]);
+  expect(dl.suggestedFilename()).toMatch(/\.zip$/);
+});

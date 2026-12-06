@@ -155,10 +155,10 @@ describe('wizard steps and validation', () => {
     expect(stepStatus(q, r2.issues, 'apps')).toBe('defaults');
     expect(blockingStep(q, r2.issues, 'review')).toBeNull();
     // The review step waits for the acknowledgements: the empty-password administrator, and (schema 12)
-    // no internet connection configured.
+    // no internet connection configured, and the update approval (all Warning level, one confirmation).
     expect(stepStatus(q, r2.issues, 'review')).toBe('incomplete');
-    expect(stepStatus(q, r2.issues, 'review', (k) => k === ackKey(q, 'autologon-admin'))).toBe('incomplete');
-    expect(stepStatus(q, r2.issues, 'review', (k) => k === ackKey(q, 'autologon-admin') || k === ackKey(q, 'no-network'))).toBe('complete');
+    expect(stepStatus(q, r2.issues, 'review', (k) => k === ackKey(q, 'autologon-admin') || k === ackKey(q, 'no-network'))).toBe('incomplete');
+    expect(stepStatus(q, r2.issues, 'review', (k) => k === ackKey(q, 'autologon-admin') || k === ackKey(q, 'no-network') || k === ackKey(q, 'update-approval'))).toBe('complete');
   });
 
   it('Wi-Fi without SSID or password is reported at step 1 (the connection sits below the account)', () => {
@@ -189,17 +189,16 @@ describe('wizard steps and validation', () => {
 });
 
 describe('Final Review considerations: only when relevant', () => {
-  it('owner defaults: empty-password administrator (ack), generic key, update approval; sign-in apps only when one is selected (Bitwarden is no longer a default); RustDesk only when ticked', () => {
+  it('owner defaults: passwordless account and no network need the confirmation; notices and info are shown, not confirmed; RustDesk only when ticked', () => {
     const c = considerations(named());
-    // Schema 12 defaults add: no connection answered yet (ack), Windows.old deleted, sensitive files kept.
-    expect(c.map((x) => x.id)).toEqual(['autologon-admin', 'no-network', 'windows-old', 'generic-key', 'update-approval', 'keep-sensitive']);
+    expect(c.map((x) => `${x.id}:${x.level}`)).toEqual(['autologon-admin:4', 'no-network:4', 'update-approval:4', 'restarts:5', 'keep-sensitive:6', 'manual-disk:6', 'generic-key:6', 'windows-old:6']);
     const withRustDesk = considerations(named((q) => q.applications.selection.added.push(catalogRef(catalogEntryById('rustdesk')!)!)));
-    expect(withRustDesk.map((x) => x.id)).toEqual(['autologon-admin', 'no-network', 'windows-old', 'generic-key', 'update-approval', 'manual-apps', 'keep-sensitive']);
+    expect(withRustDesk.find((x) => x.id === 'manual-apps')).toMatchObject({ level: 5, ack: false });
     const withBitwarden = considerations(named((q) => q.applications.selection.added.push(catalogRef(catalogEntryById('bitwarden')!)!)));
     expect(withBitwarden.map((x) => x.id)).toContain('sign-in-apps');
-    expect(c.find((x) => x.id === 'no-network')!.ack).toBeTruthy();
+    expect(c.filter((x) => x.ack).map((x) => x.id)).toEqual(['autologon-admin', 'no-network', 'update-approval']);
     expect(c.find((x) => x.id === 'keep-sensitive')!.severity).toBe('info');
-    expect(c.find((x) => x.id === 'autologon-admin')!.ack).toBeTruthy();
+    expect(c.find((x) => x.id === 'autologon-admin')!.summary).toBe('Your Windows account will be created without a password. You can add one after installation. It signs in automatically while the deployment runs.');
     expect(c.find((x) => x.id === 'generic-key')!.detail).toContain('does not license or activate');
   });
 
@@ -217,7 +216,7 @@ describe('Final Review considerations: only when relevant', () => {
     expect(ids).not.toContain('autologon-admin');
     expect(ids).not.toContain('update-approval');
     expect(ids).toEqual(expect.arrayContaining(['wifi-secret', 'wifi-driver']));
-    expect(considerations(p).find((x) => x.id === 'wifi-secret')!.ack).toBeTruthy();
+    expect(considerations(p).find((x) => x.id === 'wifi-secret')).toMatchObject({ level: 4, ack: true, summary: 'Your deployment package contains your Wi-Fi password. Store it securely.' });
     // Acknowledgements are tied to the risk, so a different network asks again.
     const other = structuredClone(p);
     other.wifi.ssid = 'Office';
