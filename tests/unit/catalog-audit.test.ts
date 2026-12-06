@@ -20,7 +20,7 @@ type Rec = {
 const RECORDS = audit.entries as unknown as Rec[];
 const record = (id: string) => RECORDS.find((r) => r.id === id);
 /** Post-deployment 5 (2026-12-03): a manual entry added after the audit (Agent 3's security research, docs/post-deployment-5/security-products.json). */
-const POST_AUDIT_MANUAL = ['bitdefender-free'];
+const POST_AUDIT_MANUAL = ['bitdefender-free', 'clonezilla-live'];
 /** Schema 14: entries added after the audit carry their own record (catalog-additions.json). */
 const ADDED_IDS = new Set([...additions.entries.map((r) => r.id), ...POST_AUDIT_MANUAL]);
 const AUDITED = CATALOG.filter((e) => !ADDED_IDS.has(e.id));
@@ -71,7 +71,7 @@ describe('catalog audit 2026-11-27: identity', () => {
   });
 
   it('entries added after the audit have their own verified record, read from a pinned winget-pkgs commit (schema 14)', () => {
-    expect(additions.entries.map((r) => r.id)).toEqual(['intel-xtu', 'free-download-manager', 'zoho-mail']);
+    expect(additions.entries.map((r) => r.id)).toEqual(['intel-xtu', 'free-download-manager', 'zoho-mail', 'urbackup-client', 'veeam-agent', 'makemkv', 'dvdstyler', 'shutter-encoder', 'cuetools']);
     for (const r of additions.entries) {
       const e = catalogEntryById(r.id)!;
       expect(e, r.id).toBeDefined();
@@ -86,7 +86,8 @@ describe('catalog audit 2026-11-27: identity', () => {
       expect(e.validation).toMatchObject({ status: 'verified', checkedAt: r.checkedAt });
       expect(e.validation.method).toContain(r.commit.slice(0, 8));
       // No scope in the manifest: none is passed to WinGet; otherwise one the manifest offers.
-      if (r.manifest.scopes.length === 0) expect(e.scope, r.id).toBe('unknown');
+      // A portable zip has no manifest scope: WDB's portable mechanism places it machine-wide (--scope machine).
+      if (r.manifest.scopes.length === 0) expect(e.scope, r.id).toBe(e.method === 'portable' ? 'machine' : 'unknown');
       else expect(r.manifest.scopes, r.id).toContain(e.scope);
     }
   });
@@ -184,7 +185,7 @@ describe('catalog audit 2026-11-27: conversions, removals and profiles', () => {
     expect(bn).toMatchObject({ packageIdentifier: null, source: 'none', interaction: 'required', alternateIds: ['Blizzard.BattleNet'], manual: { url: 'https://download.battle.net/en-us/desktop' } });
     expect(catalogEntryById('aimp')).toMatchObject({ source: 'msstore', packageIdentifier: '9PCLLLH15SMT', alternateIds: ['AIMP.AIMP'] });
     expect(catalogEntryById('filezilla')!.manual!.reason).toMatch(/rechecked 2026-11-27/);
-    expect(catalogEntryById('freefilesync')!.manual!.reason).toMatch(/rechecked 2026-11-27/);
+    expect(catalogEntryById('freefilesync')!.manual!.reason).toMatch(/rechecked 2026-12-05/);
   });
 
   it('manual entries carry a reason, instructions and an official https download', () => {
@@ -198,7 +199,7 @@ describe('catalog audit 2026-11-27: conversions, removals and profiles', () => {
   });
 
   it('revision 2 profiles refer only to catalog entries, automated except the manual follow-ups chosen deliberately', () => {
-    const allowedManual = new Set(['battlenet', 'rustdesk', 'filezilla', 'freefilesync', 'spybot', 'launchbox', 'vmware-workstation']);
+    const allowedManual = new Set(['battlenet', 'rustdesk', 'filezilla', 'freefilesync', 'spybot', 'launchbox', 'vmware-workstation', 'clonezilla-live']);
     for (const p of profilesV2.profiles) {
       for (const id of [...p.defaults, ...p.optional]) {
         const e = catalogEntryById(id);

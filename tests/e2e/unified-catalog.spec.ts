@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
  * its applications until the technician adopts the new profile defaults.
  */
 
-const CATALOG_SIZE = 280; // 2026-12-05: + Free Download Manager, Zoho Mail
+const CATALOG_SIZE = 287; // 2026-12-05: + Free Download Manager, Zoho Mail; + UrBackup Client, Veeam Agent, Clonezilla Live; + MakeMKV, DVDStyler, Shutter Encoder, CUETools
 const wiz = (page: Page) => page.getByTestId('wizard');
 const next = (page: Page) => wiz(page).locator('[data-wiz="top-next"]').click();
 const catalog = (page: Page) => wiz(page).getByTestId('app-catalog');

@@ -59,6 +59,7 @@ const BY_CATEGORY: Record<string, Exclude<InstallTier, 'security'>> = {
   usb: 2,
   touch: 2,
   files: 2,
+  backup: 2,
   hardware: 2,
   security: 2,
   development: 3,
@@ -67,6 +68,7 @@ const BY_CATEGORY: Record<string, Exclude<InstallTier, 'security'>> = {
   networking: 3,
   remote: 3,
   video: 4,
+  disc: 4,
   music: 4,
   media: 4,
   creative: 4,
@@ -77,7 +79,7 @@ const BY_CATEGORY: Record<string, Exclude<InstallTier, 'security'>> = {
 /** Heavy or special-purpose by identity, wherever their category put them. */
 // Private Internet Access installs a virtual network adapter that can briefly interrupt the network: it goes
 // with the special-purpose tier, after the other packages' downloads.
-const HEAVY_IDS = new Set(['autodesk-access', 'adobe-creative-cloud', 'acrobat-reader', 'visual-studio-community', 'android-studio', 'docker-desktop', 'pia']);
+const HEAVY_IDS = new Set(['autodesk-access', 'adobe-creative-cloud', 'acrobat-reader', 'visual-studio-community', 'android-studio', 'docker-desktop', 'pia', 'veeam-agent']);
 
 type TierInput = Pick<CatalogEntry, 'id' | 'category' | 'conflictGroup'> & Partial<Pick<CatalogEntry, 'kind' | 'tags' | 'installerDownloadsApp'>>;
 

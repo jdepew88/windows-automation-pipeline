@@ -83,13 +83,17 @@ export interface CustomizationAdapter {
   scope: 'machine' | 'user';
   windows: string;
   method: 'registry';
-  registry: { path: string; name: string; expected: number };
+  /** expected: a DWORD, or a string compared as text (schema 20 folder views). */
+  registry: { path: string; name: string; expected: number | string };
   /** When the value takes effect: it is checked as written, which may precede the effect. */
   effect: 'immediate' | 'signIn' | 'restart';
   reversible: string;
 }
 
 const ADV = 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced';
+const FOLDER_TYPES_USER = 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FolderTypes';
+/** The Downloads folder type: the one Windows groups by date by default. */
+export const DOWNLOADS_FOLDER_TYPE = '{885a186e-a440-4ada-812b-db871b942259}';
 
 export function customizationAdapters(p: Profile): CustomizationAdapter[] {
   const out: CustomizationAdapter[] = [];
@@ -107,6 +111,12 @@ export function customizationAdapters(p: Profile): CustomizationAdapter[] {
     out.push({ id: 'setup.bitLockerWithoutTpm.advancedStartup', label: 'Policy: BitLocker additional authentication at startup configured', scope: 'machine', windows: 'Windows 10/11 Pro, Enterprise, Education', method: 'registry', registry: { path: 'SOFTWARE\\Policies\\Microsoft\\FVE', name: 'UseAdvancedStartup', expected: 1 }, effect: 'immediate', reversible: 'Group Policy: Require additional authentication at startup › Not configured' });
     out.push({ id: 'setup.bitLockerWithoutTpm', label: 'Policy: BitLocker allowed without a compatible TPM (not encrypted by WDB)', scope: 'machine', windows: 'Windows 10/11 Pro, Enterprise, Education', method: 'registry', registry: { path: 'SOFTWARE\\Policies\\Microsoft\\FVE', name: 'EnableBDEWithNoTPM', expected: 1 }, effect: 'immediate', reversible: 'Group Policy: Require additional authentication at startup › Not configured' });
   }
+  // Schema 20: folder views, read back from the deployment user's registry.
+  if (p.explorer.disableAutoGrouping) {
+    out.push({ id: 'explorer.disableAutoGrouping.folderTypes', label: 'Folder view defaults copied for the user (needed for ungrouped views)', scope: 'user', windows: 'Windows 10/11', method: 'registry', registry: { path: `${FOLDER_TYPES_USER}\\${DOWNLOADS_FOLDER_TYPE}`, name: 'CanonicalName', expected: 'Downloads' }, effect: 'immediate', reversible: 'Delete HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FolderTypes (Windows defaults return)' });
+    out.push({ id: 'explorer.disableAutoGrouping', label: 'Downloads not grouped by default (automatic grouping off)', scope: 'user', windows: 'Windows 10/11', method: 'registry', registry: { path: `${FOLDER_TYPES_USER}\\${DOWNLOADS_FOLDER_TYPE}\\TopViews\\{00000000-0000-0000-0000-000000000000}`, name: 'GroupBy', expected: '' }, effect: 'immediate', reversible: 'View › Group by in any folder, or delete the per-user FolderTypes key' });
+  }
+  if (p.explorer.disableFolderTypeDiscovery) out.push({ id: 'explorer.disableFolderTypeDiscovery', label: 'Automatic folder type detection off', scope: 'user', windows: 'Windows 10/11', method: 'registry', registry: { path: 'Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell', name: 'FolderType', expected: 'NotSpecified' }, effect: 'immediate', reversible: 'Delete the FolderType value' });
   if (p.system.disableFastStartup) out.push({ id: 'system.disableFastStartup', label: 'Fast Startup off', scope: 'machine', windows: 'Windows 10/11', method: 'registry', registry: { path: 'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power', name: 'HiberbootEnabled', expected: 0 }, effect: 'restart', reversible: 'Control Panel › Power Options › Choose what the power buttons do' });
   return out;
 }

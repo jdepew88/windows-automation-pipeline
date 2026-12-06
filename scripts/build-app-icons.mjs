@@ -87,6 +87,8 @@ const SIMPLE = {
   filezilla: ['filezilla', 'app'],
   pia: ['privateinternetaccess', 'app'],
   'zoho-mail': ['zoho', 'publisher'],
+  'veeam-agent': ['veeam', 'publisher'],
+  'musicbrainz-picard': ['musicbrainz', 'publisher'],
 };
 
 // Icons from the application's own repository, pinned to a commit.

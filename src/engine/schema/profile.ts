@@ -11,7 +11,7 @@ import { HealthSchema } from './health';
  *
  * Bump {@link SCHEMA_VERSION} and add a migration in `migrations.ts` for any breaking change.
  */
-export const SCHEMA_VERSION = 19;
+export const SCHEMA_VERSION = 20;
 
 export const ScriptTypeSchema = z.enum(['ps1', 'cmd', 'reg', 'vbs']);
 export type ScriptType = z.infer<typeof ScriptTypeSchema>;
@@ -376,6 +376,10 @@ export const ProfileSchema = z
         /** Schema 12: File Explorer Home without recent files / frequent folders. false = Windows default. */
         hideRecentInHome: bool,
         hideFrequentFolders: bool,
+        /** Schema 20: Windows' folder view defaults without automatic grouping (a per-user copy of the folder types, GroupBy cleared). */
+        disableAutoGrouping: bool,
+        /** Schema 20: folders without an explicit template open as General items instead of being retyped by content (AllFolders FolderType = NotSpecified). */
+        disableFolderTypeDiscovery: bool,
       })
       .strict(),
 

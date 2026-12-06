@@ -1,6 +1,6 @@
 {
-  "$comment": "Built-in application profiles, revision 5 (2026-12-05: Everyday / Home selects Free Download Manager; qBittorrent, SABnzbd and Private Internet Access are optional there; revision 4, after deployment 6, when Core Essentials stopped selecting Bitwarden, is frozen in profiles-v4.json; revision 1 is frozen in profiles-v1.json, revision 2, the 2026-11-26 rebuild, in profiles-v2.json and revision 3, 2026-11-30, in profiles-v3.json, for older deployments and saved profiles). Templates only: they reference catalog ids, are validated at load (src/engine/applications/builtin.ts) and are never edited by the UI. Profiles are additive: ticking several combines their 'defaults' (each app installed once); 'optional' apps are shown unticked as recommendations. Competing tools (PDF readers, remote support, antivirus) are never defaults of two profiles that are meant to be combined. Device profiles are activated by the device answers, not by a checkbox.",
-  "profilesVersion": 5,
+  "$comment": "Built-in application profiles, revision 6 (2026-12-05: Everyday / Home also selects FreeFileSync, a guided manual installation; UrBackup Client, Veeam Agent Free and Clonezilla Live are optional there; revision 5, when Everyday / Home started selecting Free Download Manager, is frozen in profiles-v5.json; revision 4, after deployment 6, when Core Essentials stopped selecting Bitwarden, is frozen in profiles-v4.json; revision 1 is frozen in profiles-v1.json, revision 2, the 2026-11-26 rebuild, in profiles-v2.json and revision 3, 2026-11-30, in profiles-v3.json, for older deployments and saved profiles). Templates only: they reference catalog ids, are validated at load (src/engine/applications/builtin.ts) and are never edited by the UI. Profiles are additive: ticking several combines their 'defaults' (each app installed once); 'optional' apps are shown unticked as recommendations. Competing tools (PDF readers, remote support, antivirus) are never defaults of two profiles that are meant to be combined. Device profiles are activated by the device answers, not by a checkbox.",
+  "profilesVersion": 6,
   "universal": ["core"],
   "profiles": [
     {
@@ -17,10 +17,10 @@
       "id": "everyday",
       "name": "Everyday / Home",
       "category": "everyday",
-      "description": "A typical family member or customer: Zoom and Teams for calls, LibreOffice for documents, Everything for finding files, TeraCopy for reliable file copying, HWMonitor for temperatures and fan speeds, Revo Uninstaller for clean removals and Free Download Manager for downloads. Messaging, email, cloud storage, music and a remote-support tool are recommendations, never installed twice or in competing pairs.",
+      "description": "A typical family member or customer: Zoom and Teams for calls, LibreOffice for documents, Everything for finding files, TeraCopy for reliable file copying, HWMonitor for temperatures and fan speeds, Revo Uninstaller for clean removals, Free Download Manager for downloads and FreeFileSync for backups (installed by hand). Messaging, email, cloud storage, music and a remote-support tool are recommendations, never installed twice or in competing pairs.",
       "inherits": [],
-      "defaults": ["zoom", "teams", "libreoffice", "everything", "teracopy", "hwmonitor", "revo-uninstaller", "free-download-manager"],
-      "optional": ["whatsapp", "signal", "thunderbird", "webex", "google-drive", "onedrive", "spotify", "firefox", "edge", "xnview", "quicklook", "powertoys", "calibre", "acrobat-reader", "onlyoffice", "naps2", "pdfsam", "greenshot", "paint-net", "localsend", "malwarebytes", "teamviewer", "rustdesk", "anydesk", "qbittorrent", "sabnzbd", "pia"],
+      "defaults": ["zoom", "teams", "libreoffice", "everything", "teracopy", "hwmonitor", "revo-uninstaller", "free-download-manager", "freefilesync"],
+      "optional": ["whatsapp", "signal", "thunderbird", "webex", "google-drive", "onedrive", "spotify", "firefox", "edge", "xnview", "quicklook", "powertoys", "calibre", "acrobat-reader", "onlyoffice", "naps2", "pdfsam", "greenshot", "paint-net", "localsend", "malwarebytes", "teamviewer", "rustdesk", "anydesk", "qbittorrent", "sabnzbd", "pia", "urbackup-client", "veeam-agent", "clonezilla-live"],
       "activation": "selectable"
     },
     {

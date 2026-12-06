@@ -61,10 +61,10 @@ describe('Phase 4.3 defaults', () => {
     expect(builtinProfiles(1).find((x) => x.id === 'core')!.optional!.map((x) => x.displayName)).toContain('RustDesk');
   });
 
-  it('new deployments use the current profiles (revision 5: Everyday / Home adds Free Download Manager); Quick Deployment offers every type, older deployments only theirs', () => {
+  it('new deployments use the current profiles (revision 6: Everyday / Home adds Free Download Manager, then FreeFileSync); Quick Deployment offers every type, older deployments only theirs', () => {
     const defaults = (id: string) => BUILTIN_PROFILES.find((x) => x.id === id)!.packages.map((x) => x.displayName);
-    expect(ownerDefaults().applications.selection.profileRevision).toBe(5);
-    expect(defaults('everyday')).toEqual(['Zoom Workplace', 'Microsoft Teams', 'LibreOffice', 'Everything', 'TeraCopy', 'HWMonitor', 'Revo Uninstaller', 'Free Download Manager']);
+    expect(ownerDefaults().applications.selection.profileRevision).toBe(6);
+    expect(defaults('everyday')).toEqual(['Zoom Workplace', 'Microsoft Teams', 'LibreOffice', 'Everything', 'TeraCopy', 'HWMonitor', 'Revo Uninstaller', 'Free Download Manager', 'FreeFileSync']);
     expect(defaults('gaming')).toEqual(['Steam', 'Epic Games Launcher', 'Battle.net', 'GOG GALAXY', 'Ubisoft Connect', 'Rockstar Games Launcher', 'Discord']);
     expect(defaults('developer')).toEqual(['Git', 'Visual Studio Code', 'Python 3.14', 'Node.js (LTS)', 'GitHub CLI']);
     // Schema 12: Laptop and Touchscreen are driven by the device questions of step 1, not customer types.

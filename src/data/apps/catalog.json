@@ -1105,38 +1105,6 @@
       }
     },
     {
-      "id": "handbrake",
-      "displayName": "HandBrake",
-      "packageIdentifier": "HandBrake.HandBrake",
-      "source": "winget",
-      "category": "creative",
-      "description": "Video converter.",
-      "website": "https://handbrake.fr/",
-      "architectures": [
-        "x64",
-        "arm64"
-      ],
-      "scope": "machine",
-      "installerType": "nullsoft",
-      "license": "GPL-2.0",
-      "requires": [
-        "winget:microsoft.dotnet.desktopruntime.8"
-      ],
-      "interaction": "silent",
-      "accountSignIn": false,
-      "reboot": "unknown",
-      "notes": "Needs the .NET Desktop Runtime 8, which is added to the plan with it.",
-      "publisher": "The HandBrake Team",
-      "kind": "application",
-      "removal": "normal",
-      "upgrade": "winget",
-      "validation": {
-        "status": "verified",
-        "checkedAt": "2026-11-27",
-        "method": "winget-pkgs a549889c manifests/h/HandBrake/HandBrake/1.11.2 (installer + HandBrake.HandBrake.locale.en-US.yaml): HandBrake 1.11.2, publisher The HandBrake Team; nullsoft; nullsoft installer (WinGet supplies the silent switches); scope machine"
-      }
-    },
-    {
       "id": "spotify",
       "displayName": "Spotify",
       "packageIdentifier": "Spotify.Spotify",
@@ -5235,34 +5203,6 @@
       }
     },
     {
-      "id": "imgburn",
-      "displayName": "ImgBurn",
-      "packageIdentifier": "LIGHTNINGUK.ImgBurn",
-      "source": "winget",
-      "category": "storage",
-      "description": "Burns and creates CD, DVD and Blu-ray images.",
-      "website": "https://www.imgburn.com/index.php?act=download",
-      "architectures": [
-        "x86"
-      ],
-      "scope": "machine",
-      "installerType": "nullsoft",
-      "license": "Freeware",
-      "requires": [],
-      "interaction": "mayPrompt",
-      "accountSignIn": false,
-      "reboot": "unknown",
-      "publisher": "LIGHTNING UK!",
-      "kind": "application",
-      "removal": "normal",
-      "upgrade": "winget",
-      "validation": {
-        "status": "verified",
-        "checkedAt": "2026-11-27",
-        "method": "winget-pkgs a549889c manifests/l/LIGHTNINGUK/ImgBurn/2.5.8.0 (installer + LIGHTNINGUK.ImgBurn.locale.en-US.yaml): ImgBurn 2.5.8.0, publisher LIGHTNING UK!; nullsoft; nullsoft installer (WinGet supplies the silent switches); scope machine"
-      }
-    },
-    {
       "id": "osfmount",
       "displayName": "OSFMount",
       "packageIdentifier": "PassMark.OSFMount",
@@ -6564,34 +6504,6 @@
       }
     },
     {
-      "id": "exact-audio-copy",
-      "displayName": "Exact Audio Copy",
-      "packageIdentifier": "AndreWiethoff.ExactAudioCopy",
-      "source": "winget",
-      "category": "music",
-      "description": "Accurate audio CD ripping with error detection.",
-      "website": "https://www.exactaudiocopy.de/en",
-      "architectures": [
-        "x86"
-      ],
-      "scope": "machine",
-      "installerType": "nullsoft",
-      "license": "Cardware",
-      "requires": [],
-      "interaction": "mayPrompt",
-      "accountSignIn": false,
-      "reboot": "unknown",
-      "publisher": "Andre Wiethoff",
-      "kind": "application",
-      "removal": "normal",
-      "upgrade": "winget",
-      "validation": {
-        "status": "verified",
-        "checkedAt": "2026-11-27",
-        "method": "winget-pkgs a549889c manifests/a/AndreWiethoff/ExactAudioCopy/1.8 (installer + AndreWiethoff.ExactAudioCopy.locale.en-US.yaml): Exact Audio Copy 1.8, publisher Andre Wiethoff; nullsoft; nullsoft installer (WinGet supplies the silent switches); scope machine"
-      }
-    },
-    {
       "id": "voicemeeter",
       "displayName": "Voicemeeter",
       "packageIdentifier": "VB-Audio.Voicemeeter",
@@ -7163,7 +7075,7 @@
       "displayName": "MKVToolNix",
       "packageIdentifier": "MoritzBunkus.MKVToolNix",
       "source": "winget",
-      "category": "video",
+      "category": "disc",
       "description": "Creates, edits and inspects Matroska (MKV) files.",
       "website": "https://mkvtoolnix.download/",
       "architectures": [
@@ -7185,6 +7097,218 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget-pkgs a549889c manifests/m/MoritzBunkus/MKVToolNix/103.0.0 (installer + MoritzBunkus.MKVToolNix.locale.en-US.yaml): MKVToolNix 103.0.0, publisher Moritz Bunkus; nullsoft, portable (zip); nullsoft installer (WinGet supplies the silent switches); scope either"
+      }
+    },
+    {
+      "id": "handbrake",
+      "displayName": "HandBrake",
+      "packageIdentifier": "HandBrake.HandBrake",
+      "source": "winget",
+      "category": "disc",
+      "description": "Video converter.",
+      "website": "https://handbrake.fr/",
+      "architectures": [
+        "x64",
+        "arm64"
+      ],
+      "scope": "machine",
+      "installerType": "nullsoft",
+      "license": "GPL-2.0",
+      "requires": [
+        "winget:microsoft.dotnet.desktopruntime.8"
+      ],
+      "interaction": "silent",
+      "accountSignIn": false,
+      "reboot": "unknown",
+      "notes": "Needs the .NET Desktop Runtime 8, which is added to the plan with it.",
+      "publisher": "The HandBrake Team",
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-11-27",
+        "method": "winget-pkgs a549889c manifests/h/HandBrake/HandBrake/1.11.2 (installer + HandBrake.HandBrake.locale.en-US.yaml): HandBrake 1.11.2, publisher The HandBrake Team; nullsoft; nullsoft installer (WinGet supplies the silent switches); scope machine"
+      }
+    },
+    {
+      "id": "exact-audio-copy",
+      "displayName": "Exact Audio Copy",
+      "packageIdentifier": "AndreWiethoff.ExactAudioCopy",
+      "source": "winget",
+      "category": "disc",
+      "description": "Secure audio CD extraction with AccurateRip verification and lossless FLAC support.",
+      "website": "https://www.exactaudiocopy.de/en",
+      "architectures": [
+        "x86"
+      ],
+      "scope": "machine",
+      "installerType": "nullsoft",
+      "license": "Cardware",
+      "requires": [],
+      "interaction": "mayPrompt",
+      "accountSignIn": false,
+      "reboot": "unknown",
+      "publisher": "Andre Wiethoff",
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-11-27",
+        "method": "winget-pkgs a549889c manifests/a/AndreWiethoff/ExactAudioCopy/1.8 (installer + AndreWiethoff.ExactAudioCopy.locale.en-US.yaml): Exact Audio Copy 1.8, publisher Andre Wiethoff; nullsoft; nullsoft installer (WinGet supplies the silent switches); scope machine"
+      }
+    },
+    {
+      "id": "imgburn",
+      "displayName": "ImgBurn",
+      "packageIdentifier": "LIGHTNINGUK.ImgBurn",
+      "source": "winget",
+      "category": "disc",
+      "description": "Burns and creates CD, DVD and Blu-ray images.",
+      "website": "https://www.imgburn.com/index.php?act=download",
+      "architectures": [
+        "x86"
+      ],
+      "scope": "machine",
+      "installerType": "nullsoft",
+      "license": "Freeware",
+      "requires": [],
+      "interaction": "mayPrompt",
+      "accountSignIn": false,
+      "reboot": "unknown",
+      "publisher": "LIGHTNING UK!",
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-11-27",
+        "method": "winget-pkgs a549889c manifests/l/LIGHTNINGUK/ImgBurn/2.5.8.0 (installer + LIGHTNINGUK.ImgBurn.locale.en-US.yaml): ImgBurn 2.5.8.0, publisher LIGHTNING UK!; nullsoft; nullsoft installer (WinGet supplies the silent switches); scope machine"
+      }
+    },
+    {
+      "id": "makemkv",
+      "displayName": "MakeMKV",
+      "packageIdentifier": "GuinpinSoft.MakeMKV",
+      "source": "winget",
+      "requires": [],
+      "accountSignIn": false,
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "category": "disc",
+      "description": "Converts DVD and Blu-ray discs into MKV files, keeping all tracks and chapters.",
+      "website": "https://www.makemkv.com/",
+      "architectures": [
+        "x86"
+      ],
+      "scope": "machine",
+      "installerType": "nullsoft",
+      "license": "Shareware",
+      "interaction": "silent",
+      "reboot": "unknown",
+      "publisher": "GuinpinSoft",
+      "notes": "Shareware: DVD conversion is free; Blu-ray conversion needs a registration key after the evaluation period.",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-12-05",
+        "method": "winget show --id GuinpinSoft.MakeMKV --exact --source winget: MakeMKV v2.0.0, GuinpinSoft inc, Shareware; winget-pkgs a5acbbcf manifests/g/GuinpinSoft/MakeMKV/v2.0.0: nullsoft /S, x86, Scope machine"
+      }
+    },
+    {
+      "id": "dvdstyler",
+      "displayName": "DVDStyler",
+      "packageIdentifier": "AlexThuering.DVDStyler",
+      "source": "winget",
+      "requires": [],
+      "accountSignIn": false,
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "category": "disc",
+      "description": "Creates video DVDs with menus from your own video files.",
+      "website": "https://www.dvdstyler.org/",
+      "architectures": [
+        "x64",
+        "x86"
+      ],
+      "scope": "machine",
+      "installerType": "inno",
+      "license": "GPL-3.0",
+      "interaction": "silent",
+      "reboot": "unknown",
+      "publisher": "Thüring IT-Consulting",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-12-05",
+        "method": "winget show --id AlexThuering.DVDStyler --exact --source winget: DVDStyler 3.2.1, GPLv3; winget-pkgs a5acbbcf manifests/a/AlexThuering/DVDStyler/3.2.1: inno (silent, silentWithProgress), x64 and x86, Scope machine"
+      }
+    },
+    {
+      "id": "shutter-encoder",
+      "displayName": "Shutter Encoder",
+      "packageIdentifier": "PaulPacifico.ShutterEncoder",
+      "source": "winget",
+      "requires": [],
+      "accountSignIn": false,
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "category": "disc",
+      "description": "Video, audio and image converter built on FFmpeg, with presets for common formats.",
+      "website": "https://www.shutterencoder.com/",
+      "architectures": [
+        "x64"
+      ],
+      "scope": "machine",
+      "installerType": "inno",
+      "license": "GPL-3.0",
+      "interaction": "silent",
+      "reboot": "unknown",
+      "publisher": "Paul Pacifico",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-12-05",
+        "method": "winget show --id PaulPacifico.ShutterEncoder --exact --source winget: Shutter Encoder 20.5, GPL-3.0; winget-pkgs a5acbbcf manifests/p/PaulPacifico/ShutterEncoder/20.5: inno (WinGet supplies the silent switches), x64, Scope machine"
+      }
+    },
+    {
+      "id": "cuetools",
+      "displayName": "CUETools",
+      "packageIdentifier": "gchudov.CUETools",
+      "source": "winget",
+      "requires": [
+        "winget:microsoft.vcredist.2015+.x64"
+      ],
+      "accountSignIn": false,
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "category": "disc",
+      "method": "portable",
+      "description": "Verifies and converts lossless audio CD images and CUE sheets, with AccurateRip and CTDB checks.",
+      "website": "https://github.com/gchudov/cuetools.net",
+      "architectures": [
+        "x64",
+        "x86",
+        "arm64"
+      ],
+      "scope": "machine",
+      "installerType": "portable (zip)",
+      "license": "Freeware",
+      "interaction": "silent",
+      "reboot": "unknown",
+      "publisher": "gchudov",
+      "portable": {
+        "executable": "CUETools.exe",
+        "shortcut": "CUETools"
+      },
+      "notes": "Portable application: WinGet places it in its machine package folder and WDB adds a Start menu shortcut. Needs the Visual C++ 2015+ runtime, installed with it.",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-12-05",
+        "method": "winget show --id gchudov.CUETools --exact --source winget: CUETools 2.2.6, Freeware; winget-pkgs a5acbbcf manifests/g/gchudov/CUETools/2.2.6: zip with portable CUETools_2.2.6/CUETools.exe, x64/x86/arm64, depends on Microsoft.VCRedist.2015+"
       }
     },
     {
@@ -7531,7 +7655,7 @@
       "displayName": "Duplicati",
       "packageIdentifier": "Duplicati.Duplicati",
       "source": "winget",
-      "category": "files",
+      "category": "backup",
       "description": "Encrypted, scheduled backups to external drives or cloud storage. No backup job is created.",
       "website": "https://www.duplicati.com/",
       "architectures": [
@@ -7561,7 +7685,7 @@
       "displayName": "KopiaUI",
       "packageIdentifier": "Kopia.KopiaUI",
       "source": "winget",
-      "category": "files",
+      "category": "backup",
       "description": "Fast, encrypted snapshot backups (Kopia with its desktop interface). No repository is created.",
       "website": "https://github.com/kopia/kopia",
       "architectures": [
@@ -7590,6 +7714,135 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget-pkgs a549889c manifests/k/Kopia/KopiaUI/0.23.1 (installer + Kopia.KopiaUI.locale.en-US.yaml): KopiaUI 0.23.1, publisher Kopia Authors; nullsoft; InstallModes lists silent; scope either"
+      }
+    },
+    {
+      "id": "freefilesync",
+      "displayName": "FreeFileSync",
+      "packageIdentifier": null,
+      "source": "none",
+      "method": "manual",
+      "category": "backup",
+      "description": "Folder comparison and synchronization, for example backups to an external drive. RealTimeSync, its automatic sync tool, is part of the same installer.",
+      "architectures": [
+        "x64"
+      ],
+      "scope": "unknown",
+      "installerType": "manual",
+      "license": "Standard Edition: free for private use; commercial use needs the Business Edition",
+      "requires": [],
+      "interaction": "required",
+      "accountSignIn": false,
+      "reboot": "unknown",
+      "manual": {
+        "reason": "Installed by the technician: not in WinGet or the Microsoft Store (rechecked 2026-12-05, winget-pkgs e2659d24), and freefilesync.org offers silent installation only in the paid Business Edition. The Standard Edition installer is never run unattended.",
+        "instructions": "Download the Standard Edition installer from the official FreeFileSync website and run it (it installs FreeFileSync and RealTimeSync). Configure sync jobs with the user.",
+        "url": "https://freefilesync.org/download.php"
+      },
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "manual",
+      "validation": {
+        "status": "manual",
+        "checkedAt": "2026-12-05",
+        "method": "winget search FreeFileSync (name and tag): no package (winget-pkgs e2659d24); freefilesync.org/faq.php: \"Silent installation is only available in the FreeFileSync Business Edition\"; RealTimeSync documented in the FreeFileSync manual"
+      },
+      "website": "https://freefilesync.org/",
+      "publisher": "FreeFileSync",
+      "notes": "Standard Edition for private use. Businesses, organizations and commercial use need the paid Business Edition (freefilesync.org FAQ). No sync jobs, folders or schedules are configured."
+    },
+    {
+      "id": "urbackup-client",
+      "displayName": "UrBackup Client",
+      "packageIdentifier": "UrBackup.UrBackup.Client",
+      "source": "winget",
+      "category": "backup",
+      "description": "Client for an UrBackup backup server on the network (file and image backups). Client only: no server is installed and nothing is configured.",
+      "website": "https://www.urbackup.org/",
+      "architectures": [
+        "x64",
+        "x86"
+      ],
+      "scope": "machine",
+      "installerType": "nullsoft / wix",
+      "license": "AGPL-3.0-or-later",
+      "requires": [],
+      "interaction": "silent",
+      "accountSignIn": false,
+      "reboot": "unknown",
+      "notes": "Installs the client and its background service only. It needs an UrBackup server, which WDB never installs; no server address, backup paths or schedules are set.",
+      "publisher": "UrBackup",
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-12-05",
+        "method": "winget show --id UrBackup.UrBackup.Client --exact --source winget: UrBackup Client 2.5.32, AGPL-3.0-or-later; winget-pkgs e2659d24 manifests/u/UrBackup/UrBackup/Client/2.5.32: nullsoft and wix (x64), Scope machine"
+      }
+    },
+    {
+      "id": "veeam-agent",
+      "displayName": "Veeam Agent for Microsoft Windows Free",
+      "packageIdentifier": "Veeam.VeeamAgent",
+      "source": "winget",
+      "category": "backup",
+      "description": "Image and file backup to an external drive or network share (Free edition, no license key). No backup job is created.",
+      "website": "https://www.veeam.com/products/free/microsoft-windows.html",
+      "architectures": [
+        "x64"
+      ],
+      "scope": "machine",
+      "installerType": "exe",
+      "license": "Freeware (Veeam EULA and licensing policy)",
+      "requires": [],
+      "interaction": "silent",
+      "accountSignIn": false,
+      "reboot": "mayRequire",
+      "notes": "Installed with the publisher's documented unattended switches from the WinGet manifest, which accept Veeam's EULA, licensing policy and required third-party software. Adds a backup service and driver; a restart may be needed.",
+      "publisher": "Veeam",
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-12-05",
+        "method": "winget show --id Veeam.VeeamAgent --exact --source winget: 13.2.0.151, Freeware; winget-pkgs e2659d24 manifests/v/Veeam/VeeamAgent/13.2.0.151: exe, x64, Scope machine, silent /silent /accepteula /acceptthirdpartylicenses /acceptlicensingpolicy /acceptrequiredsoftware"
+      }
+    },
+    {
+      "id": "clonezilla-live",
+      "displayName": "Clonezilla Live",
+      "packageIdentifier": null,
+      "source": "none",
+      "method": "manual",
+      "category": "backup",
+      "description": "Bootable disk imaging and cloning environment. A recovery-media download (ISO) for a USB drive, not a Windows application.",
+      "website": "https://clonezilla.org/",
+      "architectures": [
+        "x64"
+      ],
+      "scope": "unknown",
+      "installerType": "manual",
+      "license": "GPL-2.0",
+      "requires": [],
+      "interaction": "required",
+      "accountSignIn": false,
+      "reboot": "unknown",
+      "notes": "Nothing is installed in Windows. Writing the image to a USB drive erases that drive; use a spare one.",
+      "manual": {
+        "reason": "Not a Windows application: Clonezilla Live is a bootable system distributed as an ISO or zip image from clonezilla.org (no WinGet or Store package).",
+        "instructions": "Download the stable AMD64 ISO from clonezilla.org, check it against the GPG-signed checksums, then write it to a spare USB drive (for example with Rufus) and boot from it to image or restore a disk.",
+        "url": "https://clonezilla.org/downloads.php"
+      },
+      "publisher": "DRBL / Clonezilla project",
+      "kind": "system",
+      "removal": "normal",
+      "upgrade": "manual",
+      "validation": {
+        "status": "manual",
+        "checkedAt": "2026-12-05",
+        "method": "winget search Clonezilla: no package (winget-pkgs e2659d24); clonezilla.org/downloads.php: stable AMD64 ISO or zip, checksums GPG-signed by the DRBL project"
       }
     },
     {
@@ -8624,36 +8877,6 @@
         "status": "manual",
         "checkedAt": "2026-11-27",
         "method": "FileZilla is not in the WinGet community repository (no manifests/t/TimKosse folder, rechecked 2026-11-27 at winget-pkgs a549889c) or the Microsoft Store."
-      }
-    },
-    {
-      "id": "freefilesync",
-      "displayName": "FreeFileSync",
-      "packageIdentifier": null,
-      "source": "none",
-      "method": "manual",
-      "category": "files",
-      "description": "Folder comparison and mirroring, for example backups to an external drive.",
-      "architectures": [],
-      "scope": "unknown",
-      "installerType": "manual",
-      "license": "See publisher",
-      "requires": [],
-      "interaction": "required",
-      "accountSignIn": false,
-      "reboot": "unknown",
-      "manual": {
-        "reason": "FreeFileSync is not in the WinGet community repository (no manifests/f/FreeFileSync folder, rechecked 2026-11-27 at winget-pkgs a549889c) or the Microsoft Store.",
-        "instructions": "Download the installer from the official website and install it.",
-        "url": "https://freefilesync.org/download.php"
-      },
-      "kind": "application",
-      "removal": "normal",
-      "upgrade": "manual",
-      "validation": {
-        "status": "manual",
-        "checkedAt": "2026-11-27",
-        "method": "FreeFileSync is not in the WinGet community repository (no manifests/f/FreeFileSync folder, rechecked 2026-11-27 at winget-pkgs a549889c) or the Microsoft Store."
       }
     },
     {

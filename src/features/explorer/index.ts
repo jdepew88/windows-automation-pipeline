@@ -5,6 +5,50 @@ import { HKU_DEFAULT, regAdd } from '../shared';
 const ADVANCED = `${HKU_DEFAULT}\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced`;
 const EXPLORER = `${HKU_DEFAULT}\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer`;
 
+/** Per-user folder type defaults: Explorer uses this copy instead of HKLM's (the mechanism WinSetView uses). */
+export const FOLDER_TYPES_LM = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FolderTypes';
+export const FOLDER_TYPES_CU = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FolderTypes';
+/** The per-user default for every folder without a saved view or explicit template. */
+export const ALL_FOLDERS_SHELL = 'HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell';
+/** Folder types whose grouping is structure, not automatic file grouping: Home (pinned / recent), Start menu, Gallery, libraries (by location). */
+export const GROUPING_KEPT = ['HomeFolder', 'StartMenu', 'Gallery', '*.Library'];
+
+/**
+ * UserOnce (the deployment user, at first sign-in): copies Windows' folder type defaults into the user's
+ * own key once (an existing copy is kept), then clears GroupBy wherever it is set, except the folder
+ * types in GROUPING_KEPT. Sorting, view modes, columns and thumbnails are untouched; Group by stays
+ * available in every folder. Open and Save dialogs read the same defaults. Idempotent.
+ */
+export function noGroupingScript(): string {
+  const kept = GROUPING_KEPT.map((k) => `'${k}'`).join(', ');
+  return [
+    '# File Explorer: folder views without automatic grouping (WDB schema 20).',
+    `$lm = '${FOLDER_TYPES_LM}';`,
+    `$cu = '${FOLDER_TYPES_CU}';`,
+    "if (-not (Test-Path -LiteralPath \"Registry::$cu\")) { reg.exe copy $lm $cu /s /f | Out-Null; };",
+    `$kept = @(${kept});`,
+    '$cleared = 0;',
+    'foreach ($ft in @(Get-ChildItem -LiteralPath "Registry::$cu" -ErrorAction SilentlyContinue)) {',
+    "  $name = [string] $ft.GetValue('CanonicalName');",
+    '  if (@($kept | Where-Object { $name -like $_ }).Count) { continue; };',
+    "  $tv = $ft.OpenSubKey('TopViews');",
+    '  if ($null -eq $tv) { continue; };',
+    '  foreach ($id in $tv.GetSubKeyNames()) {',
+    '    $v = $tv.OpenSubKey($id, $true);',
+    "    if ($null -ne $v -and [string] $v.GetValue('GroupBy') -ne '') { $v.SetValue('GroupBy', '', [Microsoft.Win32.RegistryValueKind]::String); $cleared++; };",
+    '    if ($null -ne $v) { $v.Close(); };',
+    '  };',
+    '  $tv.Close();',
+    '};',
+    "'Folder views: automatic grouping cleared in {0} default view(s).' -f $cleared;",
+  ].join('\n');
+}
+
+/** UserOnce: folders without an explicit template are no longer retyped by their content. Idempotent. */
+export function noFolderTypeDiscoveryScript(): string {
+  return `# File Explorer: no automatic folder type detection (WDB schema 20).\nreg.exe add "${ALL_FOLDERS_SHELL}" /v FolderType /t REG_SZ /d NotSpecified /f;`;
+}
+
 export const settings: SettingDef[] = [
   {
     path: 'explorer.showFileExtensions',
@@ -57,6 +101,32 @@ export const settings: SettingDef[] = [
     stages: ['userOnce'],
     mapping: 'UserOnce.ps1: HKCU\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32 (empty default); restart Explorer',
     advanced: true,
+    verification: 'upstream-tested',
+  },
+  {
+    path: 'explorer.disableAutoGrouping',
+    section: 'explorer',
+    label: 'Turn off automatic file grouping',
+    control: 'checkbox',
+    description:
+      'Files appear in one continuous list instead of groups such as "Earlier this week" (Downloads, search results and other folder types that group by date, type, size or name), including in Open and Save dialogs. Sorting, views and thumbnails are unchanged, and Group by stays available in every folder. Home, libraries and the Start menu keep their own layout.',
+    applicability: 'Windows 10/11',
+    stages: ['userOnce'],
+    mapping: 'UserOnce.ps1: copy of HKLM\\…\\Explorer\\FolderTypes to HKCU (once), TopViews GroupBy = "" (as WinSetView does)',
+    advanced: false,
+    verification: 'upstream-tested',
+  },
+  {
+    path: 'explorer.disableFolderTypeDiscovery',
+    section: 'explorer',
+    label: 'Turn off automatic folder type detection',
+    control: 'checkbox',
+    description:
+      'Windows stops switching a folder to the Pictures, Music or Videos layout because of the files in it. Folders without a template of their own, including Documents, Pictures, Music and Videos, open as General items; Downloads keeps its own layout. A template chosen with "Customize this folder" is kept.',
+    applicability: 'Windows 10/11',
+    stages: ['userOnce'],
+    mapping: 'UserOnce.ps1: HKCU\\Software\\Classes\\Local Settings\\…\\Shell\\Bags\\AllFolders\\Shell\\FolderType = NotSpecified',
+    advanced: false,
     verification: 'upstream-tested',
   },
   {
@@ -140,6 +210,11 @@ export function modify(ctx: GenContext): void {
   if (e.hideInfoTip) du.append(regAdd(ADVANCED, 'ShowInfoTip', 0));
   if (e.hideRecentInHome) du.append(regAdd(EXPLORER, 'ShowRecent', 0));
   if (e.hideFrequentFolders) du.append(regAdd(EXPLORER, 'ShowFrequent', 0));
+  // Schema 20: written as the deployment user (UserOnce), never to SYSTEM or the Default User hive:
+  // the class settings live in the user's UsrClass.dat, which exists only after the first sign-in.
+  if (e.disableAutoGrouping) ctx.seq.userOnce.append(noGroupingScript());
+  if (e.disableFolderTypeDiscovery) ctx.seq.userOnce.append(noFolderTypeDiscoveryScript());
+  if (e.disableAutoGrouping || e.disableFolderTypeDiscovery) ctx.seq.userOnce.requestExplorerRestart();
   if (e.removeShortcutArrows) {
     ctx.seq.specialize.append(regAdd('HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Icons', '29', '%SystemRoot%\\System32\\imageres.dll,-17', 'REG_EXPAND_SZ'));
   }

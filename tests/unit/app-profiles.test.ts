@@ -72,11 +72,11 @@ describe('catalog (Phase 4.2)', () => {
     }
   });
 
-  it('counts: 280 entries (256 WinGet, 12 Store, 4 portable, 8 manual): the 287 of the 2026-11-27 audit plus Intel XTU (schema 14), minus the 11 removals of 2026-12-03, plus the manual Bitdefender Antivirus Free, plus Free Download Manager and Zoho Mail (2026-12-05), every automated entry checked', () => {
+  it('counts: 287 entries (261 WinGet, 12 Store, 5 portable, 9 manual): the 287 of the 2026-11-27 audit plus Intel XTU (schema 14), minus the 11 removals of 2026-12-03, plus the manual Bitdefender Antivirus Free, plus Free Download Manager and Zoho Mail, then UrBackup Client, Veeam Agent Free and the manual Clonezilla Live, then MakeMKV, DVDStyler, Shutter Encoder and the portable CUETools (2026-12-05), every automated entry checked', () => {
     const by = (m: string) => CATALOG.filter((e) => methodOf(e) === m).length;
-    expect([CATALOG.length, by('winget'), by('msstore'), by('portable'), by('manual'), by('vendor')]).toEqual([280, 256, 12, 4, 8, 0]);
-    expect(CATALOG.filter((e) => methodOf(e) === 'manual').map((e) => e.id).sort()).toEqual(['battlenet', 'bitdefender-free', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
-    expect(CATALOG.filter((e) => methodOf(e) !== 'manual' && e.validation.checkedAt !== '2026-11-27').map((e) => e.id).sort()).toEqual(['free-download-manager', 'intel-xtu', 'zoho-mail']);
+    expect([CATALOG.length, by('winget'), by('msstore'), by('portable'), by('manual'), by('vendor')]).toEqual([287, 261, 12, 5, 9, 0]);
+    expect(CATALOG.filter((e) => methodOf(e) === 'manual').map((e) => e.id).sort()).toEqual(['battlenet', 'bitdefender-free', 'clonezilla-live', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
+    expect(CATALOG.filter((e) => methodOf(e) !== 'manual' && e.validation.checkedAt !== '2026-11-27').map((e) => e.id).sort()).toEqual(['cuetools', 'dvdstyler', 'free-download-manager', 'intel-xtu', 'makemkv', 'shutter-encoder', 'urbackup-client', 'veeam-agent', 'zoho-mail']);
   });
 
   it('every WinGet and Store identifier is one that a recorded verification found (never invented)', () => {
@@ -124,7 +124,7 @@ describe('catalog (Phase 4.2)', () => {
     const manual = CATALOG.filter((e) => methodOf(e) === 'manual');
     // Battle.net became manual in the 2026-11-27 audit (its setup has no silent mode); .NET Framework 3.5
     // left the catalog on 2026-12-03 (it is the Windows feature NetFx3, under Windows optional features).
-    expect(manual.map((e) => e.id).sort()).toEqual(['battlenet', 'bitdefender-free', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
+    expect(manual.map((e) => e.id).sort()).toEqual(['battlenet', 'bitdefender-free', 'clonezilla-live', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
     for (const e of manual) {
       expect(e).toMatchObject({ packageIdentifier: null, source: 'none', interaction: 'required', validation: { status: 'manual' } });
       expect(e.manual!.url, e.id).toMatch(/^https:\/\//);
@@ -134,7 +134,7 @@ describe('catalog (Phase 4.2)', () => {
 
   it('portable entries are WinGet portable packages with safe shortcut patterns, machine-wide', () => {
     const portable = CATALOG.filter((e) => methodOf(e) === 'portable');
-    expect(portable.map((e) => e.id).sort()).toEqual(['batteryinfoview', 'rufus', 'syncthing', 'ventoy']);
+    expect(portable.map((e) => e.id).sort()).toEqual(['batteryinfoview', 'cuetools', 'rufus', 'syncthing', 'ventoy']);
     for (const e of portable) {
       expect(e.source).toBe('winget');
       expect(PORTABLE_EXE.test(e.portable!.executable)).toBe(true);
