@@ -508,6 +508,31 @@ $scripts = @(
 		Set-ItemProperty -LiteralPath 'Registry::HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'LaunchTo' -Type 'DWord' -Value 1;
 	};
 	{
+		# File Explorer: folder views without automatic grouping (WDB schema 20).
+		$lm = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FolderTypes';
+		$cu = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FolderTypes';
+		if (-not (Test-Path -LiteralPath "Registry::$cu")) { reg.exe copy $lm $cu /s /f | Out-Null; };
+		$kept = @('HomeFolder', 'StartMenu', 'Gallery', '*.Library');
+		$cleared = 0;
+		foreach ($ft in @(Get-ChildItem -LiteralPath "Registry::$cu" -ErrorAction SilentlyContinue)) {
+		  $name = [string] $ft.GetValue('CanonicalName');
+		  if (@($kept | Where-Object { $name -like $_ }).Count) { continue; };
+		  $tv = $ft.OpenSubKey('TopViews');
+		  if ($null -eq $tv) { continue; };
+		  foreach ($id in $tv.GetSubKeyNames()) {
+		    $v = $tv.OpenSubKey($id, $true);
+		    if ($null -ne $v -and [string] $v.GetValue('GroupBy') -ne '') { $v.SetValue('GroupBy', '', [Microsoft.Win32.RegistryValueKind]::String); $cleared++; };
+		    if ($null -ne $v) { $v.Close(); };
+		  };
+		  $tv.Close();
+		};
+		'Folder views: automatic grouping cleared in {0} default view(s).' -f $cleared;
+	};
+	{
+		# File Explorer: no automatic folder type detection (WDB schema 20).
+		reg.exe add "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell" /v FolderType /t REG_SZ /d NotSpecified /f;
+	};
+	{
 		Remove-Item -LiteralPath "\${env:USERPROFILE}\\Desktop\\Microsoft Edge.lnk" -ErrorAction 'SilentlyContinue' -Verbose;
 	};
 	{
@@ -32930,6 +32955,48 @@ if ($script:WdhMain) {
       "reversible": "Delete the Start_NotifyNewApps value"
     },
     {
+      "id": "explorer.disableAutoGrouping.folderTypes",
+      "label": "Folder view defaults copied for the user (needed for ungrouped views)",
+      "scope": "user",
+      "windows": "Windows 10/11",
+      "method": "registry",
+      "registry": {
+        "path": "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\FolderTypes\\\\{885a186e-a440-4ada-812b-db871b942259}",
+        "name": "CanonicalName",
+        "expected": "Downloads"
+      },
+      "effect": "immediate",
+      "reversible": "Delete HKCU\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\FolderTypes (Windows defaults return)"
+    },
+    {
+      "id": "explorer.disableAutoGrouping",
+      "label": "Downloads not grouped by default (automatic grouping off)",
+      "scope": "user",
+      "windows": "Windows 10/11",
+      "method": "registry",
+      "registry": {
+        "path": "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\FolderTypes\\\\{885a186e-a440-4ada-812b-db871b942259}\\\\TopViews\\\\{00000000-0000-0000-0000-000000000000}",
+        "name": "GroupBy",
+        "expected": ""
+      },
+      "effect": "immediate",
+      "reversible": "View \\u203a Group by in any folder, or delete the per-user FolderTypes key"
+    },
+    {
+      "id": "explorer.disableFolderTypeDiscovery",
+      "label": "Automatic folder type detection off",
+      "scope": "user",
+      "windows": "Windows 10/11",
+      "method": "registry",
+      "registry": {
+        "path": "Software\\\\Classes\\\\Local Settings\\\\Software\\\\Microsoft\\\\Windows\\\\Shell\\\\Bags\\\\AllFolders\\\\Shell",
+        "name": "FolderType",
+        "expected": "NotSpecified"
+      },
+      "effect": "immediate",
+      "reversible": "Delete the FolderType value"
+    },
+    {
       "id": "system.disableFastStartup",
       "label": "Fast Startup off",
       "scope": "machine",
@@ -33449,7 +33516,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "327ED2ADFE631868",
+  "packageId": "CFA07AF01D7E96DE",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -34296,9 +34363,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/health/health-config.json",
       "role": "configuration",
-      "size": 14496,
-      "sha256": "D001ED7FA5B9CC75BB57C5DA5D3AC83D797E2E4603EB4AB8D7903782709DD70C",
-      "textSha256": "F8A587EC14911454420BAB704F1F88A8F2B9384E35782E96FCDA2A5F86B9B415",
+      "size": 16250,
+      "sha256": "BA884ACB222A45C7212E9AF2982E67DBD324479DCB87813E3BB369A42F02853F",
+      "textSha256": "17B3BA363B3F06A0EF926B51A11D7A95450F361CD57C7D6722F6F43C824964D5",
       "embedded": "Deployment\\\\scripts\\\\health\\\\health-config.json"
     },
     {
@@ -35026,6 +35093,31 @@ $scripts = @(
 		Set-ItemProperty -LiteralPath 'Registry::HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'LaunchTo' -Type 'DWord' -Value 1;
 	};
 	{
+		# File Explorer: folder views without automatic grouping (WDB schema 20).
+		$lm = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FolderTypes';
+		$cu = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FolderTypes';
+		if (-not (Test-Path -LiteralPath "Registry::$cu")) { reg.exe copy $lm $cu /s /f | Out-Null; };
+		$kept = @('HomeFolder', 'StartMenu', 'Gallery', '*.Library');
+		$cleared = 0;
+		foreach ($ft in @(Get-ChildItem -LiteralPath "Registry::$cu" -ErrorAction SilentlyContinue)) {
+		  $name = [string] $ft.GetValue('CanonicalName');
+		  if (@($kept | Where-Object { $name -like $_ }).Count) { continue; };
+		  $tv = $ft.OpenSubKey('TopViews');
+		  if ($null -eq $tv) { continue; };
+		  foreach ($id in $tv.GetSubKeyNames()) {
+		    $v = $tv.OpenSubKey($id, $true);
+		    if ($null -ne $v -and [string] $v.GetValue('GroupBy') -ne '') { $v.SetValue('GroupBy', '', [Microsoft.Win32.RegistryValueKind]::String); $cleared++; };
+		    if ($null -ne $v) { $v.Close(); };
+		  };
+		  $tv.Close();
+		};
+		'Folder views: automatic grouping cleared in {0} default view(s).' -f $cleared;
+	};
+	{
+		# File Explorer: no automatic folder type detection (WDB schema 20).
+		reg.exe add "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell" /v FolderType /t REG_SZ /d NotSpecified /f;
+	};
+	{
 		Remove-Item -LiteralPath "\${env:USERPROFILE}\\Desktop\\Microsoft Edge.lnk" -ErrorAction 'SilentlyContinue' -Verbose;
 	};
 	{
@@ -67449,6 +67541,48 @@ if ($script:WdhMain) {
       "reversible": "Delete the Start_NotifyNewApps value"
     },
     {
+      "id": "explorer.disableAutoGrouping.folderTypes",
+      "label": "Folder view defaults copied for the user (needed for ungrouped views)",
+      "scope": "user",
+      "windows": "Windows 10/11",
+      "method": "registry",
+      "registry": {
+        "path": "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\FolderTypes\\\\{885a186e-a440-4ada-812b-db871b942259}",
+        "name": "CanonicalName",
+        "expected": "Downloads"
+      },
+      "effect": "immediate",
+      "reversible": "Delete HKCU\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\FolderTypes (Windows defaults return)"
+    },
+    {
+      "id": "explorer.disableAutoGrouping",
+      "label": "Downloads not grouped by default (automatic grouping off)",
+      "scope": "user",
+      "windows": "Windows 10/11",
+      "method": "registry",
+      "registry": {
+        "path": "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\FolderTypes\\\\{885a186e-a440-4ada-812b-db871b942259}\\\\TopViews\\\\{00000000-0000-0000-0000-000000000000}",
+        "name": "GroupBy",
+        "expected": ""
+      },
+      "effect": "immediate",
+      "reversible": "View \\u203a Group by in any folder, or delete the per-user FolderTypes key"
+    },
+    {
+      "id": "explorer.disableFolderTypeDiscovery",
+      "label": "Automatic folder type detection off",
+      "scope": "user",
+      "windows": "Windows 10/11",
+      "method": "registry",
+      "registry": {
+        "path": "Software\\\\Classes\\\\Local Settings\\\\Software\\\\Microsoft\\\\Windows\\\\Shell\\\\Bags\\\\AllFolders\\\\Shell",
+        "name": "FolderType",
+        "expected": "NotSpecified"
+      },
+      "effect": "immediate",
+      "reversible": "Delete the FolderType value"
+    },
+    {
       "id": "system.disableFastStartup",
       "label": "Fast Startup off",
       "scope": "machine",
@@ -67968,7 +68102,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "EE15C1157E86DE0C",
+  "packageId": "903F16DEABE6C05F",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -68816,9 +68950,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/health/health-config.json",
       "role": "configuration",
-      "size": 14512,
-      "sha256": "AD70E52E0B198C7E5F1FA28F3C3C33AD2392A2108BCF1498AAAF173C563BFA5C",
-      "textSha256": "C333452C736CEF5A155F41B22FBD01427219418AFF863A77B3FD992FE638CE1A",
+      "size": 16266,
+      "sha256": "9CA7A3D7D02C31B71C9D1471B9C549DDFAD6E2FD64E9BB78E59B23FE1596520E",
+      "textSha256": "1AE5A3F23C92CF4DAE9C4BB19E4515D33F781B0899DE66E5AFEEA934DC6C2431",
       "embedded": "Deployment\\\\scripts\\\\health\\\\health-config.json"
     },
     {

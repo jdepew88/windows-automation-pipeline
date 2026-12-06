@@ -1175,6 +1175,7 @@ export function renderWizard(ctx: WizardContext): WizardHandle {
             ['Start Menu Organizer', h('span', { 'data-testid': 'review-start-menu' }, s.personalization.startMenuOrganizer)],
             ['Startup applications', h('span', { 'data-testid': 'review-startup' }, s.personalization.startupCleanup)],
             ['"New" labels in Start', h('span', { 'data-testid': 'review-new-labels' }, s.personalization.newAppLabels)],
+            ['Folder views', h('span', { 'data-testid': 'review-folder-views' }, s.personalization.folderViews)],
           ], [], 'review-personalization'),
           section('Deployment operations', 'sliders', { label: 'Edit in Advanced', run: () => ctx.openAdvanced('section-system') }, [
             ['Prevent sleep', s.operations.preventSleep],

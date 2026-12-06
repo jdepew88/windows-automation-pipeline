@@ -44,3 +44,11 @@ installation has run this build.
 
 Details: [windows-update-findings.md](../deployment-6/windows-update-findings.md),
 [apps-security-findings.md](../deployment-6/apps-security-findings.md).
+
+## Also new before deployment 7 (profile schema 20)
+
+- **Consistent File Explorer folder views:** "Turn off automatic file grouping" and "Turn off automatic folder
+  type detection", both on by default (File Explorer > Folder views), written as the deployment user at first
+  sign-in. See [../explorer-folder-views.md](../explorer-folder-views.md). To check on deployment 7: Downloads
+  and an Open dialog on Downloads show one ungrouped list; a new folder of photos stays General items; Group by
+  still works; the Health Report shows the three folder view checks as passed.

@@ -526,6 +526,7 @@ export function reviewSummary(p: Profile, sel: SelectionResult = resolveSelectio
       recentActivity: recentActivityText(p),
       startMenuOrganizer: organizerSummary(p),
       startupCleanup: startupSummary(p),
+      folderViews: [p.explorer.disableAutoGrouping ? 'No automatic file grouping' : '', p.explorer.disableFolderTypeDiscovery ? 'no automatic folder type detection' : ''].filter(Boolean).join('; ').replace(/^n/, 'N') || 'Windows default',
       newAppLabels: p.start.suppressNewAppLabels ? 'Best effort: the "highlight new apps" preference is off (Windows 11 may still show "New" until each app is opened)' : 'Windows default',
       displayScaling: !p.display.optimizeScaling
         ? 'Off: Windows chooses the scaling'

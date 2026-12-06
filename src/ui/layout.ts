@@ -298,6 +298,7 @@ export const FIELD_GROUPS: Partial<Record<SectionId, FieldGroup[]>> = {
     { title: 'Files & folders', paths: ['explorer.showFileExtensions', 'explorer.hiddenFiles', 'explorer.launchToThisPC'] },
     { title: 'Menus & overlays', paths: ['explorer.classicContextMenu', 'explorer.hideInfoTip', 'explorer.removeShortcutArrows', 'explorer.showEndTask'] },
     { title: 'Recent items', paths: ['explorer.hideRecentInHome', 'explorer.hideFrequentFolders'] },
+    { title: 'Folder views', paths: ['explorer.disableAutoGrouping', 'explorer.disableFolderTypeDiscovery'] },
   ],
   taskbar: [
     { title: 'Layout', paths: ['taskbar.leftAlign', 'taskbar.search', 'taskbar.hideTaskView', 'taskbar.disableWidgets'] },

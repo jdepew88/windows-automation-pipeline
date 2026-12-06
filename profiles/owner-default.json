@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 19,
+  "schemaVersion": 20,
   "profileName": "Owner default",
   "setup": {
     "languageMode": "unattended",
@@ -246,7 +246,9 @@
     "removeShortcutArrows": true,
     "showEndTask": true,
     "hideRecentInHome": true,
-    "hideFrequentFolders": true
+    "hideFrequentFolders": true,
+    "disableAutoGrouping": true,
+    "disableFolderTypeDiscovery": true
   },
   "taskbar": {
     "leftAlign": true,

@@ -98,6 +98,9 @@ describe('verification plan (health-config.json)', () => {
       'privacy.disableActivityHistory:PublishUserActivities=0:machine',
       // Schema 19: best effort, checked as written.
       'start.suppressNewAppLabels:Start_NotifyNewApps=0:user',
+      'explorer.disableAutoGrouping.folderTypes:CanonicalName=Downloads:user',
+      'explorer.disableAutoGrouping:GroupBy=:user',
+      'explorer.disableFolderTypeDiscovery:FolderType=NotSpecified:user',
       'system.disableFastStartup:HiberbootEnabled=0:machine',
     ]);
     const xml = generateOk(ownerDefaults());

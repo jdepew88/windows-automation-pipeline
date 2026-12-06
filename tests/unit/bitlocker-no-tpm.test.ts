@@ -31,7 +31,7 @@ const xmlOf = (p: Profile) => {
 describe('schema 19 profile', () => {
   it('owner default: BitLocker policy off (an explicit choice), "New" label preference on', () => {
     const p = ownerDefaults();
-    expect(SCHEMA_VERSION).toBe(19);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(19);
     expect(p.setup.bitLockerWithoutTpm).toBe(false);
     expect(p.start.suppressNewAppLabels).toBe(true);
   });

@@ -357,6 +357,18 @@ export const MIGRATIONS: Record<number, Migration> = {
       note: 'New in this version and left off for this profile, so it generates what it did before: allowing BitLocker without a compatible TPM (a policy only; nothing is encrypted) under Setup › Drive encryption, and the best-effort "New" label suppression in Start.',
     };
   },
+  // v20 (consistent folder views): new. An older profile generates what it did before: both off.
+  19: (input) => {
+    const value: Record<string, unknown> = { ...input };
+    if (isObj(value.explorer)) {
+      const e = value.explorer;
+      value.explorer = { ...e, disableAutoGrouping: typeof e.disableAutoGrouping === 'boolean' ? e.disableAutoGrouping : false, disableFolderTypeDiscovery: typeof e.disableFolderTypeDiscovery === 'boolean' ? e.disableFolderTypeDiscovery : false };
+    }
+    return {
+      value,
+      note: 'New in this version and left off for this profile, so it generates what it did before: File Explorer folder views without automatic grouping, and without automatic folder type detection. Turn them on under File Explorer › Folder views.',
+    };
+  },
 };
 
 /** Owner defaults before schema 12 for the values schema 12 changed (Owner-default (3)). */

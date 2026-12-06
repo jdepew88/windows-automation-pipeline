@@ -24,7 +24,8 @@ function Reset-HealthSim {
         foreach ($c in @($cfg.customizations)) {
             if (-not $c) { continue }
             $k = $(if ($c.scope -eq 'user') { "HKU\$sid\$($c.registry.path)\$($c.registry.name)" } else { "HKLM\$($c.registry.path)\$($c.registry.name)" })
-            $reg[$k] = [int] $c.registry.expected
+            # Schema 20: string values (folder views) stay strings; DWORDs stay integers.
+            $reg[$k] = $(if ($c.registry.expected -is [string]) { [string] $c.registry.expected } else { [int] $c.registry.expected })
         }
     }
     # Health engine 1.4.0: the optional features, print queues and system drive label as the package's
