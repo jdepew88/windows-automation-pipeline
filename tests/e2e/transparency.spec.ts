@@ -64,7 +64,8 @@ test('Quick Deployment: the Final Review has Review Install, and it follows the 
   await wiz(page).locator('.wiz-step[data-step="type"] button').click();
   await wiz(page).locator('[data-type="everyday"] input').check();
   await wiz(page).locator('[data-wiz="go-review"]').click();
-  await expect(card.getByTestId('review-install-list').locator('> li')).toHaveCount(before + 7);
+  await expect(card.getByTestId('review-install-list').locator('> li')).toHaveCount(before + 8); // revision 5: Everyday / Home adds Free Download Manager
+  await expect(card).toContainText('SoftDeluxe.FreeDownloadManager');
   await expect(card).toContainText('CodeSector.TeraCopy');
   await expect(card).toContainText('CPUID.HWMonitor');
 });

@@ -52,8 +52,8 @@ describe('one catalog for both tools', () => {
   });
 
   it('new deployments and the Application Manager use the current profiles; allProfiles shows each built-in once', () => {
-    expect(CURRENT_PROFILE_REVISION).toBe(4);
-    expect(fresh().profileRevision).toBe(4);
+    expect(CURRENT_PROFILE_REVISION).toBe(5);
+    expect(fresh().profileRevision).toBe(5);
     expect(allProfiles(fresh()).map((p) => p.id)).toEqual(BUILTIN_PROFILES.map((p) => p.id));
     expect(readFileSync(new URL('../../src/manager/main.ts', import.meta.url), 'utf8')).toMatch(/profileRevision: CURRENT_PROFILE_REVISION/);
   });
@@ -88,11 +88,11 @@ describe('every catalog application is discoverable in the Deployment Builder', 
   });
 });
 
-describe('profiles, revision 4 (revision 2 plus TeraCopy and HWMonitor in Everyday / Home; Core Essentials without Bitwarden)', () => {
+describe('profiles, revision 5 (revision 2 plus TeraCopy and HWMonitor in Everyday / Home; Core Essentials without Bitwarden; Everyday / Home with Free Download Manager)', () => {
   it('the profiles and their default application counts', () => {
     const counts = Object.fromEntries(BUILTIN_PROFILES.map((p) => [p.id, p.packages.length]));
     expect(counts).toEqual({
-      core: 8, everyday: 7, gaming: 7, music: 5, 'student-office': 6, creator: 6, developer: 5, 'network-engineer': 8, 'remote-support': 1,
+      core: 8, everyday: 8, gaming: 7, music: 5, 'student-office': 6, creator: 6, developer: 5, 'network-engineer': 8, 'remote-support': 1,
       workstation: 7, 'apple-devices': 1, 'android-devices': 0, laptop: 1, touch: 1,
     });
     expect(BUILTIN_PROFILES.every((p) => p.inherits.length === 0)).toBe(true);

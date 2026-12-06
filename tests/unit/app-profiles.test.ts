@@ -72,11 +72,11 @@ describe('catalog (Phase 4.2)', () => {
     }
   });
 
-  it('counts: 278 entries (254 WinGet, 12 Store, 4 portable, 8 manual): the 287 of the 2026-11-27 audit plus Intel XTU (schema 14), minus the 11 removals of 2026-12-03, plus the manual Bitdefender Antivirus Free, every automated entry checked', () => {
+  it('counts: 280 entries (256 WinGet, 12 Store, 4 portable, 8 manual): the 287 of the 2026-11-27 audit plus Intel XTU (schema 14), minus the 11 removals of 2026-12-03, plus the manual Bitdefender Antivirus Free, plus Free Download Manager and Zoho Mail (2026-12-05), every automated entry checked', () => {
     const by = (m: string) => CATALOG.filter((e) => methodOf(e) === m).length;
-    expect([CATALOG.length, by('winget'), by('msstore'), by('portable'), by('manual'), by('vendor')]).toEqual([278, 254, 12, 4, 8, 0]);
+    expect([CATALOG.length, by('winget'), by('msstore'), by('portable'), by('manual'), by('vendor')]).toEqual([280, 256, 12, 4, 8, 0]);
     expect(CATALOG.filter((e) => methodOf(e) === 'manual').map((e) => e.id).sort()).toEqual(['battlenet', 'bitdefender-free', 'filezilla', 'freefilesync', 'launchbox', 'rustdesk', 'spybot', 'vmware-workstation']);
-    expect(CATALOG.filter((e) => methodOf(e) !== 'manual' && e.validation.checkedAt !== '2026-11-27').map((e) => e.id)).toEqual(['intel-xtu']);
+    expect(CATALOG.filter((e) => methodOf(e) !== 'manual' && e.validation.checkedAt !== '2026-11-27').map((e) => e.id).sort()).toEqual(['free-download-manager', 'intel-xtu', 'zoho-mail']);
   });
 
   it('every WinGet and Store identifier is one that a recorded verification found (never invented)', () => {

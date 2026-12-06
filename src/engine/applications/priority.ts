@@ -75,7 +75,9 @@ const BY_CATEGORY: Record<string, Exclude<InstallTier, 'security'>> = {
 };
 
 /** Heavy or special-purpose by identity, wherever their category put them. */
-const HEAVY_IDS = new Set(['autodesk-access', 'adobe-creative-cloud', 'acrobat-reader', 'visual-studio-community', 'android-studio', 'docker-desktop']);
+// Private Internet Access installs a virtual network adapter that can briefly interrupt the network: it goes
+// with the special-purpose tier, after the other packages' downloads.
+const HEAVY_IDS = new Set(['autodesk-access', 'adobe-creative-cloud', 'acrobat-reader', 'visual-studio-community', 'android-studio', 'docker-desktop', 'pia']);
 
 type TierInput = Pick<CatalogEntry, 'id' | 'category' | 'conflictGroup'> & Partial<Pick<CatalogEntry, 'kind' | 'tags' | 'installerDownloadsApp'>>;
 

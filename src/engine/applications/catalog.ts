@@ -32,7 +32,7 @@ export const CATALOG_CATEGORIES = {
   virtualization: 'Virtualization',
   networking: 'Network Tools & Diagnostics',
   remote: 'Remote Access & Streaming',
-  downloads: 'Downloads & Transfers',
+  downloads: 'Downloads & File Transfer',
   files: 'Files, Archives & Backup',
   storage: 'Disk & Storage Utilities',
   usb: 'USB & Imaging Tools',

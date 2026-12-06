@@ -314,6 +314,14 @@
       "license": "CC0-1.0 icon data; the mark is a trademark of its owner",
       "guidelines": "https://obsidian.md/brand"
     },
+    "pia": {
+      "file": "app-icons/pia.svg",
+      "kind": "app",
+      "title": "Private Internet Access",
+      "source": "simple-icons 16.33.0 (privateinternetaccess)",
+      "license": "CC0-1.0 icon data; the mark is a trademark of its owner",
+      "guidelines": null
+    },
     "python-313": {
       "file": "app-icons/python-313.svg",
       "kind": "app",
@@ -511,6 +519,14 @@
       "kind": "app",
       "title": "Wireshark",
       "source": "simple-icons 16.33.0 (wireshark)",
+      "license": "CC0-1.0 icon data; the mark is a trademark of its owner",
+      "guidelines": null
+    },
+    "zoho-mail": {
+      "file": "app-icons/zoho-mail.svg",
+      "kind": "publisher",
+      "title": "Zoho",
+      "source": "simple-icons 16.33.0 (zoho)",
       "license": "CC0-1.0 icon data; the mark is a trademark of its owner",
       "guidelines": null
     },

@@ -20801,6 +20801,22 @@ if ($MyInvocation.InvocationName -ne '.') {
       "detectNames": []
     },
     {
+      "id": "free-download-manager",
+      "displayName": "Free Download Manager",
+      "publisher": "Softdeluxe",
+      "packageIdentifier": "SoftDeluxe.FreeDownloadManager",
+      "category": "networking",
+      "detectNames": []
+    },
+    {
+      "id": "pia",
+      "displayName": "Private Internet Access",
+      "publisher": "Private Internet Access, Inc.",
+      "packageIdentifier": "PrivateInternetAccess.PrivateInternetAccess",
+      "category": "security",
+      "detectNames": []
+    },
+    {
       "id": "putty",
       "displayName": "PuTTY",
       "publisher": "Simon Tatham",
@@ -21480,14 +21496,6 @@ if ($MyInvocation.InvocationName -ne '.') {
       "detectNames": []
     },
     {
-      "id": "pia",
-      "displayName": "Private Internet Access",
-      "publisher": "Private Internet Access, Inc.",
-      "packageIdentifier": "PrivateInternetAccess.PrivateInternetAccess",
-      "category": "security",
-      "detectNames": []
-    },
-    {
       "id": "chrome-canary",
       "displayName": "Google Chrome Canary",
       "publisher": "Google LLC",
@@ -21521,6 +21529,14 @@ if ($MyInvocation.InvocationName -ne '.') {
         "Mozilla Thunderbird (x64 en-US)",
         "Mozilla Thunderbird (x86 en-US)"
       ]
+    },
+    {
+      "id": "zoho-mail",
+      "displayName": "Zoho Mail Desktop Lite",
+      "publisher": "Zoho Mail",
+      "packageIdentifier": "Zoho.Mail",
+      "category": "communication",
+      "detectNames": []
     },
     {
       "id": "telegram",
@@ -25308,6 +25324,22 @@ if ($MyInvocation.InvocationName -ne '.') {
       "conflictGroup": ""
     },
     {
+      "id": "free-download-manager",
+      "displayName": "Free Download Manager",
+      "publisher": "Softdeluxe",
+      "packageIdentifier": "SoftDeluxe.FreeDownloadManager",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
+      "id": "pia",
+      "displayName": "Private Internet Access",
+      "publisher": "Private Internet Access, Inc.",
+      "packageIdentifier": "PrivateInternetAccess.PrivateInternetAccess",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
       "id": "putty",
       "displayName": "PuTTY",
       "publisher": "Simon Tatham",
@@ -25987,14 +26019,6 @@ if ($MyInvocation.InvocationName -ne '.') {
       "conflictGroup": ""
     },
     {
-      "id": "pia",
-      "displayName": "Private Internet Access",
-      "publisher": "Private Internet Access, Inc.",
-      "packageIdentifier": "PrivateInternetAccess.PrivateInternetAccess",
-      "detectNames": [],
-      "conflictGroup": ""
-    },
-    {
       "id": "chrome-canary",
       "displayName": "Google Chrome Canary",
       "publisher": "Google LLC",
@@ -26027,6 +26051,14 @@ if ($MyInvocation.InvocationName -ne '.') {
         "Mozilla Thunderbird (x64 en-US)",
         "Mozilla Thunderbird (x86 en-US)"
       ],
+      "conflictGroup": ""
+    },
+    {
+      "id": "zoho-mail",
+      "displayName": "Zoho Mail Desktop Lite",
+      "publisher": "Zoho Mail",
+      "packageIdentifier": "Zoho.Mail",
+      "detectNames": [],
       "conflictGroup": ""
     },
     {
@@ -33414,7 +33446,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "B63A9CE055B540EE",
+  "packageId": "327ED2ADFE631868",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -34157,9 +34189,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/start-menu/start-menu-config.json",
       "role": "configuration",
-      "size": 67151,
-      "sha256": "A746C3EBF4EC909F61E4D54B288160883C4505DF7461693E1BDECB7CDA60AA1D",
-      "textSha256": "564E64004B1BF185C58A579FB7DC1D3C650DA8BE3CECAF02A99B9B7269CD969F",
+      "size": 67629,
+      "sha256": "376CFE8BEAF01AB151ED24BF48BA9E8AE49F7AD59845F066D27A05711616E23A",
+      "textSha256": "A82BF76D0F514D98AC3DDFB011914FCC45F387E48B06F37AF4A512E91C6428A9",
       "embedded": "Deployment\\scripts\\start-menu\\start-menu-config.json"
     },
     {
@@ -34189,9 +34221,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/startup/startup-config.json",
       "role": "configuration",
-      "size": 65107,
-      "sha256": "5774CF47077FC280622B8DE8DDF0E044CDD8AB0091C9716A1E2EAAAA228912F7",
-      "textSha256": "1015A85D46D4F08151A70FD51BCBF0A79DE939390EDBBEDCE518ECFDB5DC9610",
+      "size": 65572,
+      "sha256": "B13E97EFC44126520ACA67D8FFBF46EA82942E1007ED22FA49B74AC2E607EF60",
+      "textSha256": "3FCC081E4578807BBD20A9A6A5B2DFFA4D55841C50846847DD46206CCF12857E",
       "embedded": "Deployment\\scripts\\startup\\startup-config.json"
     },
     {
