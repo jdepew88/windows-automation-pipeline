@@ -85,6 +85,8 @@ const SIMPLE = {
   joplin: ['joplin', 'app'],
   rustdesk: ['rustdesk', 'app'],
   filezilla: ['filezilla', 'app'],
+  pia: ['privateinternetaccess', 'app'],
+  'zoho-mail': ['zoho', 'publisher'],
 };
 
 // Icons from the application's own repository, pinned to a commit.

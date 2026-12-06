@@ -71,7 +71,7 @@ describe('catalog audit 2026-11-27: identity', () => {
   });
 
   it('entries added after the audit have their own verified record, read from a pinned winget-pkgs commit (schema 14)', () => {
-    expect(additions.entries.map((r) => r.id)).toEqual(['intel-xtu']);
+    expect(additions.entries.map((r) => r.id)).toEqual(['intel-xtu', 'free-download-manager', 'zoho-mail']);
     for (const r of additions.entries) {
       const e = catalogEntryById(r.id)!;
       expect(e, r.id).toBeDefined();
@@ -79,12 +79,15 @@ describe('catalog audit 2026-11-27: identity', () => {
       expect(r.status).toBe('verified');
       expect(r.commit).toMatch(/^[0-9a-f]{40}$/);
       expect(lower(r.packageIdentifier)).toBe(lower(e.packageIdentifier!));
-      expect(r.manifest.path.toLowerCase()).toBe(`manifests/i/intel/intelextremetuningutility/${r.manifest.latestVersion}`);
+      const pkg = lower(r.packageIdentifier);
+      expect(r.manifest.path.toLowerCase()).toBe(`manifests/${pkg[0]}/${pkg.split('.').join('/')}/${r.manifest.latestVersion}`);
       expect(r.manifest.packageName && r.manifest.publisher).toBeTruthy();
       expect(r.silent).toBe(true);
       expect(e.validation).toMatchObject({ status: 'verified', checkedAt: r.checkedAt });
       expect(e.validation.method).toContain(r.commit.slice(0, 8));
-      expect(e.scope, 'no scope in the manifest: none is passed to WinGet').toBe('unknown');
+      // No scope in the manifest: none is passed to WinGet; otherwise one the manifest offers.
+      if (r.manifest.scopes.length === 0) expect(e.scope, r.id).toBe('unknown');
+      else expect(r.manifest.scopes, r.id).toContain(e.scope);
     }
   });
 

@@ -23,7 +23,7 @@ import { embedded, generateOk, profile } from './helpers';
 
 const fresh = (): ApplicationsSelection => structuredClone(ownerDefaults().applications.selection);
 const ids = (s: ApplicationsSelection) => resolveSelection(s).packages.map((p) => p.catalog?.id ?? p.key);
-const defaultsOf = (id: string, rev: 1 | 2 | 3 | 4 = CURRENT_PROFILE_REVISION) => builtinProfile(id, rev)!.packages.map((r) => CATALOG.find((e) => entryKey(e) === packageKey(r))!.id);
+const defaultsOf = (id: string, rev: 1 | 2 | 3 | 4 | 5 = CURRENT_PROFILE_REVISION) => builtinProfile(id, rev)!.packages.map((r) => CATALOG.find((e) => entryKey(e) === packageKey(r))!.id);
 const withEveryday = () => {
   const s = fresh();
   toggleProfile(s, 'everyday', true);
@@ -37,10 +37,11 @@ describe('Everyday / Home: TeraCopy and HWMonitor instead of HWiNFO', () => {
   });
 
   it('1/2: a new configuration that ticks Everyday / Home selects TeraCopy and HWMonitor, not HWiNFO', () => {
-    // Revision 4 (after deployment 6) keeps Everyday / Home unchanged; only Core Essentials drops Bitwarden.
-    expect(CURRENT_PROFILE_REVISION).toBe(4);
-    expect(fresh().profileRevision).toBe(4);
-    expect(defaultsOf('everyday')).toEqual(['zoom', 'teams', 'libreoffice', 'everything', 'teracopy', 'hwmonitor', 'revo-uninstaller']);
+    // Revision 4 (after deployment 6) kept Everyday / Home; revision 5 adds Free Download Manager to it.
+    expect(CURRENT_PROFILE_REVISION).toBe(5);
+    expect(fresh().profileRevision).toBe(5);
+    expect(defaultsOf('everyday')).toEqual(['zoom', 'teams', 'libreoffice', 'everything', 'teracopy', 'hwmonitor', 'revo-uninstaller', 'free-download-manager']);
+    expect(defaultsOf('everyday', 4)).toEqual(['zoom', 'teams', 'libreoffice', 'everything', 'teracopy', 'hwmonitor', 'revo-uninstaller']);
     const sel = ids(withEveryday());
     expect(sel).toContain('teracopy');
     expect(sel).toContain('hwmonitor');
@@ -98,7 +99,7 @@ describe('Everyday / Home: TeraCopy and HWMonitor instead of HWiNFO', () => {
     const adopted = structuredClone(old);
     adopted.removed.push(entryKey(catalogEntryById('zoom')!)!);
     adoptCurrentProfiles(adopted);
-    expect(adopted.profileRevision).toBe(4);
+    expect(adopted.profileRevision).toBe(5);
     expect(adopted.selectedProfiles).toEqual(old.selectedProfiles);
     expect(ids(adopted)).toContain('teracopy');
     expect(ids(adopted)).not.toContain('zoom');

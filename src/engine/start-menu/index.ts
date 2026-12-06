@@ -81,6 +81,8 @@ const BY_ID: Record<string, StartMenuCategory> = {
   kopia: 'storage',
   freefilesync: 'storage',
   obsidian: 'office',
+  // A VPN client: listed under Downloads & File Transfer in the catalog, kept in the Security folder in Start.
+  pia: 'security',
 };
 
 export function startMenuCategory(e: Pick<CatalogEntry, 'id' | 'category'>): StartMenuCategory {

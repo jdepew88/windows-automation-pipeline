@@ -113,7 +113,7 @@
       },
       "added": [],
       "removed": [],
-      "profileRevision": 4
+      "profileRevision": 5
     },
     "coordination": "concurrent",
     "restartPolicy": "whenRequired",

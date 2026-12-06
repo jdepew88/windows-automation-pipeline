@@ -2216,6 +2216,65 @@
       }
     },
     {
+      "id": "free-download-manager",
+      "displayName": "Free Download Manager",
+      "packageIdentifier": "SoftDeluxe.FreeDownloadManager",
+      "source": "winget",
+      "category": "downloads",
+      "description": "Download manager with acceleration, scheduling and pause and resume.",
+      "website": "https://www.freedownloadmanager.org/",
+      "architectures": [
+        "x64"
+      ],
+      "scope": "machine",
+      "installerType": "inno",
+      "license": "Freeware",
+      "requires": [],
+      "interaction": "silent",
+      "accountSignIn": false,
+      "reboot": "unknown",
+      "notes": "The WinGet installer link always points to the newest release, so for a short time after a new FDM version the hash check stops the installation until the WinGet manifest is updated; it is reported, never bypassed.",
+      "publisher": "Softdeluxe",
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-12-05",
+        "method": "winget show --id SoftDeluxe.FreeDownloadManager --exact --source winget: Free Download Manager 6.36.0.7128, publisher Softdeluxe; winget-pkgs 75a6b0fb manifests/s/SoftDeluxe/FreeDownloadManager/6.36.0.7128: inno (WinGet supplies the silent switches), x64, scope user (/CURRENTUSER) or machine (/ALLUSERS)"
+      }
+    },
+    {
+      "id": "pia",
+      "displayName": "Private Internet Access",
+      "packageIdentifier": "PrivateInternetAccess.PrivateInternetAccess",
+      "source": "winget",
+      "category": "downloads",
+      "description": "VPN desktop client. Installed only: no account is signed in and nothing connects.",
+      "website": "https://www.privateinternetaccess.com/",
+      "architectures": [
+        "x64",
+        "arm64"
+      ],
+      "scope": "machine",
+      "installerType": "portable",
+      "license": "Proprietary",
+      "requires": [],
+      "interaction": "silent",
+      "accountSignIn": true,
+      "reboot": "mayRequire",
+      "publisher": "Private Internet Access, Inc.",
+      "kind": "application",
+      "removal": "caution",
+      "upgrade": "winget",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-11-27",
+        "method": "winget-pkgs a549889c manifests/p/PrivateInternetAccess/PrivateInternetAccess/3.8.0+08539 (installer + PrivateInternetAccess.PrivateInternetAccess.locale.en-US.yaml): Private Internet Access 3.8.0+08539, publisher Private Internet Access, Inc.; portable; InstallModes lists silent; scope machine"
+      },
+      "notes": "Subscription service: a Private Internet Access account is needed to connect. Setup adds a virtual network adapter, which can briefly interrupt the network while it installs."
+    },
+    {
       "id": "putty",
       "displayName": "PuTTY",
       "packageIdentifier": "PuTTY.PuTTY",
@@ -4770,35 +4829,6 @@
       }
     },
     {
-      "id": "pia",
-      "displayName": "Private Internet Access",
-      "packageIdentifier": "PrivateInternetAccess.PrivateInternetAccess",
-      "source": "winget",
-      "category": "security",
-      "description": "VPN client. Installed only: no account is signed in and nothing connects.",
-      "website": "https://www.privateinternetaccess.com/",
-      "architectures": [
-        "x64",
-        "arm64"
-      ],
-      "scope": "machine",
-      "installerType": "portable",
-      "license": "Proprietary",
-      "requires": [],
-      "interaction": "silent",
-      "accountSignIn": true,
-      "reboot": "mayRequire",
-      "publisher": "Private Internet Access, Inc.",
-      "kind": "application",
-      "removal": "caution",
-      "upgrade": "winget",
-      "validation": {
-        "status": "verified",
-        "checkedAt": "2026-11-27",
-        "method": "winget-pkgs a549889c manifests/p/PrivateInternetAccess/PrivateInternetAccess/3.8.0+08539 (installer + PrivateInternetAccess.PrivateInternetAccess.locale.en-US.yaml): Private Internet Access 3.8.0+08539, publisher Private Internet Access, Inc.; portable; InstallModes lists silent; scope machine"
-      }
-    },
-    {
       "id": "chrome-canary",
       "displayName": "Google Chrome Canary",
       "packageIdentifier": "Google.Chrome.Canary",
@@ -4931,6 +4961,35 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget-pkgs a549889c manifests/m/Mozilla/Thunderbird/ESR/153.8.0 (installer + Mozilla.Thunderbird.ESR.locale.en-US.yaml): Mozilla Thunderbird ESR (en-US) 153.8.0, publisher Mozilla; nullsoft; nullsoft installer (WinGet supplies the silent switches); scope machine"
+      }
+    },
+    {
+      "id": "zoho-mail",
+      "displayName": "Zoho Mail Desktop Lite",
+      "packageIdentifier": "Zoho.Mail",
+      "source": "winget",
+      "category": "communication",
+      "description": "Official Zoho Mail desktop email client. No account is configured.",
+      "website": "https://www.zoho.com/mail/desktop/",
+      "architectures": [
+        "x64",
+        "x86"
+      ],
+      "scope": "machine",
+      "installerType": "nullsoft",
+      "license": "Proprietary",
+      "requires": [],
+      "interaction": "silent",
+      "accountSignIn": true,
+      "reboot": "unknown",
+      "publisher": "Zoho Mail",
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-12-05",
+        "method": "winget show --id Zoho.Mail --exact --source winget: Zoho Mail - Desktop 1.10.6, publisher Zoho Mail; winget-pkgs 75a6b0fb manifests/z/Zoho/Mail/1.10.6: nullsoft (zoho-mail-desktop-lite-installer), x64 and x86, scope machine"
       }
     },
     {

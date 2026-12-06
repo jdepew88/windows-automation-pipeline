@@ -42,6 +42,94 @@
       "scopeEvidence": "The manifest declares no scope, so the catalog does not pass --scope",
       "decision": "add",
       "reason": "Schema 14: opt-in hardware-vendor utility for unlocked Intel desktop processors (the only one of Ryzen Master, Adrenalin, Intel XTU and NVIDIA App that WinGet has). Never selected by Install All or by hardware."
+    },
+    {
+      "id": "free-download-manager",
+      "displayName": "Free Download Manager",
+      "packageIdentifier": "SoftDeluxe.FreeDownloadManager",
+      "source": "winget",
+      "method": "winget",
+      "status": "verified",
+      "checkedAt": "2026-12-05",
+      "repository": "microsoft/winget-pkgs",
+      "commit": "75a6b0fb2d92b48e735e7782eec63c9802b8b7f9",
+      "manifest": {
+        "path": "manifests/s/SoftDeluxe/FreeDownloadManager/6.36.0.7128",
+        "latestVersion": "6.36.0.7128",
+        "versionFolders": 2,
+        "lastChangedIn": "58edc3400dae7ee23bd567c6bfb901a2dc1ec33b",
+        "packageName": "Free Download Manager",
+        "publisher": "Softdeluxe",
+        "license": "Freeware",
+        "installerTypes": [
+          "inno"
+        ],
+        "scopes": [
+          "user",
+          "machine"
+        ],
+        "architectures": [
+          "x64"
+        ],
+        "installModes": [],
+        "installerHosts": [
+          "dn3.freedownloadmanager.org"
+        ],
+        "agreements": false
+      },
+      "silent": true,
+      "silentEvidence": [
+        "InstallerType inno: WinGet passes its own silent switches for Inno Setup",
+        "winget show --id SoftDeluxe.FreeDownloadManager --exact --source winget (2026-12-05): found, 6.36.0.7128"
+      ],
+      "scope": "machine",
+      "scopeEvidence": "The manifest has a machine installer (Custom switch /ALLUSERS) next to the user one (/CURRENTUSER)",
+      "decision": "add",
+      "reason": "Downloads & File Transfer: download manager, a default of Everyday / Home from profile revision 5. The installer URL is the vendor's latest link: when FDM publishes a build before the manifest is updated, WinGet's hash check fails and the installation is reported, never bypassed."
+    },
+    {
+      "id": "zoho-mail",
+      "displayName": "Zoho Mail Desktop Lite",
+      "packageIdentifier": "Zoho.Mail",
+      "source": "winget",
+      "method": "winget",
+      "status": "verified",
+      "checkedAt": "2026-12-05",
+      "repository": "microsoft/winget-pkgs",
+      "commit": "75a6b0fb2d92b48e735e7782eec63c9802b8b7f9",
+      "manifest": {
+        "path": "manifests/z/Zoho/Mail/1.10.6",
+        "latestVersion": "1.10.6",
+        "versionFolders": 16,
+        "lastChangedIn": "3be32e4fe024014d0462669f0ef1522862c9be33",
+        "packageName": "Zoho Mail - Desktop",
+        "publisher": "Zoho Mail",
+        "license": "Proprietary",
+        "installerTypes": [
+          "nullsoft"
+        ],
+        "scopes": [
+          "machine"
+        ],
+        "architectures": [
+          "x86",
+          "x64"
+        ],
+        "installModes": [],
+        "installerHosts": [
+          "downloads.zohocdn.com"
+        ],
+        "agreements": false
+      },
+      "silent": true,
+      "silentEvidence": [
+        "InstallerType nullsoft: WinGet passes its own silent switches for NSIS",
+        "winget show --id Zoho.Mail --exact --source winget (2026-12-05): found, 1.10.6 (zoho-mail-desktop-lite-installer)"
+      ],
+      "scope": "machine",
+      "scopeEvidence": "The manifest declares Scope: machine",
+      "decision": "add",
+      "reason": "Email & communication: the official Zoho Mail desktop client (Lite installer). Optional in every profile; no account is configured."
     }
   ]
 }

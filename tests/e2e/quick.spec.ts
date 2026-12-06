@@ -355,7 +355,7 @@ test('catalog: logos load from bundled files and fall back to an initials tile; 
   await expect(tile(page, 'git')).toBeChecked();
   await expect(wiz(page).locator('[data-app="git"]')).toHaveClass(/\bon\b/);
   await expect(wiz(page).getByTestId('app-selected')).toContainText('selected');
-  await expect(wiz(page).getByTestId('app-catalog-size')).toContainText('278'); // schema 16 catalog (post-deployment 5 removals, Bitdefender Free manual)
+  await expect(wiz(page).getByTestId('app-catalog-size')).toContainText('280'); // 2026-12-05: + Free Download Manager, Zoho Mail
   await expect(wiz(page).getByTestId('app-manual-count')).toContainText('0');
 });
 
