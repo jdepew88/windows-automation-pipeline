@@ -114,7 +114,7 @@ test.describe('Quick Deployment: profile previews', () => {
     await expect(combined.locator('[data-key="winget:revouninstaller.revouninstaller"] label')).toHaveAttribute('title', /Everyday \/ Home, IT Technician \/ Network Engineer/);
     // Unticking a profile updates the combined view immediately.
     await card(page, 'gaming').locator('input').uncheck();
-    await expect(count).toHaveAttribute('data-count', String(8 + 8 + 8 - 1));
+    await expect(count).toHaveAttribute('data-count', String(8 + 9 + 8 - 1));
     await expect(combined).not.toContainText('Steam');
   });
 
