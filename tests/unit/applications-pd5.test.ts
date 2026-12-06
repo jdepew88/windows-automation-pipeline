@@ -66,7 +66,7 @@ describe('post-deployment 5 removals', () => {
       if (id !== 'Termius.Termius') expect(x!.reason, id).toMatch(/^Owner decision .*reported failure "(HTTP 40[34]|installer hash mismatch|installer failed)".*still exists/);
     }
     expect(CATALOG_EXCLUDED.find((e) => e.removed?.formerId === 'termius')!.reason).toMatch(/no verified, straightforward fix.*hash matches/);
-    expect(CATALOG.length).toBe(280);
+    expect(CATALOG.length).toBe(283);
   });
 
   it('an older profile that selects them imports with a "no longer in the WDB catalog" notice; nothing installs or replaces them', () => {
@@ -146,7 +146,7 @@ describe('availability and Install All', () => {
     for (const id of ['poweriso', 'superantispyware', 'avast', 'avg', 'avira']) expect(held.has(id), id).toBe(true);
     for (const p of r.packages) expect(held.has(p.catalog?.id ?? ''), p.displayName).toBe(false);
     const plan = bulkCatalogPlan();
-    expect([plan.eligible.length, CATALOG.length]).toEqual([254, 280]); // schema 18: Malwarebytes and MSI Afterburner held too; 2026-12-05: + Free Download Manager, Zoho Mail
+    expect([plan.eligible.length, CATALOG.length]).toEqual([256, 283]); // schema 18: Malwarebytes and MSI Afterburner held too; 2026-12-05: + Free Download Manager, Zoho Mail, then + UrBackup Client, Veeam Agent (Clonezilla Live is manual)
   });
 });
 

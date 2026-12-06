@@ -31,6 +31,7 @@ export const DISPLAY_ORDER: readonly CatalogCategory[] = [
   'utilities',
   'usb',
   'files',
+  'backup',
   'storage',
   'communication',
   'networking',

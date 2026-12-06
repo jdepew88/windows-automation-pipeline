@@ -52,3 +52,18 @@ Details: [windows-update-findings.md](../deployment-6/windows-update-findings.md
   sign-in. See [../explorer-folder-views.md](../explorer-folder-views.md). To check on deployment 7: Downloads
   and an Open dialog on Downloads show one ungrouped list; a new folder of photos stays General items; Group by
   still works; the Health Report shows the three folder view checks as passed.
+
+## Backup & Recovery catalog (built-in profiles revision 6)
+
+New category **Backup & Recovery** (Duplicati and Kopia moved there from Files, unchanged otherwise):
+
+| App | How | Everyday / Home |
+|---|---|---|
+| FreeFileSync (Standard Edition, includes RealTimeSync) | Manual: not in WinGet, and freefilesync.org offers silent installation only in the paid Business Edition. Listed with the official link in the deployment's manual installations; never run unattended. Private use only; commercial use needs the Business Edition. | Default (9 defaults now) |
+| UrBackup Client (`UrBackup.UrBackup.Client`) | WinGet, silent, machine. Client only: the server is never installed, nothing is configured. | Optional |
+| Veeam Agent for Microsoft Windows Free (`Veeam.VeeamAgent`) | WinGet, silent with the publisher's unattended switches (accepts Veeam's EULA and licensing policy through WinGet's package agreements); special-purpose install tier; a restart may be needed. No job created. | Optional |
+| Clonezilla Live | Manual: bootable ISO from clonezilla.org (checksums GPG-signed), written to a spare USB drive; nothing installed in Windows. | Optional |
+
+Saved configurations keep their revision (5 or earlier) and exactly their applications. To check on deployment 7:
+FreeFileSync appears under the manual installations with its link; an optional UrBackup or Veeam selection
+installs and verifies; no backup job, server or schedule exists afterwards.

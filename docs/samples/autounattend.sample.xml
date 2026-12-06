@@ -22260,6 +22260,38 @@ if ($MyInvocation.InvocationName -ne '.') {
       ]
     },
     {
+      "id": "freefilesync",
+      "displayName": "FreeFileSync",
+      "publisher": "FreeFileSync",
+      "packageIdentifier": "",
+      "category": "storage",
+      "detectNames": []
+    },
+    {
+      "id": "urbackup-client",
+      "displayName": "UrBackup Client",
+      "publisher": "UrBackup",
+      "packageIdentifier": "UrBackup.UrBackup.Client",
+      "category": "utilities",
+      "detectNames": []
+    },
+    {
+      "id": "veeam-agent",
+      "displayName": "Veeam Agent for Microsoft Windows Free",
+      "publisher": "Veeam",
+      "packageIdentifier": "Veeam.VeeamAgent",
+      "category": "utilities",
+      "detectNames": []
+    },
+    {
+      "id": "clonezilla-live",
+      "displayName": "Clonezilla Live",
+      "publisher": "DRBL / Clonezilla project",
+      "packageIdentifier": "",
+      "category": "utilities",
+      "detectNames": []
+    },
+    {
       "id": "treesize-free",
       "displayName": "TreeSize Free",
       "publisher": "JAM Software",
@@ -22539,14 +22571,6 @@ if ($MyInvocation.InvocationName -ne '.') {
       "publisher": "",
       "packageIdentifier": "",
       "category": "networking",
-      "detectNames": []
-    },
-    {
-      "id": "freefilesync",
-      "displayName": "FreeFileSync",
-      "publisher": "",
-      "packageIdentifier": "",
-      "category": "storage",
       "detectNames": []
     },
     {
@@ -26783,6 +26807,38 @@ if ($MyInvocation.InvocationName -ne '.') {
       "conflictGroup": ""
     },
     {
+      "id": "freefilesync",
+      "displayName": "FreeFileSync",
+      "publisher": "FreeFileSync",
+      "packageIdentifier": "",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
+      "id": "urbackup-client",
+      "displayName": "UrBackup Client",
+      "publisher": "UrBackup",
+      "packageIdentifier": "UrBackup.UrBackup.Client",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
+      "id": "veeam-agent",
+      "displayName": "Veeam Agent for Microsoft Windows Free",
+      "publisher": "Veeam",
+      "packageIdentifier": "Veeam.VeeamAgent",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
+      "id": "clonezilla-live",
+      "displayName": "Clonezilla Live",
+      "publisher": "DRBL / Clonezilla project",
+      "packageIdentifier": "",
+      "detectNames": [],
+      "conflictGroup": ""
+    },
+    {
       "id": "treesize-free",
       "displayName": "TreeSize Free",
       "publisher": "JAM Software",
@@ -27059,14 +27115,6 @@ if ($MyInvocation.InvocationName -ne '.') {
     {
       "id": "filezilla",
       "displayName": "FileZilla Client",
-      "publisher": "",
-      "packageIdentifier": "",
-      "detectNames": [],
-      "conflictGroup": ""
-    },
-    {
-      "id": "freefilesync",
-      "displayName": "FreeFileSync",
       "publisher": "",
       "packageIdentifier": "",
       "detectNames": [],
@@ -33513,7 +33561,7 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
   "format": "windows-deployment-builder/deployment-manifest",
   "manifestVersion": 1,
   "packageVersion": "1.3.0",
-  "packageId": "CFA07AF01D7E96DE",
+  "packageId": "450D3F5ADB5DABB5",
   "scope": "answerFile",
   "generator": {
     "name": "Windows Deployment Builder",
@@ -34256,9 +34304,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/start-menu/start-menu-config.json",
       "role": "configuration",
-      "size": 67629,
-      "sha256": "376CFE8BEAF01AB151ED24BF48BA9E8AE49F7AD59845F066D27A05711616E23A",
-      "textSha256": "A82BF76D0F514D98AC3DDFB011914FCC45F387E48B06F37AF4A512E91C6428A9",
+      "size": 68341,
+      "sha256": "7E0FA8380B6D0CC9EE5516216A6E479BD043811841B3D53439741685CE6A582E",
+      "textSha256": "82C616BDA130ABC50EFEED1A3B1FB975FEDC626C678289D7593EF1A1EE730695",
       "embedded": "Deployment\\scripts\\start-menu\\start-menu-config.json"
     },
     {
@@ -34288,9 +34336,9 @@ wdb-release namespaces="wdb-engine-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA
     {
       "path": "scripts/startup/startup-config.json",
       "role": "configuration",
-      "size": 65572,
-      "sha256": "B13E97EFC44126520ACA67D8FFBF46EA82942E1007ED22FA49B74AC2E607EF60",
-      "textSha256": "3FCC081E4578807BBD20A9A6A5B2DFFA4D55841C50846847DD46206CCF12857E",
+      "size": 66272,
+      "sha256": "0B2CE5D5FCCAAD6732621EA1C9C85D73B5215EE92036385E4DF8A193EDF7C918",
+      "textSha256": "50C6032F69FD5EF1FA1FFAF8A8810A3C5966E8FE24D9D67690F17886A81E96D6",
       "embedded": "Deployment\\scripts\\startup\\startup-config.json"
     },
     {

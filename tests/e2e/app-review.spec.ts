@@ -107,9 +107,9 @@ test.describe('Quick Deployment: profile previews', () => {
     expect(all.filter((n) => n === 'HWMonitor')).toHaveLength(1);
     expect(all).toContain('HWiNFO');
     expect(new Set(all).size).toBe(all.length);
-    // Core Essentials (8) + Everyday (8, revision 5 adds Free Download Manager) + IT Technician (8) + Gamer (7), Revo counted once. Remote support is only recommended.
-    await expect(count).toHaveAttribute('data-count', String(8 + 8 + 8 + 7 - 1));
-    expect(all).toHaveLength(8 + 8 + 8 + 7 - 1);
+    // Core Essentials (8) + Everyday (9, revision 6 adds FreeFileSync, a manual installation) + IT Technician (8) + Gamer (7), Revo counted once. Remote support is only recommended.
+    await expect(count).toHaveAttribute('data-count', String(8 + 9 + 8 + 7 - 1));
+    expect(all).toHaveLength(8 + 9 + 8 + 7 - 1);
     await expect(combined).not.toContainText('RustDesk');
     await expect(combined.locator('[data-key="winget:revouninstaller.revouninstaller"] label')).toHaveAttribute('title', /Everyday \/ Home, IT Technician \/ Network Engineer/);
     // Unticking a profile updates the combined view immediately.

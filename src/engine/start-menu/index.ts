@@ -60,6 +60,7 @@ const BY_CATALOG_CATEGORY: Record<CatalogCategory, StartMenuCategory> = {
   remote: 'networking',
   downloads: 'networking',
   files: 'utilities',
+  backup: 'utilities',
   storage: 'storage',
   usb: 'storage',
   utilities: 'utilities',

@@ -7531,7 +7531,7 @@
       "displayName": "Duplicati",
       "packageIdentifier": "Duplicati.Duplicati",
       "source": "winget",
-      "category": "files",
+      "category": "backup",
       "description": "Encrypted, scheduled backups to external drives or cloud storage. No backup job is created.",
       "website": "https://www.duplicati.com/",
       "architectures": [
@@ -7561,7 +7561,7 @@
       "displayName": "KopiaUI",
       "packageIdentifier": "Kopia.KopiaUI",
       "source": "winget",
-      "category": "files",
+      "category": "backup",
       "description": "Fast, encrypted snapshot backups (Kopia with its desktop interface). No repository is created.",
       "website": "https://github.com/kopia/kopia",
       "architectures": [
@@ -7590,6 +7590,135 @@
         "status": "verified",
         "checkedAt": "2026-11-27",
         "method": "winget-pkgs a549889c manifests/k/Kopia/KopiaUI/0.23.1 (installer + Kopia.KopiaUI.locale.en-US.yaml): KopiaUI 0.23.1, publisher Kopia Authors; nullsoft; InstallModes lists silent; scope either"
+      }
+    },
+    {
+      "id": "freefilesync",
+      "displayName": "FreeFileSync",
+      "packageIdentifier": null,
+      "source": "none",
+      "method": "manual",
+      "category": "backup",
+      "description": "Folder comparison and synchronization, for example backups to an external drive. RealTimeSync, its automatic sync tool, is part of the same installer.",
+      "architectures": [
+        "x64"
+      ],
+      "scope": "unknown",
+      "installerType": "manual",
+      "license": "Standard Edition: free for private use; commercial use needs the Business Edition",
+      "requires": [],
+      "interaction": "required",
+      "accountSignIn": false,
+      "reboot": "unknown",
+      "manual": {
+        "reason": "Installed by the technician: not in WinGet or the Microsoft Store (rechecked 2026-12-05, winget-pkgs e2659d24), and freefilesync.org offers silent installation only in the paid Business Edition. The Standard Edition installer is never run unattended.",
+        "instructions": "Download the Standard Edition installer from the official FreeFileSync website and run it (it installs FreeFileSync and RealTimeSync). Configure sync jobs with the user.",
+        "url": "https://freefilesync.org/download.php"
+      },
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "manual",
+      "validation": {
+        "status": "manual",
+        "checkedAt": "2026-12-05",
+        "method": "winget search FreeFileSync (name and tag): no package (winget-pkgs e2659d24); freefilesync.org/faq.php: \"Silent installation is only available in the FreeFileSync Business Edition\"; RealTimeSync documented in the FreeFileSync manual"
+      },
+      "website": "https://freefilesync.org/",
+      "publisher": "FreeFileSync",
+      "notes": "Standard Edition for private use. Businesses, organizations and commercial use need the paid Business Edition (freefilesync.org FAQ). No sync jobs, folders or schedules are configured."
+    },
+    {
+      "id": "urbackup-client",
+      "displayName": "UrBackup Client",
+      "packageIdentifier": "UrBackup.UrBackup.Client",
+      "source": "winget",
+      "category": "backup",
+      "description": "Client for an UrBackup backup server on the network (file and image backups). Client only: no server is installed and nothing is configured.",
+      "website": "https://www.urbackup.org/",
+      "architectures": [
+        "x64",
+        "x86"
+      ],
+      "scope": "machine",
+      "installerType": "nullsoft / wix",
+      "license": "AGPL-3.0-or-later",
+      "requires": [],
+      "interaction": "silent",
+      "accountSignIn": false,
+      "reboot": "unknown",
+      "notes": "Installs the client and its background service only. It needs an UrBackup server, which WDB never installs; no server address, backup paths or schedules are set.",
+      "publisher": "UrBackup",
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-12-05",
+        "method": "winget show --id UrBackup.UrBackup.Client --exact --source winget: UrBackup Client 2.5.32, AGPL-3.0-or-later; winget-pkgs e2659d24 manifests/u/UrBackup/UrBackup/Client/2.5.32: nullsoft and wix (x64), Scope machine"
+      }
+    },
+    {
+      "id": "veeam-agent",
+      "displayName": "Veeam Agent for Microsoft Windows Free",
+      "packageIdentifier": "Veeam.VeeamAgent",
+      "source": "winget",
+      "category": "backup",
+      "description": "Image and file backup to an external drive or network share (Free edition, no license key). No backup job is created.",
+      "website": "https://www.veeam.com/products/free/microsoft-windows.html",
+      "architectures": [
+        "x64"
+      ],
+      "scope": "machine",
+      "installerType": "exe",
+      "license": "Freeware (Veeam EULA and licensing policy)",
+      "requires": [],
+      "interaction": "silent",
+      "accountSignIn": false,
+      "reboot": "mayRequire",
+      "notes": "Installed with the publisher's documented unattended switches from the WinGet manifest, which accept Veeam's EULA, licensing policy and required third-party software. Adds a backup service and driver; a restart may be needed.",
+      "publisher": "Veeam",
+      "kind": "application",
+      "removal": "normal",
+      "upgrade": "winget",
+      "validation": {
+        "status": "verified",
+        "checkedAt": "2026-12-05",
+        "method": "winget show --id Veeam.VeeamAgent --exact --source winget: 13.2.0.151, Freeware; winget-pkgs e2659d24 manifests/v/Veeam/VeeamAgent/13.2.0.151: exe, x64, Scope machine, silent /silent /accepteula /acceptthirdpartylicenses /acceptlicensingpolicy /acceptrequiredsoftware"
+      }
+    },
+    {
+      "id": "clonezilla-live",
+      "displayName": "Clonezilla Live",
+      "packageIdentifier": null,
+      "source": "none",
+      "method": "manual",
+      "category": "backup",
+      "description": "Bootable disk imaging and cloning environment. A recovery-media download (ISO) for a USB drive, not a Windows application.",
+      "website": "https://clonezilla.org/",
+      "architectures": [
+        "x64"
+      ],
+      "scope": "unknown",
+      "installerType": "manual",
+      "license": "GPL-2.0",
+      "requires": [],
+      "interaction": "required",
+      "accountSignIn": false,
+      "reboot": "unknown",
+      "notes": "Nothing is installed in Windows. Writing the image to a USB drive erases that drive; use a spare one.",
+      "manual": {
+        "reason": "Not a Windows application: Clonezilla Live is a bootable system distributed as an ISO or zip image from clonezilla.org (no WinGet or Store package).",
+        "instructions": "Download the stable AMD64 ISO from clonezilla.org, check it against the GPG-signed checksums, then write it to a spare USB drive (for example with Rufus) and boot from it to image or restore a disk.",
+        "url": "https://clonezilla.org/downloads.php"
+      },
+      "publisher": "DRBL / Clonezilla project",
+      "kind": "system",
+      "removal": "normal",
+      "upgrade": "manual",
+      "validation": {
+        "status": "manual",
+        "checkedAt": "2026-12-05",
+        "method": "winget search Clonezilla: no package (winget-pkgs e2659d24); clonezilla.org/downloads.php: stable AMD64 ISO or zip, checksums GPG-signed by the DRBL project"
       }
     },
     {
@@ -8624,36 +8753,6 @@
         "status": "manual",
         "checkedAt": "2026-11-27",
         "method": "FileZilla is not in the WinGet community repository (no manifests/t/TimKosse folder, rechecked 2026-11-27 at winget-pkgs a549889c) or the Microsoft Store."
-      }
-    },
-    {
-      "id": "freefilesync",
-      "displayName": "FreeFileSync",
-      "packageIdentifier": null,
-      "source": "none",
-      "method": "manual",
-      "category": "files",
-      "description": "Folder comparison and mirroring, for example backups to an external drive.",
-      "architectures": [],
-      "scope": "unknown",
-      "installerType": "manual",
-      "license": "See publisher",
-      "requires": [],
-      "interaction": "required",
-      "accountSignIn": false,
-      "reboot": "unknown",
-      "manual": {
-        "reason": "FreeFileSync is not in the WinGet community repository (no manifests/f/FreeFileSync folder, rechecked 2026-11-27 at winget-pkgs a549889c) or the Microsoft Store.",
-        "instructions": "Download the installer from the official website and install it.",
-        "url": "https://freefilesync.org/download.php"
-      },
-      "kind": "application",
-      "removal": "normal",
-      "upgrade": "manual",
-      "validation": {
-        "status": "manual",
-        "checkedAt": "2026-11-27",
-        "method": "FreeFileSync is not in the WinGet community repository (no manifests/f/FreeFileSync folder, rechecked 2026-11-27 at winget-pkgs a549889c) or the Microsoft Store."
       }
     },
     {

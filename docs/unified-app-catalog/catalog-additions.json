@@ -130,6 +130,98 @@
       "scopeEvidence": "The manifest declares Scope: machine",
       "decision": "add",
       "reason": "Email & communication: the official Zoho Mail desktop client (Lite installer). Optional in every profile; no account is configured."
+    },
+    {
+      "id": "urbackup-client",
+      "displayName": "UrBackup Client",
+      "packageIdentifier": "UrBackup.UrBackup.Client",
+      "source": "winget",
+      "method": "winget",
+      "status": "verified",
+      "checkedAt": "2026-12-05",
+      "repository": "microsoft/winget-pkgs",
+      "commit": "e2659d247cef292657675ec1548bb8d728d1bf77",
+      "manifest": {
+        "path": "manifests/u/UrBackup/UrBackup/Client/2.5.32",
+        "latestVersion": "2.5.32",
+        "versionFolders": 8,
+        "lastChangedIn": "9f2d27d9b4f24183ea0da65d4b403f3c5837cbca",
+        "packageName": "UrBackup Client",
+        "publisher": "UrBackup",
+        "license": "AGPL-3.0-or-later",
+        "installerTypes": [
+          "nullsoft",
+          "wix"
+        ],
+        "scopes": [
+          "machine"
+        ],
+        "architectures": [
+          "x86",
+          "x64"
+        ],
+        "installModes": [],
+        "installerHosts": [
+          "hndl.urbackup.org"
+        ],
+        "agreements": false
+      },
+      "silent": true,
+      "silentEvidence": [
+        "InstallerType nullsoft and wix: WinGet passes its own silent switches",
+        "winget show --id UrBackup.UrBackup.Client --exact --source winget (2026-12-05): found, 2.5.32"
+      ],
+      "scope": "machine",
+      "scopeEvidence": "The manifest declares Scope: machine",
+      "decision": "add",
+      "reason": "Backup & Recovery: the client only (UrBackup.UrBackup.Server is never added). Optional in Everyday / Home; no server, backup paths or schedules are configured."
+    },
+    {
+      "id": "veeam-agent",
+      "displayName": "Veeam Agent for Microsoft Windows Free",
+      "packageIdentifier": "Veeam.VeeamAgent",
+      "source": "winget",
+      "method": "winget",
+      "status": "verified",
+      "checkedAt": "2026-12-05",
+      "repository": "microsoft/winget-pkgs",
+      "commit": "e2659d247cef292657675ec1548bb8d728d1bf77",
+      "manifest": {
+        "path": "manifests/v/Veeam/VeeamAgent/13.2.0.151",
+        "latestVersion": "13.2.0.151",
+        "versionFolders": 14,
+        "lastChangedIn": "4c207f475647e97e421a30037b92fe04c1d60b15",
+        "packageName": "Veeam Agent for Microsoft Windows",
+        "publisher": "Veeam",
+        "license": "Freeware",
+        "installerTypes": [
+          "exe"
+        ],
+        "scopes": [
+          "machine"
+        ],
+        "architectures": [
+          "x64"
+        ],
+        "installModes": [
+          "interactive",
+          "silent"
+        ],
+        "installerHosts": [
+          "download2.veeam.com"
+        ],
+        "agreements": true
+      },
+      "silent": true,
+      "silentEvidence": [
+        "InstallerSwitches Silent: /silent /accepteula /acceptthirdpartylicenses /acceptlicensingpolicy /acceptrequiredsoftware (publisher-documented unattended installation)",
+        "InstallerSuccessCodes: 1000",
+        "winget show --id Veeam.VeeamAgent --exact --source winget (2026-12-05): found, 13.2.0.151, agreements: EULA, licensing policy, open-source and required software licenses"
+      ],
+      "scope": "machine",
+      "scopeEvidence": "The manifest declares Scope: machine",
+      "decision": "add",
+      "reason": "Backup & Recovery: Veeam Agent Free (no license key). Optional in Everyday / Home; installed with the special-purpose tier; no backup job is created."
     }
   ]
 }

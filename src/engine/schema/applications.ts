@@ -57,7 +57,7 @@ export const APP_PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
  * saved custom profile keep the revision they were created with, so new defaults never change them
  * silently; adopting the current revision is an explicit action. Absent means 1.
  */
-export const ProfileRevisionSchema = z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]);
+export const ProfileRevisionSchema = z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6)]);
 
 /**
  * Phase 4.2: the customer's devices. Only the kind of device is recorded, never a device name,
