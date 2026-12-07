@@ -9,7 +9,7 @@ function leafPaths(obj: Record<string, unknown>, prefix = ''): string[] {
   const out: string[] = [];
   for (const [k, v] of Object.entries(obj)) {
     const p = prefix ? `${prefix}.${k}` : k;
-    if (['schemaVersion', 'profileName'].includes(p)) continue;
+    if (p === 'schemaVersion') continue;
     if (['bloatware', 'desktop.icons', 'start.folders', 'startMenuOrganizer.categoryNames', 'applications.selection'].includes(p) || Array.isArray(v) || typeof v !== 'object' || v === null) out.push(p);
     else out.push(...leafPaths(v as Record<string, unknown>, p));
   }

@@ -13,7 +13,7 @@ import { clear, download, h } from './dom';
 import { icon, type IconName } from './icons';
 import { codeView } from './code-view';
 import { choicesOf } from './form';
-import { PACKAGE_FILE_NAME } from '../engine/deployment';
+import { PACKAGE_FILE_NAME, packageFileName } from '../engine/deployment';
 import { currentPackage, downloadPackage } from './deployment';
 import { considerations, visibleConsiderations } from '../engine/quick';
 import { officeProduct } from '../engine/office';
@@ -281,6 +281,7 @@ export function renderReview(): ReviewHandle {
   let summaryText = '';
 
   const fileNameLabel = h('span', { class: 'btn-sub' });
+  const packageNameLabel = h('span', { class: 'btn-sub', 'data-testid': 'package-file-name' }, PACKAGE_FILE_NAME);
   const downloadBtn = h(
     'button',
     {
@@ -304,7 +305,7 @@ export function renderReview(): ReviewHandle {
       },
     },
     icon('archive'),
-    h('span', { class: 'btn-stack' }, h('span', { class: 'btn-label' }, 'Download deployment package'), h('span', { class: 'btn-sub' }, PACKAGE_FILE_NAME)),
+    h('span', { class: 'btn-stack' }, h('span', { class: 'btn-label' }, 'Download deployment package'), packageNameLabel),
   );
   const copyBtn = h('button', { type: 'button', class: 'btn wide', onclick: () => current?.xml && copy(current.xml, copyBtn) }, icon('copy'), h('span', { class: 'btn-label' }, 'Copy XML to clipboard'));
   const copySummaryBtn = h('button', { type: 'button', class: 'btn sm', onclick: () => copy(summaryText, copySummaryBtn) }, icon('copy'), h('span', { class: 'btn-label' }, 'Copy summary'));
@@ -396,6 +397,7 @@ export function renderReview(): ReviewHandle {
     update(p, result) {
       current = result;
       currentProfile = p;
+      packageNameLabel.textContent = packageFileName(p);
       clear(considerationsList);
       const cons = visibleConsiderations(considerations(p));
       if (!cons.length) considerationsList.append(h('li', { class: 'empty' }, 'Nothing to consider for this configuration.'));

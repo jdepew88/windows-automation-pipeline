@@ -3,6 +3,7 @@ import bootstrapSource from './scripts/WinGetBootstrap.ps1?raw';
 import installerSource from './scripts/Install-ApplicationEngine.ps1?raw';
 import migrationSource from '../migration/scripts/WdbMigration.ps1?raw';
 import type { Profile } from '../schema/profile';
+import { deploymentName } from '../naming';
 import { DOWNLOAD_FIRST_DEFAULTS, type AdditionalItem, type DownloadFirst } from '../schema/applications';
 import { DATA_ROOT, RESULT_FILE as WU_RESULT_FILE, TASK_NAME as WU_TASK_NAME, TASK_PATH, type DeploymentAsset } from '../windows-update';
 import { allProfiles, installable, manualItems, resolveSelection, type PlannedPackage, type SelectionResult } from './selection';
@@ -531,7 +532,7 @@ export function applicationAssets(p: Profile): DeploymentAsset[] {
   const mainRefs = sel.packages.filter((x) => !lastKeys.has(x.key)).map((x) => x.ref);
   const effective = {
     id: 'deployment-selection',
-    name: p.profileName ? `${p.profileName}: application selection` : 'Application selection',
+    name: `${deploymentName(p)}: application selection`,
     category: 'custom' as const,
     description: `Effective, flattened selection of this deployment (${sel.activeProfiles.map((id) => allProfiles(p.applications.selection).find((x) => x.id === id)?.name ?? id).join(', ') || 'no profiles'} + individual changes): exactly the applications in the installation plan.`.slice(0, 500),
     builtin: false,

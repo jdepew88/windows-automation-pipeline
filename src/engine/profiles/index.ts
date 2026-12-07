@@ -2,6 +2,7 @@ import ownerDefaultJson from '../../../profiles/owner-default.json';
 import { catalogRemovals, resolveSelection } from '../applications/selection';
 import { ProfileSchema, SCHEMA_VERSION, type Profile } from '../schema/profile';
 import { migrate } from './migrations';
+import { deploymentName, isAutomaticDeploymentName } from '../naming';
 
 /** Owner defaults, validated once at module load so a broken JSON file fails loudly. */
 const OWNER_DEFAULT: Profile = ProfileSchema.parse(ownerDefaultJson);
@@ -13,6 +14,8 @@ export function ownerDefaults(): Profile {
 
 export interface ImportResult {
   profile?: Profile;
+  /** The schema version the file was saved with (when it states one). */
+  fromVersion?: number;
   errors: { path: string; message: string }[];
   warnings: string[];
 }
@@ -81,9 +84,10 @@ export function importProfile(text: string): ImportResult {
   if (!isPlainObject(raw)) {
     return { errors: [{ path: '', message: 'Profile must be a JSON object.' }], warnings: [] };
   }
+  const fromVersion = typeof raw.schemaVersion === 'number' ? raw.schemaVersion : undefined;
   const migrated = migrate(raw);
   if (!migrated.ok) {
-    return { errors: [{ path: 'schemaVersion', message: migrated.error }], warnings: [] };
+    return { errors: [{ path: 'schemaVersion', message: migrated.error }], warnings: [], fromVersion };
   }
   const warnings = [...migrated.notes];
   const filled: string[] = [];
@@ -98,8 +102,12 @@ export function importProfile(text: string): ImportResult {
     return {
       errors: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
       warnings,
+      fromVersion,
     };
   }
+  // 2026-12-06: a name that only repeats the template ("Owner default") or the computer name is
+  // automatic, so the deployment keeps following its computer name; a name of its own is kept.
+  if (isAutomaticDeploymentName(parsed.data.profileName, parsed.data.accounts)) parsed.data.profileName = '';
   // Schema 16: applications that are no longer in the WDB catalog are named (kept, never installed, never substituted).
   const removed = catalogRemovals(resolveSelection(parsed.data.applications.selection));
   if (removed.message) warnings.push(removed.message);
@@ -109,7 +117,7 @@ export function importProfile(text: string): ImportResult {
   if (missing.length) {
     warnings.push(`Passwords were left out of this profile when it was saved: enter ${missing.map((x) => REDACTED_LABEL[x]).join(' and ')} again before generating a package (or choose "no password" or another connection on purpose).`);
   }
-  return { profile: parsed.data, errors: [], warnings };
+  return { profile: parsed.data, errors: [], warnings, fromVersion };
 }
 
 export interface ExportOptions {
@@ -177,5 +185,6 @@ export function exportProfile(profile: Profile, options: ExportOptions = {}): st
     if (still.length) out.redactedSecrets = still;
     else delete out.redactedSecrets;
   }
-  return JSON.stringify({ ...out, schemaVersion: SCHEMA_VERSION }, null, 2) + '\n';
+  // The file carries the deployment's name (automatic: the computer name), not the template's.
+  return JSON.stringify({ ...out, schemaVersion: SCHEMA_VERSION, profileName: deploymentName(out) }, null, 2) + '\n';
 }

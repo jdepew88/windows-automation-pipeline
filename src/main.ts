@@ -1,7 +1,8 @@
 import './styles.css';
 import { generate, type GenerateResult } from './engine/pipeline';
 import { exportProfile, hasSecrets, importProfile, ownerDefaults } from './engine/profiles';
-import { resolveIdentity } from './engine/naming';
+import { deploymentFileBase, deploymentName, resolveIdentity } from './engine/naming';
+import { resolveSelection } from './engine/applications/selection';
 import type { Profile } from './engine/schema/profile';
 import { SCHEMA_VERSION } from './engine/schema/profile';
 import type { SettingDef } from './engine/settings/types';
@@ -82,31 +83,70 @@ const fileInput = h('input', {
     const file = fileInput.files?.[0];
     fileInput.value = '';
     if (!file) return;
-    const r = importProfile(await file.text());
-    if (!r.profile) {
-      showNotice('error', `Could not import ${file.name}`, r.errors.map((e) => (e.path ? `${e.path}: ${e.message}` : e.message)));
-      return;
-    }
-    // Schema 12: a profile from an older version is previewed first: the migration report says what
-    // changes, and nothing is replaced until it is accepted.
-    let version = SCHEMA_VERSION;
+    let text: string;
     try {
-      version = Number((JSON.parse(await file.text()) as { schemaVersion?: unknown }).schemaVersion) || SCHEMA_VERSION;
-    } catch {
-      /* parsed above */
-    }
-    const imported = r.profile;
-    if (version < SCHEMA_VERSION) {
-      showNotice('info', `Migration report: ${file.name} was saved by an older version (profile schema ${version}, current ${SCHEMA_VERSION})`, [...r.warnings, 'Explicit settings are kept; only fields the older version did not have are added. Nothing changes until you accept.'], [
-        { label: 'Use the imported profile', run: () => { store.replace(imported); showNotice('info', `Imported ${file.name}`, r.warnings); } },
-        { label: 'Keep the current configuration', run: () => (notice.hidden = true) },
-      ]);
+      text = await file.text();
+    } catch (e) {
+      showNotice('error', `Could not read ${file.name}`, [(e as Error).message, 'Your current configuration is unchanged.']);
       return;
     }
-    store.replace(imported);
-    showNotice('info', `Imported ${file.name}`, r.warnings);
+    const r = importProfile(text);
+    if (!r.profile) {
+      showNotice('error', `Could not import ${file.name}`, [...r.errors.map((e) => (e.path ? `${e.path}: ${e.message}` : e.message)), 'Your current configuration is unchanged.']);
+      return;
+    }
+    applyImport(file.name, r.profile, r.warnings, r.fromVersion);
   },
 });
+
+/**
+ * 2026-12-06: a valid profile replaces the whole configuration at once, in Quick Deployment and in
+ * Advanced Configuration alike (before, a profile from an older version waited for a confirmation
+ * shown only in Advanced, so in Quick Deployment nothing happened). The confirmation names the
+ * deployment, what the migration added and what still needs attention; "Undo import" puts the
+ * previous configuration back.
+ */
+function applyImport(fileName: string, imported: Profile, warnings: string[], fromVersion: number | undefined): void {
+  const previous = structuredClone(store.get());
+  replaceAll(imported);
+  const p = store.get();
+  const id = resolveIdentity(p.accounts);
+  const result = generate(p);
+  const errors = result.issues.filter((i) => i.severity === 'error');
+  const apps = p.applications.enabled ? resolveSelection(p.applications.selection).packages.length : 0;
+  const lines = [
+    `Restored the complete configuration${fromVersion !== undefined && fromVersion < SCHEMA_VERSION ? `, saved by an earlier version (profile schema ${fromVersion}, now ${SCHEMA_VERSION}): settings you chose are kept, and settings that version did not have are added as noted below` : ''}.`,
+    [p.accounts.accountMode === 'unattendedLocal' ? `Local account ${id.username || '—'}` : null, `computer ${id.computerName ?? 'named by Windows'}`, `${apps} application${apps === 1 ? '' : 's'}`].filter(Boolean).join(' · '),
+    // The validation errors below already ask for any password that was left out.
+    ...warnings.filter((w) => !errors.length || !w.startsWith('Passwords were left out')),
+    errors.length
+      ? `Before downloading: ${errors.map((e) => e.message).join(' ')}`
+      : 'Nothing else needs attention: review the deployment and download it.',
+  ];
+  showNotice('info', `Imported ${fileName}: ${deploymentName(p)}`, lines, [
+    { label: errors.length ? 'Fix and review' : 'Review & download', run: () => { notice.hidden = true; openReview(); } },
+    { label: 'Undo import', run: () => { replaceAll(previous); showNotice('info', 'Import undone', ['The previous configuration is back.']); } },
+  ]);
+}
+
+/**
+ * Replaces the whole configuration. Fields keep what is typed into them while they have the focus,
+ * so the focus leaves first (Safari keeps it in a text field when a button is clicked): every field
+ * then shows the replaced configuration.
+ */
+function replaceAll(p: Profile): void {
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  store.replace(p);
+}
+
+/** Final Review in the current mode (Quick Deployment stops at the first step that needs attention). */
+function openReview(): void {
+  if (mode === 'quick') wizard.go('review');
+  else {
+    history.pushState(null, '', '#section-review');
+    route('#section-review', true);
+  }
+}
 
 const includeSecrets = h('input', { type: 'checkbox', id: 'include-secrets', 'data-testid': 'include-secrets' });
 
@@ -180,7 +220,7 @@ const header = h(
           title: 'Export this configuration as a profile JSON file',
           onclick: () => {
             const p = store.get();
-            download(`${(p.profileName || 'profile').replace(/[^\w.-]+/g, '-')}.json`, exportProfile(p, { includeSecrets: includeSecrets.checked }), 'application/json');
+            download(`${deploymentFileBase(deploymentName(p))}.json`, exportProfile(p, { includeSecrets: includeSecrets.checked }), 'application/json');
             if (!includeSecrets.checked && hasSecrets(p)) showNotice('info', 'Exported without passwords', ['Account and Wi-Fi passwords were left out. Tick "Include passwords" to keep them.']);
           },
         },
@@ -205,7 +245,7 @@ const header = h(
           title: 'Reset every setting to the owner defaults',
           onclick: () => {
             if (confirm('Reset every setting to the owner defaults? Unsaved changes are lost.')) {
-              store.replace(ownerDefaults());
+              replaceAll(ownerDefaults());
               showNotice('info', 'Reset to owner defaults');
             }
           },
@@ -362,6 +402,9 @@ function setMode(m: Mode, opts: { route?: boolean } = {}): void {
   for (const b of modeSwitch.querySelectorAll<HTMLButtonElement>('button')) b.setAttribute('aria-pressed', String(b.dataset.mode === m));
   // Only one of the two editors is in the document at a time, so ids and test ids stay unique;
   // both edit the same store, so nothing is lost by switching.
+  // Notices (import results and errors) sit above whichever editor is shown.
+  if (m === 'quick') wizardShell.prepend(notice);
+  else main.prepend(notice);
   if (m === 'quick') {
     if (!wizardShell.contains(wizard.el)) wizardShell.append(wizard.el);
     wizard.update(store.get(), generate(store.get()));

@@ -124,7 +124,7 @@ Without Wi-Fi credentials and without Ethernet, the required **No internet conne
 ## The deployment ZIP
 
 ```text
-windows-deployment-package.zip
+Joe-Desktop-deployment-package.zip   named after the deployment (Output › Deployment name; automatic: the computer name)
 ├── autounattend.xml                  Windows Setup answer file
 ├── WindowsDeployment\                the deployment folder (scripts, configuration, recovery, monitoring)
 └── Windows-Deployment-Builder.json   the reusable configuration profile
