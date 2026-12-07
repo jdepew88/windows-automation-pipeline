@@ -678,7 +678,7 @@ test('deployment package: ZIP built offline in the browser, answer file at the r
   await appBox(page, '7zip').uncheck();
   await context.setOffline(true);
   await go(page, 'deployment');
-  await expect(page.getByTestId('package-status')).toContainText('Ready: windows-deployment-package.zip');
+  await expect(page.getByTestId('package-status')).toContainText('Ready: Alex-Desktop-deployment-package.zip');
   await expect(page.getByTestId('package-contents')).toContainText('WindowsDeployment/setup.cmd');
   await expect(page.getByTestId('package-contents')).toContainText('WindowsDeployment/scripts/bootstrap/Initialize-Deployment.ps1');
   // Schema 14: the driver stage is opt-in (Windows handles drivers by default).
@@ -687,7 +687,7 @@ test('deployment package: ZIP built offline in the browser, answer file at the r
   await expect(page.getByTestId('package-stages').locator('[data-stage="applications"]')).toContainText('signed-in user');
 
   const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('#section-deployment [data-action="download-package"]').click()]);
-  expect(dl.suggestedFilename()).toBe('windows-deployment-package.zip');
+  expect(dl.suggestedFilename()).toBe('Alex-Desktop-deployment-package.zip');
   const entries = readZip(new Uint8Array(await readFile((await dl.path())!)));
   const files = new Map(entries.map((e) => [e.path, new TextDecoder().decode(e.data)]));
   expect(entries[0]!.path).toBe('autounattend.xml');

@@ -24,7 +24,7 @@ async function next(page: Page, where: 'top' | 'bottom' = 'top') {
 
 async function readPackage(page: Page) {
   const [dl] = await Promise.all([page.waitForEvent('download'), wiz(page).locator('[data-action="wiz-generate"]').click()]);
-  expect(dl.suggestedFilename()).toBe('windows-deployment-package.zip');
+  expect(dl.suggestedFilename()).toMatch(/^[\w.-]+-deployment-package\.zip$/);
   const { readZip } = await import('../../src/engine/deployment/zip');
   const entries = readZip(new Uint8Array(await readFile((await dl.path())!)));
   const text = (path: string) => new TextDecoder().decode(entries.find((e) => e.path === path)!.data);
@@ -420,7 +420,7 @@ test('Wi-Fi in Advanced: SSID and password on the same page, masked, consent bef
   await page.locator('#section-deployment [data-action="download-package"]').click();
   expect(asked).toBe(1);
   const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('#section-deployment [data-action="download-package"]').click()]);
-  expect(dl.suggestedFilename()).toBe('windows-deployment-package.zip');
+  expect(dl.suggestedFilename()).toMatch(/^[\w.-]+-deployment-package\.zip$/);
   expect(asked).toBe(2);
   // Confirmed once per session: no third question.
   await Promise.all([page.waitForEvent('download'), page.locator('#section-deployment [data-action="download-xml-only"]').click()]);

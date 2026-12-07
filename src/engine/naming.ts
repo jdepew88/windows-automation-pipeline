@@ -117,14 +117,51 @@ export interface Identity {
   serialPrefix?: string;
 }
 
-export function resolveIdentity(a: {
+export interface IdentityInput {
   personName: string;
   usernameMode: 'derived' | 'custom';
   customUsername: string;
   computerNameMode: 'derived' | 'custom' | 'random' | 'serial';
   customComputerName: string;
   deviceType?: DeviceType;
-}): Identity {
+}
+
+// Saved deployment name ---------------------------------------------------------------------------
+// The name of a saved deployment (profileName) is separate from the starting template (the owner
+// defaults), the person's name, the local account and the computer name. Empty means automatic: the
+// deployment is named after its computer (Joe-Desktop), and follows it when the name or device
+// changes. "Owner default" is what profiles saved before 2026-12-06 carry: the template's name, not a
+// name anybody chose, so it counts as automatic too.
+
+/** Names that only name the starting template. */
+const TEMPLATE_NAMES = new Set(['', 'owner default']);
+/** The name when there is no person or computer name yet. */
+export const FALLBACK_DEPLOYMENT_NAME = 'Windows-Deployment';
+
+/** The automatic deployment name: the computer name, or the suggested one when Windows picks it at random or from the serial number. */
+export function automaticDeploymentName(a: IdentityInput): string {
+  const id = resolveIdentity(a);
+  const computer = a.computerNameMode === 'derived' || a.computerNameMode === 'custom' ? id.computerName?.trim() : '';
+  return computer || deriveComputerName(a.personName, a.deviceType ?? 'unspecified') || FALLBACK_DEPLOYMENT_NAME;
+}
+
+/** True when a saved name is not a choice of its own: empty, the template name, or the automatic name itself. */
+export function isAutomaticDeploymentName(name: string, a: IdentityInput): boolean {
+  const n = name.trim().toLowerCase();
+  return TEMPLATE_NAMES.has(n) || n === automaticDeploymentName(a).toLowerCase();
+}
+
+/** The deployment's name: the one chosen, else the automatic one. */
+export function deploymentName(p: { profileName: string; accounts: IdentityInput }): string {
+  return TEMPLATE_NAMES.has(p.profileName.trim().toLowerCase()) ? automaticDeploymentName(p.accounts) : p.profileName.trim();
+}
+
+/** A deployment name as a file name part (Joe-Desktop, Joe-s-Laptop). */
+export function deploymentFileBase(name: string): string {
+  return toAsciiBase(name).replace(/[^\w.-]+/g, '-').replace(/-{2,}/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 80).replace(/[-.]+$/, '') || FALLBACK_DEPLOYMENT_NAME;
+}
+
+export function resolveIdentity(a: IdentityInput): Identity {
   const displayName = deriveDisplayName(a.personName);
   const username = a.usernameMode === 'custom' ? a.customUsername : deriveUsername(a.personName);
   const device = a.deviceType ?? 'unspecified';

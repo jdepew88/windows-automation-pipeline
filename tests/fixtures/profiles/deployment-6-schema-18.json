@@ -1,0 +1,652 @@
+{
+  "schemaVersion": 18,
+  "profileName": "Owner default",
+  "setup": {
+    "languageMode": "unattended",
+    "imageLanguage": "en-US",
+    "userLocale": "en-US",
+    "keyboard": "00000409",
+    "geoLocation": "244",
+    "editionMode": "genericKey",
+    "editionId": "pro",
+    "customProductKey": "",
+    "diskMode": "interactive",
+    "bypassTpmCheck": true,
+    "bypassCpuCheck": true,
+    "bypassSecureBootCheck": true,
+    "bypassNetworkCheck": true,
+    "processorArchitectures": [
+      "amd64"
+    ],
+    "timeZoneMode": "implicit",
+    "timeZone": "Eastern Standard Time",
+    "useConfigurationSet": false,
+    "useNarrator": false,
+    "hidePowerShellWindows": false,
+    "showSetupStatus": true,
+    "keepSensitiveFiles": true
+  },
+  "accounts": {
+    "accountMode": "unattendedLocal",
+    "personName": "Joe",
+    "usernameMode": "derived",
+    "customUsername": "",
+    "accountGroup": "Administrators",
+    "password": "",
+    "noInitialPassword": false,
+    "autoLogon": "deploymentOnly",
+    "obscurePasswords": true,
+    "hideOnlineAccountScreens": true,
+    "computerNameMode": "derived",
+    "customComputerName": "",
+    "deviceType": "desktop",
+    "touchscreen": "no",
+    "lockoutMode": "default",
+    "lockoutThreshold": 10,
+    "lockoutDuration": 10,
+    "lockoutWindow": 10,
+    "passwordExpirationMode": "default",
+    "maxPasswordAge": 42
+  },
+  "security": {
+    "uacLevel": "noDim",
+    "disableSmartScreen": false,
+    "disableSmartAppControl": false,
+    "systemRestore": "enable",
+    "preventDeviceEncryption": false,
+    "enableRemoteDesktop": false,
+    "processAudit": "disabled",
+    "disableInsiderBuilds": false,
+    "appLockerMode": "none",
+    "appLockerPolicyXml": ""
+  },
+  "privacy": {
+    "expressSettings": "disableAll",
+    "diagnosticData": "required",
+    "disableAdvertisingId": true,
+    "disableTailoredExperiences": true,
+    "disableInkingTypingCollection": true,
+    "disableLocation": true,
+    "disableAppSuggestions": true,
+    "disableBingResults": true,
+    "disableCopilot": true,
+    "disableRecall": true,
+    "disableSearchHistory": true,
+    "disableActivityHistory": true
+  },
+  "updates": {
+    "mode": "notifyInstall",
+    "excludeDrivers": false,
+    "preventAutomaticReboot": false
+  },
+  "windowsUpdate": {
+    "enabled": true,
+    "drivers": "resolveMissing",
+    "lifecycle": "untilFinalization",
+    "recheckIntervalHours": 3,
+    "featureUpdates": "skip",
+    "optionalUpdates": "install",
+    "previewUpdates": true,
+    "microsoftUpdate": false,
+    "maxReboots": 10,
+    "maxAttemptsPerUpdate": 3,
+    "maxRuntimeHours": 6,
+    "networkWaitMinutes": 15,
+    "confirmationScans": 1,
+    "resetComponentsOnce": true,
+    "rebootWarningSeconds": 60,
+    "excludedKbs": ""
+  },
+  "applications": {
+    "enabled": true,
+    "selection": {
+      "profiles": [],
+      "selectedProfiles": [
+        "core",
+        "everyday",
+        "music",
+        "gaming",
+        "student-office",
+        "creator",
+        "developer",
+        "network-engineer",
+        "remote-support"
+      ],
+      "devices": {
+        "phone": "iphone",
+        "ipad": false,
+        "extraIphone": true,
+        "androidTablet": true
+      },
+      "added": [
+        {
+          "packageIdentifier": "Malwarebytes.Malwarebytes",
+          "source": "winget",
+          "displayName": "Malwarebytes",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "JGraph.Draw",
+          "source": "winget",
+          "displayName": "draw.io",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Notion.Notion",
+          "source": "winget",
+          "displayName": "Notion",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Balena.Etcher",
+          "source": "winget",
+          "displayName": "balenaEtcher",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Ventoy.Ventoy",
+          "source": "winget",
+          "displayName": "Ventoy",
+          "version": "",
+          "scope": "machine"
+        },
+        {
+          "packageIdentifier": "WinMerge.WinMerge",
+          "source": "winget",
+          "displayName": "WinMerge",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "CrystalDewWorld.CrystalDiskMark",
+          "source": "winget",
+          "displayName": "CrystalDiskMark",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Ridgecrop.guiformat",
+          "source": "winget",
+          "displayName": "FAT32 Format (guiformat)",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "SDAssociation.SDMemoryCardFormatter",
+          "source": "winget",
+          "displayName": "SD Card Formatter",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Tailscale.Tailscale",
+          "source": "winget",
+          "displayName": "Tailscale",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Postman.Postman",
+          "source": "winget",
+          "displayName": "Postman",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Neovim.Neovim",
+          "source": "winget",
+          "displayName": "Neovim",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Microsoft.VisualStudio.Community",
+          "source": "winget",
+          "displayName": "Visual Studio Community",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Anthropic.Claude",
+          "source": "winget",
+          "displayName": "Claude Desktop",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Anthropic.ClaudeCode",
+          "source": "winget",
+          "displayName": "Claude Code (CLI)",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Microsoft.WSL",
+          "source": "winget",
+          "displayName": "Windows Subsystem for Linux",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Docker.DockerDesktop",
+          "source": "winget",
+          "displayName": "Docker Desktop",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Playnite.Playnite",
+          "source": "winget",
+          "displayName": "Playnite",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "ElectronicArts.EADesktop",
+          "source": "winget",
+          "displayName": "EA app",
+          "version": "",
+          "scope": ""
+        },
+        {
+          "packageIdentifier": "Guru3D.Afterburner",
+          "source": "winget",
+          "displayName": "MSI Afterburner",
+          "version": "",
+          "scope": ""
+        }
+      ],
+      "removed": [
+        "winget:thedocumentfoundation.libreoffice",
+        "winget:digitalscholar.zotero",
+        "winget:mozilla.thunderbird",
+        "winget:anki.anki",
+        "winget:crystaldewworld.crystaldiskinfo"
+      ],
+      "profileRevision": 3,
+      "addedWith": {
+        "winget:malwarebytes.malwarebytes": [
+          "everyday"
+        ],
+        "winget:jgraph.draw": [
+          "student-office",
+          "developer"
+        ],
+        "winget:notion.notion": [
+          "student-office"
+        ],
+        "winget:balena.etcher": [
+          "network-engineer"
+        ],
+        "winget:ventoy.ventoy": [
+          "network-engineer"
+        ],
+        "winget:winmerge.winmerge": [
+          "developer",
+          "network-engineer"
+        ],
+        "winget:crystaldewworld.crystaldiskmark": [
+          "network-engineer"
+        ],
+        "winget:ridgecrop.guiformat": [
+          "network-engineer"
+        ],
+        "winget:sdassociation.sdmemorycardformatter": [
+          "network-engineer"
+        ],
+        "winget:tailscale.tailscale": [
+          "network-engineer"
+        ],
+        "winget:postman.postman": [
+          "developer"
+        ],
+        "winget:neovim.neovim": [
+          "developer"
+        ],
+        "winget:microsoft.visualstudio.community": [
+          "developer"
+        ],
+        "winget:anthropic.claude": [
+          "student-office",
+          "developer"
+        ],
+        "winget:anthropic.claudecode": [
+          "developer"
+        ],
+        "winget:microsoft.wsl": [
+          "developer"
+        ],
+        "winget:docker.dockerdesktop": [
+          "developer"
+        ],
+        "winget:playnite.playnite": [
+          "gaming"
+        ],
+        "winget:electronicarts.eadesktop": [
+          "gaming"
+        ],
+        "winget:guru3d.afterburner": [
+          "gaming"
+        ]
+      }
+    },
+    "coordination": "concurrent",
+    "restartPolicy": "whenRequired",
+    "registerAppInstaller": true,
+    "onlineRepair": false,
+    "maxReboots": 3,
+    "maxAttemptsPerPackage": 3,
+    "packageTimeoutMinutes": 30,
+    "networkWaitMinutes": 15,
+    "maxRuntimeHours": 8,
+    "waitForUpdatesHours": 8,
+    "rebootWarningSeconds": 60,
+    "recovery": {
+      "automaticRetry": true,
+      "continueAfterFailure": true,
+      "includeRecoveryTool": true
+    },
+    "downloadFirst": {
+      "enabled": true,
+      "prefetchDuringUpdates": true,
+      "installFromCache": true,
+      "concurrentDownloads": 3,
+      "maxCacheGB": 20,
+      "reserveFreeGB": 15,
+      "downloadTimeoutMinutes": 30
+    }
+  },
+  "additionalSoftware": {
+    "items": []
+  },
+  "migration": {
+    "enabled": false,
+    "source": null,
+    "decisions": [],
+    "backup": null,
+    "settings": [],
+    "followUps": []
+  },
+  "drivers": {
+    "enabled": false,
+    "useWindowsUpdate": true,
+    "resolveMissing": true,
+    "includeOfflinePackages": true,
+    "optionalReplacements": "never",
+    "reportUnresolved": true,
+    "networkBootstrap": true,
+    "maxReboots": 2,
+    "bundle": null,
+    "verifiedPackages": [],
+    "approvals": [],
+    "hardware": null
+  },
+  "display": {
+    "optimizeScaling": true,
+    "rule": "fixed",
+    "fixedPercent": 125
+  },
+  "health": {
+    "enabled": true,
+    "technicianReport": true,
+    "customerReport": true,
+    "keepHistory": true,
+    "storageObservations": true,
+    "openReportAfterDeployment": true,
+    "networkRequirement": "auto",
+    "optionalApps": [],
+    "customerNotes": ""
+  },
+  "monitoring": {
+    "enabled": true,
+    "lanAccess": false,
+    "port": 8765
+  },
+  "office": {
+    "product": "none",
+    "removeMsiOffice": false,
+    "excludeOneNote": true
+  },
+  "activation": {
+    "windows": "none",
+    "windowsMethod": "digitalLicense",
+    "windowsKmsHost": "",
+    "office": "none",
+    "officeMethod": "kms",
+    "officeKmsHost": ""
+  },
+  "system": {
+    "disableFastStartup": true,
+    "disableErrorReporting": true,
+    "powerShellExecutionPolicy": "remoteSigned",
+    "hardenSystemDriveAcl": false,
+    "enableLongPaths": false,
+    "deleteJunctions": false,
+    "disableLastAccess": false,
+    "turnOffSystemSounds": false,
+    "deleteWindowsOld": true,
+    "disableAutomaticRestartSignOn": false,
+    "disableWpbt": false,
+    "preventDeviceApps": true,
+    "disablePointerPrecision": true,
+    "hideEdgeFirstRun": true,
+    "disableEdgeStartupBoost": true,
+    "makeEdgeUninstallable": false,
+    "preventSleepDuringDeployment": true,
+    "removePrintToPdf": true,
+    "removeOneNotePrinter": true,
+    "removeXpsWriter": true,
+    "printFeatures": {
+      "internetPrinting": "unchanged",
+      "lpdService": "disable",
+      "lprPortMonitor": "disable",
+      "faxAndScan": "disable"
+    },
+    "optionalFeatures": {
+      "virtualMachinePlatform": "enable",
+      "windowsSubsystemForLinux": "enable",
+      "remoteDifferentialCompression": "unchanged",
+      "smbDirect": "unchanged",
+      "workFoldersClient": "unchanged",
+      "netFx3": "unchanged"
+    },
+    "systemDriveLabel": "Windows SSD"
+  },
+  "explorer": {
+    "showFileExtensions": true,
+    "hiddenFiles": "showHidden",
+    "launchToThisPC": true,
+    "classicContextMenu": false,
+    "hideInfoTip": false,
+    "removeShortcutArrows": true,
+    "showEndTask": true,
+    "hideRecentInHome": true,
+    "hideFrequentFolders": true
+  },
+  "taskbar": {
+    "leftAlign": true,
+    "search": "icon",
+    "hideTaskView": false,
+    "disableWidgets": true,
+    "showAllTrayIcons": false,
+    "icons": "empty",
+    "customLayoutXml": ""
+  },
+  "desktop": {
+    "deleteEdgeShortcut": true,
+    "iconsMode": "custom",
+    "icons": {
+      "ControlPanel": false,
+      "Desktop": false,
+      "Documents": false,
+      "Downloads": false,
+      "Gallery": false,
+      "Home": false,
+      "Music": false,
+      "Network": false,
+      "Pictures": false,
+      "RecycleBin": true,
+      "ThisPC": false,
+      "UserFiles": false,
+      "Videos": false
+    }
+  },
+  "start": {
+    "pinsMode": "essentials",
+    "pinsJson": "",
+    "foldersMode": "custom",
+    "folders": {
+      "Documents": false,
+      "Downloads": true,
+      "FileExplorer": false,
+      "Music": false,
+      "Network": false,
+      "PersonalFolder": true,
+      "Pictures": true,
+      "Settings": true,
+      "Videos": false
+    },
+    "hideRecentFiles": true,
+    "hideRecommendations": true,
+    "hideRecentlyAddedApps": true,
+    "hideMostUsedApps": true,
+    "hideRecommendedSection": false,
+    "allAppsView": "list"
+  },
+  "startMenuOrganizer": {
+    "enabled": true,
+    "mode": "categorize",
+    "grouping": "category",
+    "removeUninstallers": true,
+    "removeDocumentation": true,
+    "removeWebsiteLinks": true,
+    "removePromotional": true,
+    "removeLicenseReadme": true,
+    "removeReleaseNotes": true,
+    "removeDuplicates": true,
+    "flattenSingleAppFolders": true,
+    "flattenPublisherFolders": true,
+    "removeEmptyFolders": true,
+    "simplifyNames": true,
+    "removePublisherPrefixes": true,
+    "preserveCollections": true,
+    "aggressiveCleanup": true,
+    "sortPrefix": "",
+    "categoryNames": {}
+  },
+  "startupCleanup": {
+    "enabled": true,
+    "exceptions": ""
+  },
+  "personalization": {
+    "visualEffects": "default",
+    "stickyKeys": "default"
+  },
+  "bloatware": {
+    "3DViewer": "remove",
+    "BingSearch": "remove",
+    "Calculator": "keep",
+    "Camera": "remove",
+    "Clipchamp": "remove",
+    "Clock": "remove",
+    "Copilot": "remove",
+    "Cortana": "remove",
+    "DevHome": "keep",
+    "Family": "untouched",
+    "FeedbackHub": "remove",
+    "GameAssist": "untouched",
+    "GetHelp": "remove",
+    "GetStarted": "remove",
+    "Handwriting": "untouched",
+    "InternetExplorer": "untouched",
+    "MailCalendar": "untouched",
+    "Maps": "remove",
+    "MathInputPanel": "untouched",
+    "MediaFeatures": "untouched",
+    "MixedReality": "remove",
+    "News": "remove",
+    "Notepad": "untouched",
+    "NotepadClassic": "untouched",
+    "Office365": "remove",
+    "OneDrive": "remove",
+    "OneNote": "remove",
+    "OneSync": "untouched",
+    "OpenSSHClient": "untouched",
+    "Outlook": "remove",
+    "Paint": "untouched",
+    "Paint3D": "keep",
+    "People": "remove",
+    "Photos": "keep",
+    "PowerAutomate": "keep",
+    "PowerShell2": "untouched",
+    "PowerShellISE": "untouched",
+    "QuickAssist": "remove",
+    "RdpClient": "remove",
+    "Recall": "remove",
+    "Skype": "remove",
+    "SnippingTool": "keep",
+    "Solitaire": "remove",
+    "Speech": "untouched",
+    "StepsRecorder": "untouched",
+    "StickyNotes": "remove",
+    "Store": "keep",
+    "Teams": "remove",
+    "ToDo": "remove",
+    "VoiceRecorder": "keep",
+    "Wallet": "remove",
+    "Weather": "remove",
+    "WindowsBackup": "keep",
+    "WindowsHello": "untouched",
+    "WindowsMediaPlayer": "remove",
+    "WindowsTerminal": "untouched",
+    "WordPad": "untouched",
+    "XboxApp": "keep",
+    "XboxGameBar": "keep",
+    "XboxIdentityProvider": "keep",
+    "YourPhone": "keep",
+    "ZuneMusic": "remove",
+    "ZuneVideo": "remove"
+  },
+  "virtualization": {
+    "disableCoreIsolation": false,
+    "vboxGuestAdditions": false,
+    "vmwareTools": false,
+    "virtioGuestTools": false,
+    "parallelsTools": false
+  },
+  "wifi": {
+    "connection": "wifi",
+    "mode": "parameters",
+    "ssid": "ExampleNet-5G",
+    "password": "",
+    "passwordConfirm": "",
+    "authentication": "WPA2PSK",
+    "nonBroadcast": false,
+    "connectAutomatically": true,
+    "profileXml": ""
+  },
+  "scripts": {
+    "system": [],
+    "defaultUser": [],
+    "firstLogon": [],
+    "userOnce": [],
+    "restartExplorer": false
+  },
+  "advancedXml": {
+    "components": []
+  },
+  "output": {
+    "answerFileName": "autounattend.xml",
+    "profileSecrets": "omit"
+  },
+  "deferred": {
+    "installPowerShell7": true
+  },
+  "redactedSecrets": [
+    "wifi.password"
+  ]
+}

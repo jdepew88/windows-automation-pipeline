@@ -412,7 +412,7 @@ export function migrate(
     return { ok: false, error: 'Missing or invalid "schemaVersion"; this does not look like a Windows Deployment Builder profile.' };
   }
   if (version > target) {
-    return { ok: false, error: `Profile schema version ${version} is newer than this app supports (${target}). Update the app.` };
+    return { ok: false, error: `This file was saved by a newer version of Windows Deployment Builder (profile schema ${version}; this page supports up to ${target}). Reload the page to get the latest version, then import it again.` };
   }
   let value = structuredClone(input);
   const notes: string[] = [];

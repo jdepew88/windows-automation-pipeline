@@ -17,7 +17,7 @@ import type { GenContext } from '../context';
 import type { GenerateResult } from '../pipeline';
 import type { Profile } from '../schema/profile';
 import { lookup } from '../../data';
-import { resolveIdentity } from '../naming';
+import { deploymentFileBase, deploymentName, resolveIdentity } from '../naming';
 import { exportProfile, hasSecrets } from '../profiles';
 import { orchestrationAsset } from '../orchestration';
 import { DATA_ROOT, EMBEDDED_UPDATE_FILES, ENGINE_VERSION, POLICY_RESULT_FILE, TASK_NAME, TASK_PATH, ongoingPolicyDeferred, resolveDrivers, updateEngineAssets } from '../windows-update';
@@ -57,6 +57,8 @@ import { activationActive, activationFiles, activationNeedsTechnician, activatio
 export const DEPLOYMENT_VERSION = '1.3.0';
 export const PACKAGE_DIR = 'WindowsDeployment';
 export const PACKAGE_FILE_NAME = 'windows-deployment-package.zip';
+/** 2026-12-06: the ZIP is named after the deployment (Joe-Desktop-deployment-package.zip); the files inside keep their fixed names. */
+export const packageFileName = (p: Profile): string => `${deploymentFileBase(deploymentName(p))}-deployment-package.zip`;
 /**
  * Schema 12: the reusable WDB profile at the root of every ZIP, beside the answer file and the
  * deployment folder. Not a Windows Setup answer file: import it on the website to edit and generate
@@ -868,7 +870,7 @@ export function buildDeploymentPackage(p: Profile, result: GenerateResult): Depl
   if (manifest.applications.packages.some((x) => x.requiresAttention)) warnings.push('Some selected applications are unresolved or need interaction; they are reported for follow-up and not installed automatically.');
   if (driversActive(p) && p.drivers.bundle && p.drivers.includeOfflinePackages) warnings.push(`The offline driver bundle ${p.drivers.bundle.folderName} is not part of this ZIP: after extracting the ZIP, copy it to the USB drive as WindowsDeployment\\drivers\\${p.drivers.bundle.folderName} (WindowsDeployment\\docs\\INSTALLATION.txt).`);
   return {
-    fileName: PACKAGE_FILE_NAME,
+    fileName: packageFileName(p),
     zip: createZip(zipEntries.map((e) => ({ path: e.path, data: e.data }))),
     manifest,
     entries: zipEntries.map((e) => ({ path: e.path, size: e.data.length, role: e.role, description: e.description })),

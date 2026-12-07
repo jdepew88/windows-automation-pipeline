@@ -330,7 +330,7 @@ test('an account password left out of the profile is asked for after the import 
   await reset(page);
   await importProfile(page, PROFILE, zip.profile);
   await expect(page.getByTestId('notice')).toContainText(`Imported ${PROFILE}`);
-  await expect(page.getByTestId('notice')).toContainText('the local account password');
+  await expect(page.getByTestId('notice')).toContainText('saved without its account password');
   await expect(wiz(page).getByTestId('wiz-username')).toHaveValue('Casey');
   await expect(wiz(page).getByTestId('wiz-account-password')).toHaveValue('');
   await expect(wiz(page).getByTestId('wiz-account-password-issues')).toContainText('saved without its account password');
@@ -348,7 +348,9 @@ test('an account password left out of the profile is asked for after the import 
   expect(again.text('autounattend.xml')).toContain('<Username>Casey</Username>');
 });
 
-test('an older-schema profile shows a migration report and replaces the configuration only after "Use the imported profile"', async ({ page }) => {
+// 2026-12-06: a valid older profile is applied at once (the confirmation used to wait in Advanced only,
+// so in Quick Deployment nothing happened); the report names what was added, and "Undo import" goes back.
+test('an older-schema profile is applied at once with a migration report; "Undo import" restores the previous configuration', async ({ page }) => {
   // A schema 11 profile: no device type, touchscreen or connection yet.
   const old = JSON.parse(await readFile(new URL('../../profiles/owner-default.json', import.meta.url), 'utf8'));
   old.schemaVersion = 11;
@@ -362,21 +364,17 @@ test('an older-schema profile shows a migration report and replaces the configur
   const notice = page.getByTestId('notice');
   const actions = page.getByTestId('notice-actions');
 
-  await importProfile(page, 'older.json', json);
-  await expect(notice).toContainText('Migration report');
-  await expect(notice).toContainText('profile schema 11');
-  await expect(notice).toContainText('Nothing changes until you accept');
-  await expect(actions.getByRole('button')).toHaveText(['Use the imported profile', 'Keep the current configuration']);
-  // Nothing replaced yet.
   await adv(page, 'section-accounts');
-  await expect(page.locator('input[name="accounts.personName"]')).toHaveValue('owner');
-  await actions.getByRole('button', { name: 'Keep the current configuration' }).click();
-  await expect(notice).toBeHidden();
+  await importProfile(page, 'older.json', json);
+  await expect(notice).toContainText('Imported older.json: Legacy-Computer');
+  await expect(notice).toContainText('saved by an earlier version (profile schema 11');
+  await expect(actions.getByRole('button')).toHaveText(['Review & download', 'Undo import']);
+  await expect(page.locator('input[name="accounts.personName"]')).toHaveValue('Legacy');
+  await actions.getByRole('button', { name: 'Undo import' }).click();
+  await expect(notice).toContainText('Import undone');
   await expect(page.locator('input[name="accounts.personName"]')).toHaveValue('owner');
 
   await importProfile(page, 'older.json', json);
-  await expect(actions).toBeVisible();
-  await actions.getByRole('button', { name: 'Use the imported profile' }).click();
   await expect(notice).toContainText('Imported older.json');
   await expect(page.locator('input[name="accounts.personName"]')).toHaveValue('Legacy');
   // The fields the older version did not have are added, not guessed: device "Not specified", no connection.

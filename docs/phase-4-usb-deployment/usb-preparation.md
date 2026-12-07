@@ -34,7 +34,8 @@ Media Creation Tool has already put the Windows installation files and folders t
 
 **Extract the ZIP, do not just copy it.** In File Explorer, right-click the ZIP, choose
 **Extract All…**, click **Browse** and pick the USB drive itself (for example `E:\`), so the three
-items land at the top level of the drive. If you see `E:\windows-deployment-package\autounattend.xml`,
+items land at the top level of the drive. If you see the ZIP's own folder on the drive (for example
+`E:\Joe-Desktop-deployment-package\autounattend.xml`),
 move the three items up one level: Windows Setup only finds `autounattend.xml` at the root of the
 drive, and only by exactly that name (the **Output** setting "notautounattend.xml" is for archiving).
 

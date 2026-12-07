@@ -2,6 +2,21 @@ import type { SettingDef } from '../../engine/settings/types';
 
 export const settings: SettingDef[] = [
   {
+    // 2026-12-06: the saved deployment's own name, separate from the person, account and computer names.
+    path: 'profileName',
+    section: 'output',
+    label: 'Deployment name',
+    control: 'text',
+    placeholder: 'Automatic: the computer name (for example Joe-Desktop)',
+    description:
+      'Names the exported profile and the deployment ZIP (Joe-Desktop.json, Joe-Desktop-deployment-package.zip). Leave it empty to use the computer name, which follows the person\'s name and device type. Optional; the files inside the ZIP keep their fixed names (autounattend.xml, Windows-Deployment-Builder.json).',
+    applicability: 'All',
+    stages: ['none'],
+    mapping: 'profileName in the profile JSON; export and ZIP file names',
+    advanced: false,
+    verification: 'documented',
+  },
+  {
     path: 'output.answerFileName',
     section: 'output',
     label: 'Answer file name',

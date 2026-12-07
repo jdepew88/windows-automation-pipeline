@@ -67,3 +67,30 @@ New category **Backup & Recovery** (Duplicati and Kopia moved there from Files, 
 Saved configurations keep their revision (5 or earlier) and exactly their applications. To check on deployment 7:
 FreeFileSync appears under the manual installations with its link; an optional UrBackup or Veeam selection
 installs and verifies; no backup job, server or schedule exists afterwards.
+
+## Importing a saved deployment (2026-12-06)
+
+Importing the deployment 6 profile (`Windows-Deployment-Builder.json`, schema 18) did nothing visible in Quick
+Deployment, the default mode. A profile from an older schema version waited for a "Use the imported profile"
+click, and that confirmation was drawn inside the Advanced page, which is hidden in Quick Deployment. Import and
+export themselves were complete: every one of the file's 368 values comes back unchanged.
+
+Now a valid profile, old or current, replaces the whole configuration at once in either mode. The confirmation
+names the deployment (for example "Imported Windows-Deployment-Builder.json: Joe-Desktop"), what the migration
+added, and anything that still needs attention (a password that was left out). "Undo import" restores the
+previous configuration. A damaged, foreign or newer file changes nothing and says why.
+
+- **Deployment name** (Output, optional): names the exported profile and the ZIP (`Joe-Desktop.json`,
+  `Joe-Desktop-deployment-package.zip`). Left empty, it is the computer name and follows the person's name and
+  device type. Older profiles carry "Owner default", the starting template's name; it is read as automatic. The
+  files inside the ZIP keep their fixed names (`autounattend.xml`, `Windows-Deployment-Builder.json`).
+- **Applications:** a saved profile keeps its built-in profile revision (deployment 6: revision 3). It resolves
+  to the same 67 applications that deployment 6 installed (66 WinGet and Store packages plus Battle.net as a
+  manual follow-up), and nothing from newer defaults is added. "Use the new profile defaults" stays an explicit
+  choice.
+- **Passwords:** a password left out of the profile is asked for again. The SSID and every other network
+  option are restored. A local account without a password stays a supported choice.
+
+To check before deployment 7: on the live site, in a clean browser window, import the deployment 6 profile.
+Joe, Joe-Desktop and the application list appear without another click. Enter the Wi-Fi password, make the
+changes for deployment 7, then export (`Joe-Desktop.json`) and download `Joe-Desktop-deployment-package.zip`.

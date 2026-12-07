@@ -449,6 +449,7 @@ Validation rules live next to each setting in `src/features/<section>/index.ts` 
 
 | Setting | Path | Owner default | View | Stage | Mapping | Applies to | Caveat | Status |
 |---|---|---|---|---|---|---|---|---|
+| Deployment name | `profileName` | (empty) | Basic | none | profileName in the profile JSON; export and ZIP file names | All |  | documented |
 | Answer file name | `output.answerFileName` | autounattend.xml | Advanced | none | Download filename only | All |  | documented |
 | Passwords in the reusable profile (Windows-Deployment-Builder.json) | `output.profileSecrets` | omit | Basic | none | Windows-Deployment-Builder.json at the root of the ZIP | All | Included: anyone with the ZIP or the profile file can read the passwords in plain text. | documented |
 
